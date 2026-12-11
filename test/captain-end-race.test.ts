@@ -282,10 +282,12 @@ describe("a merge made and never recorded (re-check 2 must-fix)", () => {
     withRepo(async (_repo, store) => {
       const m = mission(store);
       prepareBaseWorktree(store, "m");
+      commitFile(m.integrationDir, "y/earlier.txt", "an earlier merge\n");
       const pre = git(m.repoRoot, ["rev-parse", m.integrationBranch]);
       const row = { missionSlug: "m", sliceId: "a", preHead: pre, sliceHead: pre, startedAt: 1 };
       // "Already up to date": the merge made no commit, so the earlier history must stay.
       expect(undoMerge(m, row)).toEqual({ outcome: "nothing" });
+      expect(git(m.repoRoot, ["rev-parse", m.integrationBranch])).toBe(pre);
       commitFile(m.integrationDir, "z/other.txt", "z\n");
       const other = git(m.repoRoot, ["rev-parse", m.integrationBranch]);
       expect(undoMerge(m, row).outcome).toBe("left");
