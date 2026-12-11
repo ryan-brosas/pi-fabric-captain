@@ -8,6 +8,7 @@
         "@biomejs/biome": "^2.0.0",
         "@earendil-works/pi-coding-agent": "1.9.1",
         "@types/node": "^24.0.0",
+        "gdp-wired": "0.66.0",
         "pi-fabric": "0.149.4",
         "typescript": "^5.9.0",
       },
@@ -371,6 +372,8 @@
     "gaxios": ["gaxios@7.3.1", "", { "dependencies": { "extend": "^3.0.2", "https-proxy-agent": "^7.0.1", "node-fetch": "^3.3.2" } }, "sha512-kB3rzJV7d9juLZh8/56QTXCwQfxyhdOMdyYk1HdQKFtF8TJTDTZQJtixWIwXdE9Jji91mC41DUNpjleo4L4eAQ=="],
 
     "gcp-metadata": ["gcp-metadata@8.1.2", "", { "dependencies": { "gaxios": "^7.0.0", "google-logging-utils": "^1.0.0", "json-bigint": "^1.0.0" } }, "sha512-zV/5HKTfCeKWnxG0Dmrw51hEWFGfcF2xiXqcA3+J90WDuP0SvoiSO5ORvcBsifmx/FoIjgQN3oNOGaQ5PhLFkg=="],
+
+    "gdp-wired": ["gdp-wired@0.66.0", "", { "peerDependencies": { "@gdp-ts/core": ">=0.1.0", "typescript": ">=5.0.0" }, "optionalPeers": ["@gdp-ts/core", "typescript"], "bin": { "gdp-wired": "dist/core/cli.js", "gdp-wired-check": "dist/interchange/cli.js", "gdp-wired-agent-consult": "dist/core/agent-consult/cli.js" } }, "sha512-n4SgcLrGzkg3JAnNeHLPDFSZr6CKlPbRga6VJCSs7HkBoTt9OPIxPbtr0sV9avRiYXj+cNNxAgWSvAfLB1HLlA=="],
 
     "get-east-asian-width": ["get-east-asian-width@1.6.0", "", {}, "sha512-QRbvDIbx6YklUe6RxeTeleMR0yv3cYH6PsPZHcnVn7xv7zO1BHN8r0XETu8n6Ye3Q+ahtSarc3WgtNWmehIBfA=="],
 

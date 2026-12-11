@@ -57,13 +57,15 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node -e \"const fs=require('fs');fs.mkdirSync('dist/captain/kernel',{recursive:true});fs.copyFileSync('src/captain/kernel/kernel.mjs','dist/captain/kernel/kernel.mjs')\"",
+    "build:kernel": "cd src/captain/kernel && BEND_NO_TELEMETRY=1 bend main.bend -o kernel.mjs",
+    "check:kernel": "bun scripts/check-kernel.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "biome check src test",
+    "lint": "biome check src test laws scripts",
     "check:lines": "node -e \"const fs=require('fs'),p=require('path');const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(p.join(d,e.name)):e.name.endsWith('.ts')?[p.join(d,e.name)]:[]);const over=walk('src').map(f=>[f,fs.readFileSync(f,'utf8').split(/\\r?\\n/).length]).filter(([,n])=>n>650);if(over.length){console.error('Files > 650 lines:',over);process.exit(1)}console.log('line-limit OK (<650 lines per file)')\"",
-    "check": "bun run typecheck && bun run lint && bun run check:lines && bun run build",
-    "test": "bun run build && bun test test/herdr-templates.test.ts test/herdr-runner.test.ts test/captain-store.test.ts test/captain-refinery.test.ts test/captain-provider.test.ts",
-    "test:node": "PI_CAPTAIN_SKIP_AUTO_REGISTER=1 node -e \"import('./dist/herdr-runners.js').then(async m => { const r = m.registerHerdrTemplateRunners({ templatesDir: './templates' }); if (r.runnerIds.length !== 6) { throw new Error('Expected 6 starter runners, got ' + r.runnerIds.length); } r.unregister(); const ext = await import('./dist/index.js'); if (typeof ext.default !== 'function') { throw new Error('Default extension export missing'); } console.log('Node ESM smoke OK:', r.runnerIds.join(', ')); })\"",
+    "check": "bun run typecheck && bun run lint && bun run check:lines && bun run check:kernel && bun run build",
+    "test": "bun run build && bun test test/herdr-templates.test.ts test/herdr-runner.test.ts test/captain-store.test.ts test/captain-refinery.test.ts test/captain-provider.test.ts test/kernel.test.ts test/laws.test.ts",
+    "test:node": "PI_CAPTAIN_SKIP_AUTO_REGISTER=1 node -e \"import('./dist/herdr-runners.js').then(async m => { const r = m.registerHerdrTemplateRunners({ templatesDir: './templates' }); if (r.runnerIds.length !== 6) { throw new Error('Expected 6 starter runners, got ' + r.runnerIds.length); } r.unregister(); const ext = await import('./dist/index.js'); if (typeof ext.default !== 'function') { throw new Error('Default extension export missing'); } const kn = await import('./dist/captain/kernel.js'); if (kn.mayWrite('main') !== false || kn.mergeTarget() !== 'integration') { throw new Error('Kernel smoke failed'); } console.log('Node ESM smoke OK:', r.runnerIds.join(', ')); })\"",
     "test:herdr": "bun test test/herdr-live.test.ts"
   },
   "peerDependencies": {
@@ -74,6 +76,7 @@
     "@biomejs/biome": "^2.0.0",
     "@earendil-works/pi-coding-agent": "1.9.1",
     "@types/node": "^24.0.0",
+    "gdp-wired": "0.66.0",
     "pi-fabric": "0.149.4",
     "typescript": "^5.9.0"
   }

@@ -7,7 +7,9 @@ Read `README.md` for the goal and architecture of `pi-fabric-captain`.
 Run all commands from `/mnt/hdd2/projects/pi-fabric-captain`.
 
 - Install dependencies: `bun install`
-- Full check (typecheck, lint, format, line-limit guard, build): `bun run check`
+- Full check (typecheck, lint, format, line-limit guard, kernel proof gate, build; needs Bend 2.0.41 on `PATH`, and for `--verdict` the Lean 4.34.0 toolchain, `elan toolchain install leanprover/lean4:v4.34.0`): `bun run check`
+- Kernel proof gate only (`--verdict`, `kernel.mjs` rebuild diff, broken-kernel mutants): `bun run check:kernel`
+- Rebuild `src/captain/kernel/kernel.mjs` after editing `main.bend`: `bun run build:kernel`
 - Typecheck only: `bun run typecheck`
 - Lint and format check (warns above 650 lines per file): `bun run lint`
 - Build ESM output into `dist/`: `bun run build`
@@ -19,6 +21,7 @@ Run all commands from `/mnt/hdd2/projects/pi-fabric-captain`.
 
 - `src/herdr/` and `src/herdr-runners.ts` own the `herdr-core` (`hc`) template runner bridge (`FabricHostedRunner`). Keep them decoupled from Captain state so `./herdr-runners` works for any `pi-fabric` workflow.
 - `src/captain/` owns the SQLite WAL store (`node:sqlite`), pure law-proven gate transitions (`gate-laws.ts`), repo-agnostic git Refinery (`git-refinery.ts`), and `captain.*` `FabricProvider` (`provider.ts`).
+- `src/captain/kernel/` is the proven gate kernel. `SPEC.bend`, `LAWS.bend` and `laws/*.laws.ts` belong to the user: never edit or weaken them. Change a decision in `main.bend`, prove it in `PROOF.bend`, rebuild and commit `kernel.mjs`. `src/captain/kernel.ts` only converts values; keep decision logic out of it.
 - Never modify user templates in `~/.config/herdr-core/templates/` automatically. Built-in templates in `templates/` install only missing files when requested.
 - Never run `hc server stop`, `hc server restart`, or touch non-test terminals during tests. Always isolate `hc` tests under a temporary `HC_SESSION`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, and `XDG_RUNTIME_DIR`.
 - Any change to slice state transitions, lease locking, budget ceilings, or merge/revert gates in `src/captain/gate-laws.ts` must keep its `mcp__gdp_wired` laws verified before review.

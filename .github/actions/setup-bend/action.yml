@@ -1,0 +1,61 @@
+name: setup-bend
+description: Install the pinned Bend release, and the Lean toolchain its --verdict needs, each checked against its sha256.
+inputs:
+  bend-version:
+    description: Bend release. Keep in step with BEND_VERSION in scripts/check-kernel.ts.
+    default: "2.0.41"
+  bend-sha256:
+    description: sha256 of bend-<version>-linux-x64.tar.gz.
+    default: "dd76436bd4f9fca944ca3a9afe5c4bfeb1d0049ec82186f174da470ffb73e25b"
+  lean-version:
+    description: The Lean release this Bend builds BendTT with (LEAN_VERSION inside bend).
+    default: "4.34.0"
+  lean-sha256:
+    description: sha256 of lean-<version>-linux.tar.zst.
+    default: "caaa98356098c85dc0fcbbd28e1ec66f39eb6551829972b752ff20e1286b646b"
+runs:
+  using: composite
+  steps:
+    - name: Install Bend
+      shell: bash
+      env:
+        BEND_VERSION: ${{ inputs.bend-version }}
+        BEND_SHA256: ${{ inputs.bend-sha256 }}
+      run: |
+        archive="bend-${BEND_VERSION}-linux-x64.tar.gz"
+        curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/$archive" \
+          "https://github.com/bendlang/bend/releases/download/v${BEND_VERSION}/$archive"
+        echo "${BEND_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+        tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" 2>/dev/null
+        mkdir -p "$HOME/.bend/bin"
+        mv "$RUNNER_TEMP/bend/bend2" "$RUNNER_TEMP/bend/guide" "$HOME/.bend/"
+        mv "$RUNNER_TEMP/bend/bin/bend" "$HOME/.bend/bin/bend"
+        echo "$HOME/.bend/bin" >> "$GITHUB_PATH"
+        echo "BEND_NO_TELEMETRY=1" >> "$GITHUB_ENV"
+
+    # --verdict rechecks proofs with BendTT, a Lean program bend builds once into ~/.bend/bendtt.
+    # The built binary needs only libc, so cache it and fetch Lean (about 580 MB) only on a miss.
+    - name: Restore the BendTT kernel
+      id: bendtt
+      uses: actions/cache@v4
+      with:
+        path: ~/.bend/bendtt
+        key: bendtt-${{ runner.os }}-${{ runner.arch }}-bend-${{ inputs.bend-version }}-lean-${{ inputs.lean-version }}
+
+    - name: Install Lean
+      if: steps.bendtt.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        LEAN_VERSION: ${{ inputs.lean-version }}
+        LEAN_SHA256: ${{ inputs.lean-sha256 }}
+      run: |
+        archive="lean-${LEAN_VERSION}-linux.tar.zst"
+        curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/$archive" \
+          "https://github.com/leanprover/lean4/releases/download/v${LEAN_VERSION}/$archive"
+        echo "${LEAN_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+        # bend looks in elan's toolchain directory before PATH, so elan itself is not needed.
+        dest="$HOME/.elan/toolchains/leanprover--lean4---v${LEAN_VERSION}"
+        mkdir -p "$dest"
+        tar -I zstd -xf "$RUNNER_TEMP/$archive" -C "$dest" --strip-components=1
+        rm "$RUNNER_TEMP/$archive"
+        "$dest/bin/lean" --version
