@@ -97,6 +97,8 @@ export interface Snapshot {
   tokenErrors?: readonly { source: string; error?: string }[];
   /** Failed token reads in a row of each worker, running or settled, by worker id (4.3). */
   tokenFailures?: Record<string, number>;
+  /** Live workers whose slot lease was reclaimed and found no free slot (4.3b): they run unleased. */
+  leasesLost?: readonly string[];
 }
 
 /**
@@ -116,8 +118,18 @@ export type Effect =
     }
   /** Records the terminal a host found for a worker recorded without one. */
   | { kind: "attach"; sliceId: string; workerId: string; terminal: string }
-  /** Stops a live worker whose slice is no longer in progress or completed, and settles it blocked. */
-  | { kind: "stopWorker"; sliceId: string; workerId: string; terminal: string; reason: string }
+  /**
+   * Stops a live worker and settles it blocked, its result acted on. With `outcome: "failed"` (a lost slot lease)
+   * it settles failed and its result is left for the failure path: retry and the judge.
+   */
+  | {
+      kind: "stopWorker";
+      sliceId: string;
+      workerId: string;
+      terminal: string;
+      reason: string;
+      outcome?: "failed";
+    }
   | {
       kind: "recordReview";
       sliceId: string;

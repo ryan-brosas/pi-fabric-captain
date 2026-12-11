@@ -1,5 +1,5 @@
 import { sliceOutcomes } from "../scope.js";
-import { driveMissions, type MissionRunOptions } from "../step/runner.js";
+import { driveMissions, type MissionRunOptions } from "../step/drive.js";
 import type { CaptainStore } from "../store.js";
 import { type CommandRunner, firstLine } from "./exec.js";
 import { RUN_EXIT } from "./types.js";

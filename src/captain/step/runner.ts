@@ -5,6 +5,7 @@ import { buildHerdrTaskPrompt } from "../../herdr/settlement.js";
 import { integrationHead } from "../git-rebase.js";
 import { integrateSlice, prepareSliceWorktree, verifySlice } from "../git-refinery.js";
 import { LENS_TEMPLATES } from "../risk.js";
+import type { SlotPool } from "../slots.js";
 import type { CaptainStore } from "../store.js";
 import type { MissionRecord, Role, SliceRecord } from "../types.js";
 import { decideStep, followUp } from "./decide.js";
@@ -14,9 +15,10 @@ import { type StartGate, TOKEN_READ_FAILURE_LIMIT } from "./meter.js";
 import { rebuildTask } from "./rebase.js";
 import { applyRebase } from "./rebase-apply.js";
 import { newWorkerToken } from "./report.js";
+import { freeLease, leaseHolder, leaseSlot, SLOT_WAIT } from "./slot.js";
 import { readTokens, type TokenReadError, type TokenSource } from "./tokens.js";
 import type { AppliedEffect, Effect, EffectResult, Snapshot, WorkerHost } from "./types.js";
-import { repoLabel, type Wake } from "./wake.js";
+import { repoLabel } from "./wake.js";
 
 export interface StepOptions {
   host: WorkerHost;
@@ -33,6 +35,11 @@ export interface StepOptions {
   tokenSources?: readonly TokenSource[];
   /** How long each token source may take per step; a slower read fails. Default `TOKEN_READ_TIMEOUT_MS`. */
   tokenReadTimeoutMs?: number;
+  /**
+   * The machine-wide slot pool (4.3b). Every builder, reviewer and judge leases a slot before it starts; with
+   * none free the start waits for a later step. Absent: no pool, as in tests that don't exercise it.
+   */
+  slots?: SlotPool;
 }
 
 export interface StepResult {
@@ -55,30 +62,13 @@ export interface StepResult {
    * The workers they read, settled ones too, are read again each step until a read succeeds.
    */
   tokenErrors: TokenReadError[];
-}
-
-export interface MissionRunOptions extends StepOptions {
-  wait?: (ms: number) => Promise<void>;
-  /** Wait between steps while workers run. Default 60 s. */
-  intervalMs?: number;
+  /** Starts (workers and judges) this step put off because the machine had no free slot. */
+  slotWaits: number;
   /**
-   * Ends that wait early when a worker finishes (`HcEventWake`); `intervalMs` stays the backup timer.
-   * When set, `wait` is not used.
+   * Live workers whose expired lease was reclaimed and found no free slot to lease again this step: they ran
+   * unleased, over the machine cap. Each is recorded as a `slot.lost` event and stopped this step.
    */
-  wake?: Wake;
-  /** Throws past this many steps. Default: no limit. */
-  maxSteps?: number;
-  /** Called after each step, before any wait, with the mission it stepped. */
-  onStep?: (result: StepResult, slug: string) => void;
-}
-
-/** Picks the missions one pass steps. `driveMissions` calls it again at the start of every pass. */
-export type MissionSelector = (store: CaptainStore) => readonly string[];
-
-export interface DriveResult {
-  results: StepResult[];
-  /** The missions the last pass stepped. */
-  stepped: string[];
+  leasesLost: string[];
 }
 
 interface Ctx {
@@ -140,8 +130,30 @@ function workerPrompt(
   return buildHerdrTaskPrompt(task, reportPath, { readOnly: true, sliceId: slice.id, review: true, token });
 }
 
+/** Records a worker about to start; `startedAt` is now, after its lease was taken. */
+function addRecord(
+  ctx: Ctx,
+  id: string,
+  sliceId: string,
+  reportPath: string,
+  tokenHash: string,
+  effect: Extract<Effect, { kind: "startWorker" }>,
+): void {
+  ctx.store.addWorker({
+    id,
+    missionSlug: ctx.mission.slug,
+    sliceId,
+    role: effect.role,
+    terminal: null,
+    reportPath,
+    tokenHash,
+    patchId: effect.patchId,
+    startedAt: ctx.now(),
+  });
+}
+
 /**
- * Records the worker first, then starts it, so a crash never leaves a started worker untracked. The
+ * Leases a slot, then records the worker, then starts it, so a crash never leaves a started worker untracked. The
  * worker's token goes only into its prompt; the store keeps its hash, and errors never carry it.
  */
 async function startWorker(
@@ -158,21 +170,32 @@ async function startWorker(
     };
   }
   const id = (ctx.options.newId ?? randomUUID)();
+  // The lease comes first: time waiting for a slot is never recorded as the worker's, so never charged.
+  const wait = leaseSlot(ctx.options.slots, id, leaseHolder(mission), "worker", ctx.now());
+  if (wait) return wait;
   const reportPath = path.join(mission.driveDir, "workers", id, "report.json");
-  fs.mkdirSync(path.dirname(reportPath), { recursive: true });
   const { role, patchId } = effect;
   const { token, hash } = newWorkerToken();
-  store.addWorker({
-    id,
-    missionSlug: mission.slug,
-    sliceId: slice.id,
-    role,
-    terminal: null,
-    reportPath,
-    tokenHash: hash,
-    patchId,
-    startedAt: ctx.now(),
-  });
+  // The status is read in the transaction that records the worker: a pause from Pi that lands after the
+  // step's snapshot still stops the start. A pause after this commit finds the worker running, as any pause.
+  // A refused or failed record frees the lease it took.
+  let refused: string | null;
+  try {
+    refused = store.transaction(() => {
+      const status = store.getMission(mission.slug)?.status ?? "gone";
+      if (status !== "active") return `Mission ${mission.slug} is ${status}, not active: no worker starts`;
+      addRecord(ctx, id, slice.id, reportPath, hash, effect);
+      return null;
+    });
+  } catch (err) {
+    freeLease(store, mission, ctx.options.slots, id, ctx.now());
+    throw err;
+  }
+  if (refused !== null) {
+    freeLease(store, mission, ctx.options.slots, id, ctx.now());
+    return { ok: false, reason: refused };
+  }
+  fs.mkdirSync(path.dirname(reportPath), { recursive: true });
   let terminal: string;
   try {
     ({ terminal } = await ctx.options.host.start({
@@ -239,6 +262,7 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
     case "settle": {
       const { outcome, verdict, summary, endedAt } = effect;
       store.settleWorker(effect.workerId, { outcome, verdict, summary, endedAt });
+      freeLease(store, mission, options.slots, effect.workerId, ctx.now());
       return { ok: true };
     }
     case "attach":
@@ -251,15 +275,18 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
         return { ok: false, reason: `Stop failed: ${err instanceof Error ? err.message : String(err)}` };
       }
       const summary = `Stopped: ${effect.reason}`;
+      // A failed stop (a lost lease) leaves its result unapplied: the next step sends it through the failure path.
+      const failed = effect.outcome === "failed";
       store.transaction(() => {
         store.settleWorker(effect.workerId, {
-          outcome: "blocked",
+          outcome: failed ? "failed" : "blocked",
           verdict: null,
           summary,
           endedAt: ctx.now(),
         });
-        store.markWorkerApplied(effect.workerId, ctx.now());
+        if (!failed) store.markWorkerApplied(effect.workerId, ctx.now());
       });
+      freeLease(store, mission, options.slots, effect.workerId, ctx.now());
       return { ok: true };
     }
     case "recordReview":
@@ -325,7 +352,7 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
     case "fail": {
       const newId = ctx.options.newId ?? randomUUID;
       const write = await resolveFailure(
-        { store, mission, judge: options.judge, now: ctx.now, newId, gate: ctx.gate },
+        { store, mission, judge: options.judge, now: ctx.now, newId, gate: ctx.gate, slots: options.slots },
         effect,
       );
       return consume(ctx, effect.workerId, () => withSnapshot(ctx, write()));
@@ -363,6 +390,18 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
   const mission = store.getMission(slug);
   if (!mission) throw new Error(`Unknown mission: ${slug}`);
   const workers = store.listUnsettledWorkers(slug);
+  // Every lease of a live worker beats; this mission's other worker leases are freed. A busy pool skips it.
+  const synced = options.slots?.sync(
+    leaseHolder(mission),
+    workers.map((w) => w.id),
+    now(),
+  );
+  if (synced?.busy) store.meter.slotEvent(slug, "slot.busy", { what: "sync", at: now() });
+  const leasesLost = synced?.lost ?? [];
+  const lostSlice = new Map(workers.map((w) => [w.id, w.sliceId]));
+  for (const id of leasesLost) {
+    store.meter.slotEvent(slug, "slot.lost", { workerId: id, sliceId: lostSlice.get(id), at: now() });
+  }
   const slices = store.listSlices(slug);
   const settled = store.listUnappliedWorkers(slug);
   const sources = options.tokenSources ?? [];
@@ -408,6 +447,7 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     tokensReadOk: sources.length > 0 && tokens.errors.length === 0,
     tokenErrors: tokens.errors,
     tokenFailures: failures,
+    leasesLost,
   };
   const step = store.nextStep(slug);
   const trace = tracePath(mission);
@@ -455,67 +495,7 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     live,
     ms: { total, own: total - elsewhereMs },
     tokenErrors: tokens.errors,
+    slotWaits: applied.filter((a) => !a.result.ok && a.result.waiting === SLOT_WAIT).length,
+    leasesLost,
   };
-}
-
-/** Runs steps for one mission until it has nothing left to do (`driveMissions` with that one slug). */
-export async function runMission(
-  store: CaptainStore,
-  slug: string,
-  options: MissionRunOptions,
-): Promise<StepResult[]> {
-  return (await driveMissions(store, () => [slug], options)).results;
-}
-
-/**
- * The one step loop. Each pass re-reads `select` and runs one step for each mission it names, so
- * one mission's live workers never hold another back. Passes again at once after a pass where any step
- * changed something. After an idle pass it waits `intervalMs` (or the wake) while any mission has live
- * workers, or is an active mission with a token cap whose settled workers' tokens are still pending a
- * read: until a read succeeds or `TOKEN_READ_FAILURE_LIMIT` failures pause it. With no token cap nothing
- * pauses on failed reads, so it does not wait for them: their tokens stay pending for a later run. A step
- * whose effects all failed is idle, so a stuck effect waits instead of spinning. It returns after an idle
- * pass with nothing to wait for, unless `select` now names a mission that pass did not step.
- */
-export async function driveMissions(
-  store: CaptainStore,
-  select: MissionSelector,
-  options: MissionRunOptions,
-): Promise<DriveResult> {
-  const wait = options.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const intervalMs = options.intervalMs ?? 60_000;
-  const maxSteps = options.maxSteps ?? Number.POSITIVE_INFINITY;
-  const results: StepResult[] = [];
-  for (;;) {
-    const stepped = [...select(store)];
-    let progressed = false;
-    let busy = false;
-    for (const slug of stepped) {
-      if (results.length >= maxSteps)
-        throw new Error(`Mission ${slug} still had work after ${maxSteps} steps`);
-      const r = await runStep(store, slug, options);
-      results.push(r);
-      options.onStep?.(r, slug);
-      progressed ||= r.progressed;
-      busy ||= r.live > 0 || awaitingTokens(store, slug, options);
-    }
-    if (progressed) continue;
-    if (!busy) {
-      if (select(store).every((slug) => stepped.includes(slug))) return { results, stepped };
-      continue;
-    }
-    if (options.wake) await options.wake.next(intervalMs);
-    else await wait(intervalMs);
-  }
-}
-
-/**
- * An active mission with a token cap and a token source still has settled workers whose tokens no read
- * has charged. Without a token cap a source that stays down never pauses it, so waiting could not end.
- */
-function awaitingTokens(store: CaptainStore, slug: string, options: StepOptions): boolean {
-  if ((options.tokenSources ?? []).length === 0) return false;
-  const mission = store.getMission(slug);
-  if (mission?.status !== "active" || mission.caps.tokens === null) return false;
-  return store.meter.tokensPending(slug).length > 0;
 }

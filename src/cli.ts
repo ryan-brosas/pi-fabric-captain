@@ -9,9 +9,10 @@ import { defaultServicePaths } from "./captain/service/paths.js";
 import { checkEnvFile } from "./captain/service/preflight.js";
 import { type StartDeps, startMission } from "./captain/service/start.js";
 import { RUN_EXIT } from "./captain/service/types.js";
+import { defaultSlotsPath, SlotPool } from "./captain/slots.js";
+import { type MissionRunOptions, runMission } from "./captain/step/drive.js";
 import { HcWorkerHost } from "./captain/step/hc-host.js";
 import { type JudgeHost, PiFabricJudgeHost } from "./captain/step/judge.js";
-import { type MissionRunOptions, runMission } from "./captain/step/runner.js";
 import type { TokenSource } from "./captain/step/tokens.js";
 import type { AppliedEffect, WorkerHost } from "./captain/step/types.js";
 import { HcEventWake, repoLabel, type Wake } from "./captain/step/wake.js";
@@ -43,6 +44,8 @@ export interface CliDeps {
   wake?: Wake;
   /** Runs `systemctl` for `run --unit`. Default: `runCommand`; tests stub it. */
   run?: CommandRunner;
+  /** The machine slot pool. Default: the one at `defaultSlotsPath()`, but only with the default host. */
+  slots?: SlotPool;
 }
 
 /**
@@ -191,17 +194,21 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
   }
   let store: CaptainStore | undefined;
   let wake: Wake | undefined;
+  let ownPool: SlotPool | undefined;
   const what = args.slug ?? root;
   const unhook = closeOnSignal(() => {
     wake?.close();
     store?.close();
+    ownPool?.close();
   });
   try {
     store = new CaptainStore(root);
     const labels: Record<string, string> =
       args.slug === undefined ? { repo: repoLabel(root) } : { mission: args.slug };
     wake = deps.wake ?? (deps.host ? undefined : new HcEventWake({ labels }));
-    const options = runOptions(args, deps, out, wake);
+    // Like the judge: a caller that brings its own host brings its own pool, or none.
+    if (!deps.host && !deps.slots) ownPool = new SlotPool({ path: defaultSlotsPath() });
+    const options = runOptions(args, deps, out, wake, deps.slots ?? ownPool);
     if (args.unit !== undefined)
       return await driveRepo(store, { ...options, unit: args.unit, run: deps.run ?? runCommand, out, err });
     const slug = args.slug as string;
@@ -218,6 +225,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     unhook();
     wake?.close();
     store?.close();
+    ownPool?.close();
   }
 }
 
@@ -227,6 +235,7 @@ function runOptions(
   deps: CliDeps,
   out: (l: string) => void,
   wake: Wake | undefined,
+  slots: SlotPool | undefined,
 ): MissionRunOptions {
   return {
     host: deps.host ?? new HcWorkerHost({ client: new CliHerdrClient() }),
@@ -235,9 +244,12 @@ function runOptions(
     wait: deps.wait,
     wake,
     tokenSources: deps.tokenSources,
+    slots,
     onStep: (r, slug) => {
       const tag = args.unit === undefined ? "" : `${slug} `;
       for (const e of r.tokenErrors) out(`${tag}step ${r.step} tokens - ${e.source} refused: ${e.error}`);
+      for (const id of r.leasesLost)
+        out(`${tag}step ${r.step} slots - lease lost for worker ${id}: stopping it`);
       for (const a of r.applied) out(`${tag}${formatEffect(r.step, a)}`);
     },
   };
