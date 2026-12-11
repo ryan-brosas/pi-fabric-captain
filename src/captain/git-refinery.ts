@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { unsafeBelow } from "./fs-paths.js";
 import { LENSES, mayMerge, mayWrite, mergeTarget, type RefKind } from "./kernel.js";
+import { type ProofOptions, planProofs, runProofs } from "./proof-check.js";
 import { classifyRisk } from "./risk.js";
 import { fileList } from "./step/rebase.js";
 import type { CaptainStore } from "./store.js";
@@ -271,12 +272,16 @@ export function prepareSliceWorktree(
   return { worktreePath, branchName, baseRef };
 }
 
-export function verifySlice(
+/**
+ * Verifies the slice's HEAD: runs the verify commands, then the proof checks Captain runs itself
+ * (`proof-check.ts`), and records the receipt, bound to that commit. Every check must pass.
+ */
+export async function verifySlice(
   store: CaptainStore,
   slug: string,
   sliceId: string,
-  options?: { commands?: string[] },
-): VerifyReceipt {
+  options?: { commands?: string[]; proof?: ProofOptions },
+): Promise<VerifyReceipt> {
   const mission = store.getMission(slug);
   if (!mission) throw new Error(`Unknown mission: ${slug}`);
   const slice = store.getSlice(slug, sliceId);
@@ -315,13 +320,24 @@ export function verifySlice(
     });
   }
 
-  const passed = !dirty && !empty && receipts.every((r) => r.exitCode === 0);
+  // Proofs run even when a command failed: a failed proof escalates, which a human must see.
+  const proofs =
+    dirty || empty
+      ? []
+      : await runProofs(planProofs(slice.worktreePath, changedFiles, risk.bend), {
+          worktree: slice.worktreePath,
+          repoRoot: mission.repoRoot,
+          logPrefix: path.join(mission.driveDir, "artifacts", `${sliceId}-proof`),
+          options: options?.proof,
+        });
+  const passed = !dirty && !empty && receipts.every((r) => r.exitCode === 0) && proofs.every((p) => p.passed);
   const receipt: VerifyReceipt = {
     headSha,
     patchId,
     dirty,
     risk,
     commands: receipts,
+    proofs,
     passed,
     verifiedAt: Date.now(),
   };
@@ -339,6 +355,10 @@ function gateReasons(
 ): string[] {
   const reasons: string[] = [];
   if (!receipt.passed) reasons.push("Verify receipt failed checks");
+  if (!receipt.proofs) reasons.push("Verify receipt has no proof checks (written before Captain ran them)");
+  for (const p of receipt.proofs ?? []) {
+    if (!p.passed) reasons.push(`Proof check ${p.tool} on ${p.files.join(", ")} failed: ${p.reason}`);
+  }
   if (receipt.dirty) reasons.push("Worktree was dirty at verify time");
   if (receipt.headSha !== liveHead) {
     reasons.push(`SHA drift detected: verified ${receipt.headSha}, live HEAD is ${liveHead}`);
@@ -464,7 +484,12 @@ export function integrateSlice(
 
   const liveHead = git(slice.worktreePath, ["rev-parse", "HEAD"]);
   const { patchId } = slicePatch(slice.worktreePath, mission.integrationBranch);
-  const verify = { passed: receipt.passed, clean: !receipt.dirty, sameCommit: receipt.headSha === liveHead };
+  // A receipt with no proof checks (written before Captain ran them) is not a passed verify.
+  const verify = {
+    passed: receipt.passed && receipt.proofs !== undefined,
+    clean: !receipt.dirty,
+    sameCommit: receipt.headSha === liveHead,
+  };
   const reviews = slice.reviews.map((r) => ({
     lens: r.lens,
     passed: r.passed,

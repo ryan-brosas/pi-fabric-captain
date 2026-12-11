@@ -4,6 +4,7 @@ import path from "node:path";
 import { buildHerdrTaskPrompt } from "../../herdr/settlement.js";
 import { integrationHead } from "../git-rebase.js";
 import { integrateSlice, prepareSliceWorktree, verifySlice } from "../git-refinery.js";
+import type { ProofOptions } from "../proof-check.js";
 import { LENS_TEMPLATES } from "../risk.js";
 import type { CaptainStore } from "../store.js";
 import type { MissionRecord, Role, SliceRecord } from "../types.js";
@@ -26,6 +27,8 @@ export interface StepOptions {
   newId?: () => string;
   /** Verify commands; default: detected from the repo or WORKFLOW.md. */
   verifyCommands?: string[];
+  /** Limits and environment of the proof checks verify runs (`proof-check.ts`). Default: `process.env`. */
+  proof?: ProofOptions;
   /** Post-merge commands; default: detected from the repo or WORKFLOW.md. */
   postMergeCommands?: string[];
   /** Where worker tokens are read (4.3). Default: none, so workers count toward minutes only. */
@@ -280,7 +283,10 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
       });
     case "verify":
       try {
-        const r = verifySlice(store, slug, effect.sliceId, { commands: options.verifyCommands });
+        const r = await verifySlice(store, slug, effect.sliceId, {
+          commands: options.verifyCommands,
+          proof: options.proof,
+        });
         return { ok: true, passed: r.passed, headSha: r.headSha, patchId: r.patchId };
       } catch (err) {
         return { ok: false, reason: err instanceof Error ? err.message : String(err) };

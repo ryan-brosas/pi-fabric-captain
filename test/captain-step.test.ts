@@ -294,7 +294,7 @@ describe("Captain step: claim to merge against fake workers", () => {
 
       const worktree = store.getSlice("s", "x")?.worktreePath as string;
       commitFile(worktree, "x/more.txt", "more\n");
-      const p2 = verifySlice(store, "s", "x", { commands: ["true"] }).patchId;
+      const p2 = (await verifySlice(store, "s", "x", { commands: ["true"] })).patchId;
       expect(p2).not.toBe(p1);
 
       const stale = await step();

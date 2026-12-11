@@ -1,4 +1,4 @@
-import { requiredLenses } from "../kernel.js";
+import { type FailureCause, requiredLenses } from "../kernel.js";
 import { LENS_TEMPLATES } from "../risk.js";
 import { doneSliceIds, findScopeConflicts } from "../scope.js";
 import type {
@@ -38,7 +38,20 @@ function verifyFailure(r: VerifyReceipt): string {
   if (r.dirty) return "Verify failed: the worktree had uncommitted changes";
   if (r.patchId === "") return "Verify failed: the slice has no changes";
   const failed = r.commands.filter((c) => c.exitCode !== 0);
-  return `Verify failed: ${failed.map((c) => `${c.cmd} exited ${c.exitCode} (${c.logPath})`).join("; ")}`;
+  const proofs = (r.proofs ?? []).filter((p) => !p.passed);
+  return `Verify failed: ${[
+    ...proofs.map((p) => `proof check ${p.tool} on ${p.files.join(", ")}: ${p.reason} (${p.logPath})`),
+    ...failed.map((c) => `${c.cmd} exited ${c.exitCode} (${c.logPath})`),
+  ].join("; ")}`;
+}
+
+/**
+ * Why a verify failed, for `kernel.afterFailure`: a failed proof check is a failed review of its lens
+ * (`bend-prover` or `law-guard`), which always escalates; anything else is failed work.
+ */
+function verifyCause(r: VerifyReceipt): FailureCause {
+  const proof = (r.proofs ?? []).find((p) => !p.passed);
+  return proof ? { kind: "review", lens: proof.lens } : { kind: "work" };
 }
 
 /** Slice statuses whose workers keep running. */
@@ -208,7 +221,7 @@ function reviewPhase(st: Step): string[] {
       st.effects.push({
         kind: "fail",
         sliceId: slice.id,
-        cause: { kind: "work" },
+        cause: verifyCause(receipt),
         reason: verifyFailure(receipt),
       });
       continue;
