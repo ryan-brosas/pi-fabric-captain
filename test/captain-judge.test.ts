@@ -9,11 +9,21 @@ import {
   parsePiJsonOutput,
 } from "../src/captain/step/judge.js";
 
-const assistant = (text: string, totalTokens: number, extra: Record<string, unknown> = {}) =>
-  JSON.stringify({
-    type: "message_end",
-    message: { role: "assistant", content: [{ type: "text", text }], usage: { totalTokens }, ...extra },
-  });
+/** pi-fabric's real `-p --mode json` shape: view lines, then one `submission_settled` with the answer. */
+const settled = (text: string, input: number, output: number, extra: Record<string, unknown> = {}) =>
+  [
+    JSON.stringify({ type: "session", conversation: { id: "ephemeral-0" } }),
+    JSON.stringify({ kind: "view_delta", ops: [["s", ["docs", "pi.live", "generation"], { attempt: 1 }]] }),
+    JSON.stringify({
+      kind: "submission_settled",
+      conversationId: "ephemeral-0",
+      submissionId: 1,
+      status: "done",
+      text,
+      usage: { input, output, cacheRead: 0, cacheWrite: 0, cost: 0 },
+      ...extra,
+    }),
+  ].join("\n");
 
 describe("judge answers", () => {
   test("a judge answer is retry, split with 2-6 titled parts, or escalate; anything else is malformed", () => {
@@ -61,27 +71,40 @@ describe("judge answers", () => {
     expect(performance.now() - started).toBeLessThan(5_000);
   });
 
-  test("pi-fabric json output: the last assistant message is the answer, tokens add up, an error stop has no answer", () => {
-    const out = [
-      "not json",
-      assistant("looking", 100),
-      JSON.stringify({ type: "agent_end" }),
-      assistant('{"next":"retry"}', 50),
-    ].join("\n");
-    expect(parsePiJsonOutput(out)).toEqual({ text: '{"next":"retry"}', tokens: 150, error: null });
-    expect(parsePiJsonOutput(assistant("", 5, { stopReason: "error", errorMessage: "refused" }))).toEqual({
+  test("pi-fabric json output: the last submission_settled is the answer with its input plus output tokens; a status other than done is an error", () => {
+    const out = ["not json", settled("looking", 100, 7), settled('{"next":"retry"}', 50, 3)].join("\n");
+    expect(parsePiJsonOutput(out)).toEqual({ text: '{"next":"retry"}', tokens: 53, error: null });
+    expect(parsePiJsonOutput(settled("", 5, 1, { status: "error", error: "refused" }))).toEqual({
       text: null,
-      tokens: 5,
-      error: "The judge stopped: refused",
+      tokens: 6,
+      error: "The judge stopped (error: refused)",
     });
+    expect(parsePiJsonOutput(settled("half", 5, 1, { status: "aborted" }))).toEqual({
+      text: null,
+      tokens: 6,
+      error: "The judge stopped (aborted)",
+    });
+    // An assistant message_end line is not pi-fabric's answer; only submission_settled is.
+    const messageEnd = JSON.stringify({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: '{"next":"retry"}' }] },
+    });
+    expect(parsePiJsonOutput(messageEnd)).toEqual({ text: null, tokens: 0, error: "The judge gave no answer" });
     expect(parsePiJsonOutput("")).toMatchObject({ text: null, error: "The judge gave no answer" });
+  });
+
+  test("a recorded live pi-fabric -p --mode json run parses to its answer and a token count above 0", () => {
+    const live = fs.readFileSync(path.join(import.meta.dir, "fixtures", "pi-fabric-judge-live.jsonl"), "utf8");
+    const out = parsePiJsonOutput(live);
+    expect(out).toEqual({ text: "quizzlewhomp", tokens: 3565 + 23, error: null });
+    expect(out.tokens).toBeGreaterThan(0);
   });
 
   test("the pi-fabric judge runs headless, read-only and sessionless, and a failed run is malformed", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "captain-judge-"));
     const argvFile = path.join(dir, "argv");
     const script = path.join(dir, "pi-fabric");
-    const line = assistant('{"next":"split","parts":[{"title":"A"},{"title":"B"}]}', 42);
+    const line = settled('{"next":"split","parts":[{"title":"A"},{"title":"B"}]}', 40, 2);
     fs.writeFileSync(
       script,
       `#!/bin/sh\nprintf '%s\\n' "$@" > '${argvFile}'\nprintf '%s\\n' '${line}'\n[ -z "$JUDGE_FAIL" ]\n`,

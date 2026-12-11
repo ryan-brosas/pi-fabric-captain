@@ -6,13 +6,14 @@ import { MAX_PROMPT_TEXT, resolveFailure } from "../src/captain/step/failure.js"
 import { JUDGE_ASK, PiFabricJudgeHost, parseJudgeAnswer } from "../src/captain/step/judge.js";
 import { FakeJudge, withRepo } from "./step-fixtures.js";
 
+/** pi-fabric's real `-p --mode json` answer line. */
 const answer = JSON.stringify({
-  type: "message_end",
-  message: {
-    role: "assistant",
-    content: [{ type: "text", text: '{"next":"retry"}' }],
-    usage: { totalTokens: 3 },
-  },
+  kind: "submission_settled",
+  conversationId: "ephemeral-0",
+  submissionId: 1,
+  status: "done",
+  text: '{"next":"retry"}',
+  usage: { input: 2, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0 },
 });
 
 function script(body: (dir: string) => string): { dir: string; file: string } {

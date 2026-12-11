@@ -102,39 +102,42 @@ export function parseJudgeAnswer(text: string, tokens = 0): JudgeReply {
   return malformed("The judge gave no JSON answer", tokens);
 }
 
-/** Reads `pi-fabric --mode json` NDJSON: the last assistant message's text, and tokens across all of them. */
+const count = (n: unknown): number => (typeof n === "number" && Number.isInteger(n) && n > 0 ? n : 0);
+
+/**
+ * Reads `pi-fabric -p --mode json` NDJSON. pi-fabric prints `session`, `view_init` and `view_delta`
+ * lines and ends with one `submission_settled` event carrying the run's `status`, final `text` and
+ * `usage`; it prints no `message_end`. The last `submission_settled` is the answer; a status other than
+ * `done` is an error. Tokens are that event's input plus output.
+ */
 export function parsePiJsonOutput(stdout: string): {
   text: string | null;
   tokens: number;
   error: string | null;
 } {
   let last: Record<string, unknown> | null = null;
-  let tokens = 0;
   for (const line of stdout.split("\n")) {
-    if (!line.trim().startsWith("{")) continue;
-    let event: Record<string, unknown>;
+    // Only settled lines are parsed: view lines can be large and say nothing about the answer.
+    if (!line.includes('"submission_settled"')) continue;
+    let event: unknown;
     try {
-      event = JSON.parse(line) as Record<string, unknown>;
+      event = JSON.parse(line);
     } catch {
       continue;
     }
-    const message = event.message as Record<string, unknown> | undefined;
-    if (event.type !== "message_end" || message?.role !== "assistant") continue;
-    last = message;
-    const used = (message.usage as { totalTokens?: unknown } | undefined)?.totalTokens;
-    if (typeof used === "number" && Number.isInteger(used) && used > 0) tokens += used;
+    if (event && typeof event === "object" && (event as Record<string, unknown>).kind === "submission_settled")
+      last = event as Record<string, unknown>;
   }
-  if (!last) return { text: null, tokens, error: "The judge gave no answer" };
-  if (last.stopReason === "error" || last.stopReason === "aborted") {
-    const why = typeof last.errorMessage === "string" ? last.errorMessage : String(last.stopReason);
-    return { text: null, tokens, error: `The judge stopped: ${why}` };
+  if (!last) return { text: null, tokens: 0, error: "The judge gave no answer" };
+  const usage = (last.usage ?? {}) as { input?: unknown; output?: unknown };
+  const tokens = count(usage.input) + count(usage.output);
+  if (last.status !== "done") {
+    const detail = [last.error, last.reason].find((s): s is string => typeof s === "string" && s !== "");
+    const why = `${String(last.status)}${detail ? `: ${detail}` : ""}`;
+    return { text: null, tokens, error: `The judge stopped (${why})` };
   }
-  const content = Array.isArray(last.content) ? last.content : [];
-  const text = content
-    .filter((c): c is { type: "text"; text: string } => c?.type === "text" && typeof c.text === "string")
-    .map((c) => c.text)
-    .join("");
-  return { text, tokens, error: null };
+  if (typeof last.text !== "string") return { text: null, tokens, error: "The judge gave no answer" };
+  return { text: last.text, tokens, error: null };
 }
 
 export interface PiFabricJudgeHostOptions {
