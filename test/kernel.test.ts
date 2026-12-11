@@ -34,7 +34,16 @@ const risk = (lines: number, o: Partial<Risk> = {}): Risk => ({
 const rv = (lens: Lens, passed = true, sameChange = true): Review => ({ lens, passed, sameChange });
 const ok = { passed: true, clean: true, sameCommit: true };
 const on = (spent: number, cap: number, grace: number) => ({ spent, cap, grace });
-const retry = { judge: "retry", retries: 0, maxRetries: 2, depth: 0, maxDepth: 2, budgetLeft: true } as const;
+const retry = {
+  cause: { kind: "work" },
+  judge: "retry",
+  retries: 0,
+  maxRetries: 2,
+  depth: 0,
+  maxDepth: 2,
+  budgetLeft: true,
+} as const;
+const reviewFailed = (lens: Lens) => ({ kind: "review", lens }) as const;
 
 describe("kernel: caps", () => {
   test("pre-flight needs both the token and the minute cap", () => {
@@ -131,6 +140,18 @@ describe("kernel: failures, conflicts and cleanup", () => {
     expect(afterFailure({ ...retry, judge: "malformed" })).toBe("escalate");
   });
 
+  test("a failed reviewer or agy-reviewer review goes to the judge", () => {
+    expect(afterFailure({ ...retry, cause: reviewFailed("reviewer") })).toBe("retry");
+    expect(afterFailure({ ...retry, cause: reviewFailed("agy-reviewer"), judge: "split" })).toBe("split");
+  });
+
+  test("a failed security, law-guard or bend-prover review always escalates", () => {
+    for (const lens of ["security-reviewer", "law-guard", "bend-prover"] as const) {
+      expect(afterFailure({ ...retry, cause: reviewFailed(lens) })).toBe("escalate");
+      expect(afterFailure({ ...retry, cause: reviewFailed(lens), judge: "split" })).toBe("escalate");
+    }
+  });
+
   test("a clean rebase re-verifies; a conflicted one rebuilds", () => {
     expect(afterConflict(true)).toBe("reverify");
     expect(afterConflict(false)).toBe("rebuild");
@@ -160,5 +181,11 @@ describe("kernel: input checks fail closed", () => {
     expect(() => mayMerge(risk(10), ok, [rv("pi-fabric:review" as Lens)], false)).toThrow(TypeError);
     expect(() => mayWrite("refs/heads/main" as "main")).toThrow(TypeError);
     expect(() => afterFailure({ ...retry, judge: "ship-it" as "retry" })).toThrow(TypeError);
+    expect(() =>
+      afterFailure({ ...retry, cause: { kind: "flaky" } as unknown as typeof retry.cause }),
+    ).toThrow(TypeError);
+    expect(() => afterFailure({ ...retry, cause: reviewFailed("pi-fabric:review" as Lens) })).toThrow(
+      TypeError,
+    );
   });
 });

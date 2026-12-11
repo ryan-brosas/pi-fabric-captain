@@ -368,7 +368,30 @@ function $allow(_ok_0, _n_0) {
   }
 }
 
-function $after_failure(_j_0, _retries_0, _max_retries_0, _depth_0, _max_depth_0, _budget_0) {
+function $hard_lens(_l_0) {
+  if (_l_0.$ === "Reviewer") {
+    return false;
+  } else if (_l_0.$ === "AgyReviewer") {
+    return false;
+  } else if (_l_0.$ === "SecurityReviewer") {
+    return true;
+  } else if (_l_0.$ === "LawGuard") {
+    return true;
+  } else {
+    return true;
+  }
+}
+
+function $hard(_c_0) {
+  if (_c_0.$ === "WorkFailed") {
+    return false;
+  } else {
+    const _lens_0 = _c_0["lens"];
+    return $hard_lens(_lens_0);
+  }
+}
+
+function $judged(_j_0, _retries_0, _max_retries_0, _depth_0, _max_depth_0, _budget_0) {
   if (_j_0.$ === "JudgeRetry") {
     return $allow($$Bool_and((_retries_0 < _max_retries_0), _budget_0), {$: "Retry"});
   } else if (_j_0.$ === "JudgeSplit") {
@@ -378,6 +401,10 @@ function $after_failure(_j_0, _retries_0, _max_retries_0, _depth_0, _max_depth_0
   } else {
     return {$: "Escalate"};
   }
+}
+
+function $after_failure(_c_0, _j_0, _retries_0, _max_retries_0, _depth_0, _max_depth_0, _budget_0) {
+  return $allow($$Bool_not($$hard(_c_0)), $$judged(_j_0, _retries_0, _max_retries_0, _depth_0, _max_depth_0, _budget_0));
 }
 
 function $after_conflict(_clean_0) {
@@ -456,7 +483,9 @@ const $$verified = $verified;
 const $$too_big = $too_big;
 const $$Bool_not = $Bool_not;
 const $$laws_ok = $laws_ok;
-const $$lenses_ok = $lenses_ok;export default {
+const $$lenses_ok = $lenses_ok;
+const $$hard = $hard;
+const $$judged = $judged;export default {
   "set": run_lib((a0) => run_loop($set(a0)), 1),
   "room": run_lib((a0) => run_loop($room(a0)), 1),
   "over": run_lib((a0) => run_loop($over(a0)), 1),
@@ -479,7 +508,10 @@ const $$lenses_ok = $lenses_ok;export default {
   "lenses_ok": run_lib((a0,a1) => run_loop($lenses_ok(a0,a1)), 2),
   "may_merge": run_lib((a0,a1,a2,a3) => run_loop($may_merge(a0,a1,a2,a3)), 4),
   "allow": run_lib((a0,a1) => run_loop($allow(a0,a1)), 2),
-  "after_failure": run_lib((a0,a1,a2,a3,a4,a5) => run_loop($after_failure(a0,nat_in(a1),nat_in(a2),nat_in(a3),nat_in(a4),a5)), 6),
+  "hard_lens": run_lib((a0) => run_loop($hard_lens(a0)), 1),
+  "hard": run_lib((a0) => run_loop($hard(a0)), 1),
+  "judged": run_lib((a0,a1,a2,a3,a4,a5) => run_loop($judged(a0,nat_in(a1),nat_in(a2),nat_in(a3),nat_in(a4),a5)), 6),
+  "after_failure": run_lib((a0,a1,a2,a3,a4,a5,a6) => run_loop($after_failure(a0,a1,nat_in(a2),nat_in(a3),nat_in(a4),nat_in(a5),a6)), 7),
   "after_conflict": run_lib((a0) => run_loop($after_conflict(a0)), 1),
   "may_clean_up": run_lib((a0,a1) => run_loop($may_clean_up(a0,a1)), 2),
 };

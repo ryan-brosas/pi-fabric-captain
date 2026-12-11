@@ -254,7 +254,7 @@ def Laws.no_merge_unverified(r, v, rs, a, e):
 def Laws.no_merge_too_big(r, v, rs, a, e):
   too_big_blocks(r, v, rs, a, e)
 
-def Laws.failure_rule(j, n, max_n, depth, max_depth, budget):
+def judged_eq(j: Spec.Judge, n: Nat, max_n: Nat, depth: Nat, max_depth: Nat, budget: Bool) -> {K.judged(j, n, max_n, depth, max_depth, budget) == Spec.judged(j, n, max_n, depth, max_depth, budget) : Spec.Next}:
   match j:
     case Spec.JudgeRetry{}:
       allow_eq(((n < max_n : Nat) && budget), Spec.Retry{})
@@ -265,11 +265,45 @@ def Laws.failure_rule(j, n, max_n, depth, max_depth, budget):
     case Spec.JudgeMalformed{}:
       {==}
 
-def Laws.malformed_escalates(n, max_n, depth, max_depth, budget):
+def Laws.failure_rule(c, j, n, max_n, depth, max_depth, budget):
+  match c:
+    case Spec.WorkFailed{}:
+      judged_eq(j, n, max_n, depth, max_depth, budget)
+    case Spec.ReviewFailed{lens}:
+      match lens:
+        case Spec.Reviewer{}:
+          judged_eq(j, n, max_n, depth, max_depth, budget)
+        case Spec.AgyReviewer{}:
+          judged_eq(j, n, max_n, depth, max_depth, budget)
+        case Spec.SecurityReviewer{}:
+          {==}
+        case Spec.LawGuard{}:
+          {==}
+        case Spec.BendProver{}:
+          {==}
+
+# allow(b, Escalate) is Escalate whatever b is.
+def allow_escalate(b: Bool) -> {K.allow(b, Spec.Escalate{}) == Spec.Escalate{} : Spec.Next}:
+  match b:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def Laws.malformed_escalates(c, n, max_n, depth, max_depth, budget):
+  allow_escalate(Bool.not(K.hard(c)))
+
+def Laws.no_retry_at_cap(c, n, max_n, depth, max_depth, budget, e):
+  %Equal.sym(Bool, (n < max_n : Nat), False{}, e) : {K.allow(Bool.not(K.hard(c)), K.allow((_ && budget), Spec.Retry{})) == Spec.Escalate{} : Spec.Next}
+  allow_escalate(Bool.not(K.hard(c)))
+
+def Laws.security_failure_escalates(j, n, max_n, depth, max_depth, budget):
   {==}
 
-def Laws.no_retry_at_cap(n, max_n, depth, max_depth, budget, e):
-  %Equal.sym(Bool, (n < max_n : Nat), False{}, e) : {K.allow((_ && budget), Spec.Retry{}) == Spec.Escalate{} : Spec.Next}
+def Laws.law_guard_failure_escalates(j, n, max_n, depth, max_depth, budget):
+  {==}
+
+def Laws.bend_prover_failure_escalates(j, n, max_n, depth, max_depth, budget):
   {==}
 
 def Laws.conflict_rule(c):

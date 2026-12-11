@@ -111,34 +111,67 @@ law no_merge_too_big:
 
 # ---- Failures ----
 
-# The judge proposes; the retry cap, the split depth and the budget decide.
+# A hard failure escalates; otherwise the judge proposes and the retry cap, the split depth and the budget decide.
 law failure_rule:
+  for c: Spec.Cause
   for j: Spec.Judge
   for n: Nat
   for max_n: Nat
   for depth: Nat
   for max_depth: Nat
   for budget: Bool
-  {K.after_failure(j, n, max_n, depth, max_depth, budget) == Spec.next_after(j, n, max_n, depth, max_depth, budget) : Spec.Next}
+  {K.after_failure(c, j, n, max_n, depth, max_depth, budget) == Spec.next_after(c, j, n, max_n, depth, max_depth, budget) : Spec.Next}
 
 # Headline: a malformed or refused judge answer escalates.
 law malformed_escalates:
+  for c: Spec.Cause
   for n: Nat
   for max_n: Nat
   for depth: Nat
   for max_depth: Nat
   for budget: Bool
-  {K.after_failure(Spec.JudgeMalformed{}, n, max_n, depth, max_depth, budget) == Spec.Escalate{} : Spec.Next}
+  {K.after_failure(c, Spec.JudgeMalformed{}, n, max_n, depth, max_depth, budget) == Spec.Escalate{} : Spec.Next}
 
 # Headline: once retries reach the cap, a retry answer escalates instead.
 law no_retry_at_cap:
+  for c: Spec.Cause
   for n: Nat
   for max_n: Nat
   for depth: Nat
   for max_depth: Nat
   for budget: Bool
   for e: {(n < max_n : Nat) == False{} : Bool}
-  {K.after_failure(Spec.JudgeRetry{}, n, max_n, depth, max_depth, budget) == Spec.Escalate{} : Spec.Next}
+  {K.after_failure(c, Spec.JudgeRetry{}, n, max_n, depth, max_depth, budget) == Spec.Escalate{} : Spec.Next}
+
+# Headline: a failed security review goes to you, whatever the judge answers.
+law security_failure_escalates:
+  for j: Spec.Judge
+  for n: Nat
+  for max_n: Nat
+  for depth: Nat
+  for max_depth: Nat
+  for budget: Bool
+  {K.after_failure(Spec.ReviewFailed{Spec.SecurityReviewer{}}, j, n, max_n, depth, max_depth, budget) == Spec.Escalate{} : Spec.Next}
+
+# Headline: a failed law-guard review goes to you, whatever the judge answers.
+law law_guard_failure_escalates:
+  for j: Spec.Judge
+  for n: Nat
+  for max_n: Nat
+  for depth: Nat
+  for max_depth: Nat
+  for budget: Bool
+  {K.after_failure(Spec.ReviewFailed{Spec.LawGuard{}}, j, n, max_n, depth, max_depth, budget) == Spec.Escalate{} : Spec.Next}
+
+# Headline: a failed bend-prover review goes to you, whatever the judge answers.
+law bend_prover_failure_escalates:
+  for j: Spec.Judge
+  for n: Nat
+  for max_n: Nat
+  for depth: Nat
+  for max_depth: Nat
+  for budget: Bool
+  {K.after_failure(Spec.ReviewFailed{Spec.BendProver{}}, j, n, max_n, depth, max_depth, budget) == Spec.Escalate{} : Spec.Next}
 
 # A clean rebase re-runs verify; a conflicted one goes back to a builder.
 law conflict_rule:

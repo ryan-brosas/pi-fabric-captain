@@ -50,7 +50,15 @@ export type RefKind = "main" | "integration" | "slice" | "other";
 export type Rebase = "reverify" | "rebuild";
 export type Landing = { kind: "landed" } | { kind: "discard"; confirmed: boolean } | { kind: "keep" };
 
+/**
+ * Why a slice failed. `work`: the build or verify failed, or the builder gave up.
+ * `review`: a required review did not pass. A failed security-reviewer, law-guard or
+ * bend-prover review always escalates, whatever the judge answers.
+ */
+export type FailureCause = { kind: "work" } | { kind: "review"; lens: Lens };
+
 export interface FailureFacts {
+  cause: FailureCause;
   judge: JudgeAnswer;
   retries: number;
   maxRetries: number;
@@ -202,6 +210,12 @@ const reviews = (rs: readonly Review[]): Tagged =>
     { $: "Nil" },
   );
 
+function cause(c: FailureCause): Tagged {
+  if (c?.kind === "work") return tag("WorkFailed");
+  if (c?.kind === "review") return tag("ReviewFailed", { lens: lens(c.lens) });
+  throw new TypeError(`kernel: unknown failure cause ${JSON.stringify(c)}`);
+}
+
 function landing(a: Landing): Tagged {
   if (a.kind === "landed") return tag("Landed");
   if (a.kind === "discard") return tag("Discard", { confirmed: flag("landing.confirmed", a.confirmed) });
@@ -271,11 +285,15 @@ export const mayMerge = (
     k.may_merge(risk(r), verify(v), reviews(rs), flag("lawEditsApproved", lawEditsApproved)),
   );
 
-/** What happens to a failed slice: the judge proposes, the limits decide. */
+/**
+ * What happens to a failed slice. A failed security-reviewer, law-guard or bend-prover review
+ * escalates; otherwise the judge proposes and the retry cap, split depth and budget decide.
+ */
 export const afterFailure = (f: FailureFacts): Next =>
   result(
     "after_failure",
     k.after_failure(
+      cause(f.cause),
       tag(pick("judge answer", f.judge, JUDGE_TAGS)),
       nat("retries", f.retries),
       nat("maxRetries", f.maxRetries),

@@ -155,8 +155,28 @@ def allow(ok: Bool, n: Spec.Next) -> Spec.Next:
     case False{}:
       Spec.Escalate{}
 
-# What happens to a failed slice.
-def after_failure(j: Spec.Judge, retries: Nat, max_retries: Nat, depth: Nat, max_depth: Nat, budget: Bool) -> Spec.Next:
+# A failed security-reviewer, law-guard or bend-prover review goes to the user.
+def hard_lens(l: Spec.Lens) -> Bool:
+  match l:
+    case Spec.Reviewer{}:
+      False{}
+    case Spec.AgyReviewer{}:
+      False{}
+    case Spec.SecurityReviewer{}:
+      True{}
+    case Spec.LawGuard{}:
+      True{}
+    case Spec.BendProver{}:
+      True{}
+
+def hard(c: Spec.Cause) -> Bool:
+  match c:
+    case Spec.WorkFailed{}:
+      False{}
+    case Spec.ReviewFailed{lens}:
+      hard_lens(lens)
+
+def judged(j: Spec.Judge, retries: Nat, max_retries: Nat, depth: Nat, max_depth: Nat, budget: Bool) -> Spec.Next:
   match j:
     case Spec.JudgeRetry{}:
       allow((retries < max_retries : Nat) && budget, Spec.Retry{})
@@ -166,6 +186,10 @@ def after_failure(j: Spec.Judge, retries: Nat, max_retries: Nat, depth: Nat, max
       Spec.Escalate{}
     case Spec.JudgeMalformed{}:
       Spec.Escalate{}
+
+# What happens to a failed slice.
+def after_failure(c: Spec.Cause, j: Spec.Judge, retries: Nat, max_retries: Nat, depth: Nat, max_depth: Nat, budget: Bool) -> Spec.Next:
+  allow(Bool.not(hard(c)), judged(j, retries, max_retries, depth, max_depth, budget))
 
 # What happens after a conflict with the integration branch.
 def after_conflict(clean: Bool) -> Spec.Rebase:

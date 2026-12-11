@@ -59,6 +59,16 @@ const MUTANTS: Array<{ name: string; from: string; to: string }> = [
     to: "    case Spec.JudgeMalformed{}:\n      Spec.Retry{}",
   },
   {
+    name: "lets the judge retry after a failed security or formal review",
+    from: "allow(Bool.not(hard(c)), judged(",
+    to: "allow(True{}, judged(",
+  },
+  {
+    name: "treats a failed security review as retryable",
+    from: "    case Spec.SecurityReviewer{}:\n      True{}",
+    to: "    case Spec.SecurityReviewer{}:\n      False{}",
+  },
+  {
     name: "cleans up before main has the work",
     from: "    case Spec.Landed{}:\n      contained",
     to: "    case Spec.Landed{}:\n      True{}",

@@ -32,6 +32,12 @@ type Verify is Data:
 type Risk is Data:
   Risk{lines: Nat, security: Bool, stateful: Bool, bend: Bool, laws: Bool}
 
+# Why a slice failed, as classified by code.
+# WorkFailed: the build or verify failed, or the builder gave up. ReviewFailed: a required review did not pass.
+type Cause is Data:
+  WorkFailed{}
+  ReviewFailed{lens: Lens}
+
 # The judge's answer after a failure, as parsed by code.
 type Judge is Data:
   JudgeRetry{}
@@ -190,8 +196,29 @@ def pick(ok: Bool, n: Next) -> Next:
     case False{}:
       Escalate{}
 
-# After a failure: the judge proposes, these limits decide.
-def next_after(j: Judge, retries: Nat, max_retries: Nat, depth: Nat, max_depth: Nat, budget: Bool) -> Next:
+# A failed security-reviewer, law-guard or bend-prover review always goes to you.
+def hard_lens(l: Lens) -> Bool:
+  match l:
+    case Reviewer{}:
+      False{}
+    case AgyReviewer{}:
+      False{}
+    case SecurityReviewer{}:
+      True{}
+    case LawGuard{}:
+      True{}
+    case BendProver{}:
+      True{}
+
+def hard(c: Cause) -> Bool:
+  match c:
+    case WorkFailed{}:
+      False{}
+    case ReviewFailed{lens}:
+      hard_lens(lens)
+
+# The judge proposes; the retry cap, the split depth and the budget decide.
+def judged(j: Judge, retries: Nat, max_retries: Nat, depth: Nat, max_depth: Nat, budget: Bool) -> Next:
   match j:
     case JudgeRetry{}:
       pick((retries < max_retries : Nat) && budget, Retry{})
@@ -201,6 +228,10 @@ def next_after(j: Judge, retries: Nat, max_retries: Nat, depth: Nat, max_depth: 
       Escalate{}
     case JudgeMalformed{}:
       Escalate{}
+
+# After a failure: a hard failure escalates; otherwise the judge proposes and the limits decide.
+def next_after(c: Cause, j: Judge, retries: Nat, max_retries: Nat, depth: Nat, max_depth: Nat, budget: Bool) -> Next:
+  pick(Bool.not(hard(c)), judged(j, retries, max_retries, depth, max_depth, budget))
 
 def rebase(clean: Bool) -> Rebase:
   match clean:
