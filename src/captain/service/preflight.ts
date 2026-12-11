@@ -3,8 +3,9 @@ import { meters } from "../caps.js";
 import { parseGitVersion } from "../git-refinery.js";
 import { capsSet } from "../kernel.js";
 import type { MissionRecord, SliceRecord } from "../types.js";
-import { isBelow, isWithin, realish } from "./paths.js";
+import { isBelow, isWithin, realish, unsafeBelow } from "./paths.js";
 import type { Refusal } from "./types.js";
+import { sliceWorktreePath } from "./worktree-recovery.js";
 
 /** The first dependency cycle found, as slice ids ending where it started, or null. */
 export function findCycle(slices: readonly Pick<SliceRecord, "id" | "dependsOn">[]): string[] | null {
@@ -92,7 +93,10 @@ export function checkUnitCode(repoRoot: string, code: readonly { label: string; 
     }));
 }
 
-/** Captain writes only under `.pi/captains/<slug>`: the drive, its integration worktree, every slice worktree. */
+/**
+ * Captain writes only under `.pi/captains/<slug>`: the drive, its integration worktree, every slice worktree.
+ * A slice with no stored worktree is checked at the default path a claim will use, with no symlink on the way.
+ */
 export function checkDrivePaths(mission: MissionRecord, slices: readonly SliceRecord[]): Refusal[] {
   const drive = path.join(mission.repoRoot, ".pi", "captains", mission.slug);
   const outside = (what: string, p: string): Refusal => ({
@@ -108,8 +112,9 @@ export function checkDrivePaths(mission: MissionRecord, slices: readonly SliceRe
   if (realish(mission.driveDir) !== realish(drive)) out.push(outside("driveDir", mission.driveDir));
   if (!isBelow(mission.integrationDir, drive)) out.push(outside("integrationDir", mission.integrationDir));
   for (const s of slices) {
-    if (s.worktreePath && !isBelow(s.worktreePath, drive))
-      out.push(outside(`slice ${s.id} worktree`, s.worktreePath));
+    const dir = sliceWorktreePath(mission, s);
+    const why = unsafeBelow(dir, drive);
+    if (why) out.push({ rule: "path-outside-drive", reason: `slice ${s.id} worktree ${why}` });
   }
   return out;
 }
