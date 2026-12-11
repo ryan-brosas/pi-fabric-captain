@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import { decide } from "../src/captain/step/decide.js";
-import { runMission, runStep, tracePath } from "../src/captain/step/runner.js";
+import { runMission } from "../src/captain/step/drive.js";
+import { runStep, tracePath } from "../src/captain/step/runner.js";
 import type { CaptainStore } from "../src/captain/store.js";
 import {
   FakeHost,

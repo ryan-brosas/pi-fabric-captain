@@ -8,7 +8,7 @@ import { checkDrivePaths, findCycle } from "../src/captain/service/preflight.js"
 import { startMission } from "../src/captain/service/start.js";
 import { probeTools, REQUIRED_TOOLS, resolveTools } from "../src/captain/service/tools.js";
 import { renderUnit, unitName, verifyUnit } from "../src/captain/service/unit.js";
-import { main } from "../src/cli.js";
+import { main } from "./cli-harness.js";
 import { fakeTool, harness, plan, refusedWith, systemctlCalls } from "./service-harness.js";
 import { commitFile, git, withRepo } from "./step-fixtures.js";
 
@@ -266,7 +266,7 @@ describe("the generated unit", () => {
         const node = resolveTools(["node"], process.env.PATH ?? "").pins[0]?.path ?? "";
         const real = renderUnit({
           repoRoot: repo,
-          slug: "m",
+          unit: name,
           node,
           releaseDir,
           env: { workingDirectory: releaseDir, envFile: h.deps.paths.envFile, pathEnv: "/usr/bin:/bin" },

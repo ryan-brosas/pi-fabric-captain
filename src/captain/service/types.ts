@@ -20,7 +20,7 @@ export type PreflightRule =
   | "bad-build"
   | "env-sets-path"
   | "env-file-unreadable"
-  | "other-mission-running";
+  | "no-slices";
 
 /**
  * What `run` exits with. The unit restarts on any failure except `blocked` and `paused` (a mission
