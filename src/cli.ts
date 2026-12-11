@@ -387,10 +387,26 @@ export function installCrashExit(proc: NodeJS.Process = process): void {
   proc.on("unhandledRejection", crash);
 }
 
+/**
+ * Exits with `run`'s code. If node runs out of work while `run` is still pending (an await nothing can
+ * settle), it would exit 0, `RUN_EXIT.merged`, and the unit would not restart: `beforeExit` makes that
+ * `RUN_EXIT.error` instead.
+ */
+export function exitWhenSettled(run: Promise<number>, proc: NodeJS.Process = process): void {
+  let settled = false;
+  proc.on("beforeExit", () => {
+    if (settled) return;
+    console.error("pi-fabric-captain: run ended with work still pending; exiting as an error");
+    proc.exitCode = RUN_EXIT.error;
+  });
+  void run.then((code) => {
+    settled = true;
+    proc.exitCode = code;
+  });
+}
+
 const entry = process.argv[1];
 if (entry && fs.realpathSync(entry) === fileURLToPath(import.meta.url)) {
   installCrashExit();
-  void main(process.argv.slice(2)).then((code) => {
-    process.exitCode = code;
-  });
+  exitWhenSettled(main(process.argv.slice(2)));
 }

@@ -6,11 +6,24 @@ import { unsafeBelow } from "./fs-paths.js";
 import { type MergeUndo, releaseLostMerge, undoMerge } from "./git-merge-undo.js";
 import { LENSES, mayMerge, mayWrite, mergeTarget, type RefKind } from "./kernel.js";
 import { type MergeWriter, readWriter } from "./merge-writer.js";
+import type { GroupLimits } from "./process-group.js";
+import { blameIntegration } from "./proof-blame.js";
+import { checkProofs, lawEdits, type ProofOptions, planProofs } from "./proof-check.js";
 import { classifyRisk } from "./risk.js";
 import { fileList } from "./step/rebase.js";
 import type { CaptainStore } from "./store.js";
 import { MergeLostError } from "./store-merges.js";
 import type { CommandReceipt, IntegrateResult, MissionRecord, SliceRecord, VerifyReceipt } from "./types.js";
+import {
+  detectRepoTestCommands,
+  parseWorkflowChecks,
+  runShellReceipt,
+  runVerifyCommand,
+  VERIFY_LIMITS,
+  VERIFY_TIMEOUT_MS,
+} from "./verify-commands.js";
+
+export { detectRepoTestCommands, parseWorkflowChecks, VERIFY_TIMEOUT_MS };
 
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, {
@@ -84,78 +97,6 @@ function patchIdSince(cwd: string, base: string): string {
 function slicePatch(worktreePath: string, integrationBranch: string): { base: string; patchId: string } {
   const base = git(worktreePath, ["merge-base", integrationBranch, "HEAD"]);
   return { base, patchId: patchIdSince(worktreePath, base) };
-}
-
-export function parseWorkflowChecks(workflowMdPath: string): string[] {
-  if (!fs.existsSync(workflowMdPath)) return [];
-  const lines = fs.readFileSync(workflowMdPath, "utf8").split(/\r?\n/);
-  const cmds: string[] = [];
-  let inChecks = false;
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (/^##\s+checks\b/i.test(line)) {
-      inChecks = true;
-      continue;
-    }
-    if (inChecks && line.startsWith("## ")) {
-      break;
-    }
-    if (!inChecks || !line || line.startsWith("#")) continue;
-    const stripped = line
-      .replace(/^[-*]\s+/, "")
-      .replace(/^`(.+)`$/, "$1")
-      .trim();
-    if (stripped) cmds.push(stripped);
-  }
-  return cmds;
-}
-
-export function detectRepoTestCommands(cwd: string, workflowMdPath?: string): string[] {
-  if (workflowMdPath) {
-    const custom = parseWorkflowChecks(workflowMdPath);
-    if (custom.length > 0) return custom;
-  }
-
-  const pkgPath = path.join(cwd, "package.json");
-  if (fs.existsSync(pkgPath)) {
-    try {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
-        scripts?: Record<string, string>;
-      };
-      const scripts = pkg.scripts ?? {};
-      const runner = fs.existsSync(path.join(cwd, "bun.lock")) ? "bun run" : "npm run";
-      const cmds: string[] = [];
-      if (scripts.typecheck) cmds.push(`${runner} typecheck`);
-      if (scripts.test && !scripts.test.includes("no test specified")) cmds.push(`${runner} test`);
-      if (cmds.length > 0) return cmds;
-    } catch {
-      // Ignore malformed package.json
-    }
-  }
-  if (fs.existsSync(path.join(cwd, "Cargo.toml"))) return ["cargo test"];
-  if (fs.existsSync(path.join(cwd, "go.mod"))) return ["go test ./..."];
-  if (fs.existsSync(path.join(cwd, "pyproject.toml"))) return ["pytest"];
-  return [];
-}
-
-function runShellReceipt(cwd: string, cmd: string, logPath: string): CommandReceipt {
-  fs.mkdirSync(path.dirname(logPath), { recursive: true });
-  const started = Date.now();
-  const res = spawnSync("sh", ["-c", cmd], { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
-  const durationMs = Date.now() - started;
-  const exitCode = res.status ?? 1;
-  const body = [
-    `COMMAND: ${cmd}`,
-    `CWD: ${cwd}`,
-    `DURATION_MS: ${durationMs}`,
-    `EXIT_CODE: ${exitCode}`,
-    "--- STDOUT ---",
-    res.stdout ?? "",
-    "--- STDERR ---",
-    res.stderr ?? "",
-  ].join("\n");
-  fs.writeFileSync(logPath, body, "utf8");
-  return { cmd, exitCode, logPath, durationMs };
 }
 
 /**
@@ -275,12 +216,16 @@ export function prepareSliceWorktree(
   return { worktreePath, branchName, baseRef };
 }
 
-export function verifySlice(
+/**
+ * Verifies the slice's HEAD: runs the verify commands, then the proof checks Captain runs itself
+ * (`proof-check.ts`), and records the receipt, bound to that commit. Every check must pass.
+ */
+export async function verifySlice(
   store: CaptainStore,
   slug: string,
   sliceId: string,
-  options?: { commands?: string[] },
-): VerifyReceipt {
+  options?: { commands?: string[]; proof?: ProofOptions; commandLimits?: Partial<GroupLimits> },
+): Promise<VerifyReceipt> {
   const mission = store.getMission(slug);
   if (!mission) throw new Error(`Unknown mission: ${slug}`);
   const slice = store.getSlice(slug, sliceId);
@@ -305,7 +250,8 @@ export function verifySlice(
     }
   }
 
-  const risk = classifyRisk(changedFiles, diffLines);
+  // A removed or weakened law escapes `planProofs` (nothing left to check), so it escalates as a law edit.
+  const risk = classifyRisk(changedFiles, diffLines, lawEdits(slice.worktreePath, base));
   const commands =
     options?.commands ??
     detectRepoTestCommands(slice.worktreePath, path.join(mission.driveDir, "WORKFLOW.md"));
@@ -313,19 +259,45 @@ export function verifySlice(
   const receipts: CommandReceipt[] = [];
   const empty = patchId === "";
   if (!dirty && !empty) {
-    commands.forEach((cmd, idx) => {
+    const limits = { ...VERIFY_LIMITS, ...options?.commandLimits };
+    for (const [idx, cmd] of commands.entries()) {
       const logPath = path.join(mission.driveDir, "artifacts", `${sliceId}-verify-${idx + 1}.log`);
-      receipts.push(runShellReceipt(slice.worktreePath as string, cmd, logPath));
-    });
+      receipts.push(await runVerifyCommand(slice.worktreePath, cmd, logPath, limits));
+    }
   }
 
-  const passed = !dirty && !empty && receipts.every((r) => r.exitCode === 0);
+  // Proofs run even when a command failed: a failed proof escalates, which a human must see. A failed one
+  // runs once more at the base, so its reason says what already failed there (MF7).
+  const proof = {
+    repoRoot: mission.repoRoot,
+    logPrefix: path.join(mission.driveDir, "artifacts", `${sliceId}-proof`),
+    options: options?.proof,
+  };
+  const runs =
+    dirty || empty
+      ? []
+      : await checkProofs(planProofs(slice.worktreePath, changedFiles, risk.bend), {
+          ...proof,
+          worktree: slice.worktreePath,
+        });
+  const baseDir = path.join(mission.driveDir, "proof-base", sliceId);
+  const bendTouched = risk.bend;
+  const proofs = await blameIntegration(runs, {
+    worktree: slice.worktreePath,
+    base,
+    baseDir,
+    changedFiles,
+    bendTouched,
+    proof,
+  });
+  const passed = !dirty && !empty && receipts.every((r) => r.exitCode === 0) && proofs.every((p) => p.passed);
   const receipt: VerifyReceipt = {
     headSha,
     patchId,
     dirty,
     risk,
     commands: receipts,
+    proofs,
     passed,
     verifiedAt: Date.now(),
   };
@@ -343,6 +315,10 @@ function gateReasons(
 ): string[] {
   const reasons: string[] = [];
   if (!receipt.passed) reasons.push("Verify receipt failed checks");
+  if (!receipt.proofs) reasons.push("Verify receipt has no proof checks (written before Captain ran them)");
+  for (const p of receipt.proofs ?? []) {
+    if (!p.passed) reasons.push(`Proof check ${p.tool} on ${p.files.join(", ")} failed: ${p.reason}`);
+  }
   if (receipt.dirty) reasons.push("Worktree was dirty at verify time");
   if (receipt.headSha !== liveHead) {
     reasons.push(`SHA drift detected: verified ${receipt.headSha}, live HEAD is ${liveHead}`);
@@ -478,7 +454,12 @@ export function integrateSlice(
 
   const liveHead = git(slice.worktreePath, ["rev-parse", "HEAD"]);
   const { patchId } = slicePatch(slice.worktreePath, mission.integrationBranch);
-  const verify = { passed: receipt.passed, clean: !receipt.dirty, sameCommit: receipt.headSha === liveHead };
+  // A receipt with no proof checks (written before Captain ran them) is not a passed verify.
+  const verify = {
+    passed: receipt.passed && receipt.proofs !== undefined,
+    clean: !receipt.dirty,
+    sameCommit: receipt.headSha === liveHead,
+  };
   const reviews = slice.reviews.map((r) => ({
     lens: r.lens,
     passed: r.passed,

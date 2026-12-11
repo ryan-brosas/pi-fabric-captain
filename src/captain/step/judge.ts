@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { JudgeAnswer } from "../kernel.js";
+import { signalGroup } from "../process-group.js";
 import type { SplitPart } from "../store-failures.js";
 
 /** What Captain asks a judge after a failure. */
@@ -244,25 +245,18 @@ export class PiFabricJudgeHost implements JudgeHost {
         else resolve(parseJudgeAnswer(out.text, out.tokens));
       };
       const child = spawn(command, args, { cwd, detached: true, stdio: ["ignore", "pipe", "ignore"] });
-      const signalGroup = (signal: NodeJS.Signals): void => {
-        if (child.pid === undefined) return;
-        try {
-          process.kill(-child.pid, signal);
-        } catch {
-          // The group is already gone.
-        }
-      };
       const stop = (why: string): void => {
         if (stopped) return;
         stopped = why;
         // Killing the client alone would leave the run spending in the daemon; abort it there.
         const id = sessionId(Buffer.concat(chunks.slice(0, 16)).toString("utf8"));
         if (id) abortRun(command, id, cwd, grace);
-        else signalGroup("SIGTERM");
+        else signalGroup(child.pid, "SIGTERM");
+        // Ref'd: the answer may wait on this timer, so it must hold the loop (as in `runInGroup`).
         setTimeout(() => {
-          signalGroup("SIGKILL");
+          signalGroup(child.pid, "SIGKILL");
           finish(why);
-        }, grace).unref();
+        }, grace);
       };
       const timer = setTimeout(() => stop(`timed out after ${timeout} ms`), timeout);
       child.stdout.on("data", (chunk: Buffer) => {
@@ -276,8 +270,8 @@ export class PiFabricJudgeHost implements JudgeHost {
         if (stopped) return finish(stopped);
         // The judge is gone, but children it left in its group (tool or MCP processes) may not be:
         // SIGTERM now, SIGKILL after the grace. The answer does not wait for either.
-        signalGroup("SIGTERM");
-        setTimeout(() => signalGroup("SIGKILL"), grace).unref();
+        signalGroup(child.pid, "SIGTERM");
+        setTimeout(() => signalGroup(child.pid, "SIGKILL"), grace).unref();
         finish(code === 0 ? null : `exited ${code ?? signal ?? "?"}`);
       });
     });

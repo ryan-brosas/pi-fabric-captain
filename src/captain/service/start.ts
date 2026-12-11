@@ -14,15 +14,18 @@ import {
   checkPlan,
   checkPlatform,
   checkUnitCode,
+  gdpWiredNeed,
 } from "./preflight.js";
 import { BuildRefusal, planRelease, type Release, writeRelease } from "./release.js";
 import { mayRun, type RollbackScope, rollback, writeUnitFile } from "./start-rollback.js";
 import {
   fixedPath,
+  gdpWiredTool,
   notifyPins,
   PROOF_TOOLS,
   probeTools,
   REQUIRED_TOOLS,
+  repoGdpWired,
   repoHasProofBend,
   resolveTools,
   toolHomeDirs,
@@ -110,7 +113,7 @@ function pinTools(root: string, names: readonly string[], deps: StartDeps, extra
   return { pins: [...extra, ...pins], refusals };
 }
 
-/** Every read-only rule. Writes nothing; runs nothing from inside the repo. */
+/** Every read-only rule. Writes nothing; from inside the repo runs only the repo's own gdp-wired `--version` probe. */
 function preflight(root: string, mission: MissionRecord, slices: SliceRecord[], deps: StartDeps) {
   const refusals = checkMission(root, mission, slices, deps.platform);
   if (deps.platform !== "linux") return { refusals };
@@ -121,6 +124,21 @@ function preflight(root: string, mission: MissionRecord, slices: SliceRecord[], 
   if (repoHasProofBend(root, deps.run, git)) {
     tools = pinTools(root, PROOF_TOOLS, deps, tools.pins);
     if (tools.refusals.length > 0) return { refusals: [...refusals, ...tools.refusals] };
+  }
+  const gdpNeed = gdpWiredNeed(root, deps.run, git);
+  // gdp-wired resolves as verify resolves it; the repo's own copy is the one in-repo path the unit may run,
+  // and stays off the unit's PATH (verify finds it by path).
+  const own = repoGdpWired(root);
+  if (gdpNeed) {
+    const found = gdpWiredTool(root, deps.searchPath);
+    if (!found) {
+      const reason = `gdp-wired is not in ${path.dirname(own)} or on PATH, but ${gdpNeed}, so verify runs gdp-wired check`;
+      return { refusals: [...refusals, { rule: "tool-missing" as const, reason }] };
+    }
+    const pin = { name: "gdp-wired", path: found };
+    const inRepo = found === own ? [] : checkUnitCode(root, [{ label: pin.name, path: found }]);
+    if (inRepo.length > 0) return { refusals: [...refusals, ...inRepo] };
+    tools = { pins: [...tools.pins, pin], refusals: [] };
   }
   let release: Release;
   try {
@@ -138,7 +156,7 @@ function preflight(root: string, mission: MissionRecord, slices: SliceRecord[], 
   const env: UnitEnv = {
     workingDirectory: release.dir,
     envFile: deps.paths.envFile,
-    pathEnv: fixedPath([...tools.pins, ...notify]),
+    pathEnv: fixedPath([...tools.pins.filter((p) => p.path !== own), ...notify]),
   };
   // The release folder may not exist yet, so probes run from an empty temp folder outside the repo.
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "captain-probe-"));

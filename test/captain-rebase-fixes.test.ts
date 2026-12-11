@@ -20,14 +20,17 @@ import type { MissionRecord } from "../src/captain/types.js";
 import { commitFile, FakeHost, fast, git, missionFixture, slice, withRepo } from "./step-fixtures.js";
 
 /** One completed, verified slice `a` that adds `a/file.txt`, with a passing review per required lens. */
-function completedSlice(store: CaptainStore, slug: string): { mission: MissionRecord; wt: string } {
+async function completedSlice(
+  store: CaptainStore,
+  slug: string,
+): Promise<{ mission: MissionRecord; wt: string }> {
   const mission = store.initMission({ slug, goal: slug });
   store.addSlice({ missionSlug: slug, id: "a", title: "A", scopeGlobs: ["a/**"] });
   store.claimSlice(slug, "a");
   const wt = prepareSliceWorktree(store, slug, "a").worktreePath;
   commitFile(wt, "a/file.txt", "slice\n");
   store.markSliceCompleted(slug, "a");
-  const rc = verifySlice(store, slug, "a", { commands: ["true"] });
+  const rc = await verifySlice(store, slug, "a", { commands: ["true"] });
   for (const lens of rc.risk.lenses) {
     store.recordReview(slug, "a", {
       lens,
@@ -83,7 +86,7 @@ describe("Captain rebase path fixes (4.4a review)", () => {
   test(
     "a rebuild takes the scope lease: while an overlapping slice is in progress, the slice waits and no second builder starts",
     withRepo(async (_repo, store) => {
-      const { mission } = completedSlice(store, "r");
+      const { mission } = await completedSlice(store, "r");
       store.addSlice({ missionSlug: "r", id: "b", title: "B", scopeGlobs: ["a/sub/**"] });
       expect(store.claimSlice("r", "b").ok).toBe(true);
       commitFile(mission.integrationDir, "a/file.txt", "other\n");
@@ -117,7 +120,7 @@ describe("Captain rebase path fixes (4.4a review)", () => {
   test(
     "recoverRebase aborts only the slice's own rebase: another branch's rebase in the worktree blocks and is left alone",
     withRepo(async (_repo, store) => {
-      const { mission, wt } = completedSlice(store, "r");
+      const { mission, wt } = await completedSlice(store, "r");
       commitFile(mission.integrationDir, "a/file.txt", "other\n");
       git(wt, ["checkout", "-q", "-b", "elsewhere"]);
       expect(spawnSync("git", ["rebase", mission.integrationBranch], { cwd: wt }).status).not.toBe(0);
@@ -139,7 +142,7 @@ describe("Captain rebase path fixes (4.4a review)", () => {
   test(
     "a slice worktree that leads outside the mission's worktrees folder through a symlink is refused before git runs",
     withRepo(async (repo, store) => {
-      const { mission, wt } = completedSlice(store, "r");
+      const { mission, wt } = await completedSlice(store, "r");
       commitFile(mission.integrationDir, "other.txt", "o\n");
       const outside = path.join(repo, "outside-wt");
       git(repo, ["worktree", "move", wt, outside]);
@@ -161,7 +164,7 @@ describe("Captain rebase path fixes (4.4a review)", () => {
   test(
     "an abort that can't clear the rebase blocks the slice and keeps the rebase mark set",
     withRepo(async (_repo, store) => {
-      const { mission, wt } = completedSlice(store, "r");
+      const { mission, wt } = await completedSlice(store, "r");
       crashMidRebase(store, mission, wt);
 
       const step = await withAbort("exit 1", () => runStep(store, "r", { host: new FakeHost(), ...fast }));
@@ -205,7 +208,7 @@ describe("Captain rebase path fixes (4.4a review)", () => {
   test(
     "a slice reopened by hand with its rebase mark still set gets no builder until its rebase is aborted",
     withRepo(async (_repo, store) => {
-      const { mission, wt } = completedSlice(store, "r");
+      const { mission, wt } = await completedSlice(store, "r");
       const before = git(wt, ["rev-parse", "HEAD"]);
       // A rebase that could not be aborted blocked the slice with the mark set.
       crashMidRebase(store, mission, wt);
@@ -283,10 +286,10 @@ describe("Captain rebase path fixes (4.4a review)", () => {
   test(
     "a merge refused on a conflict names the files sanitized in its stored reason",
     withRepo(async (_repo, store) => {
-      const { mission, wt } = completedSlice(store, "r");
+      const { mission, wt } = await completedSlice(store, "r");
       const name = "a/two\nlines.txt";
       commitFile(wt, name, "slice\n");
-      const rc = verifySlice(store, "r", "a", { commands: ["true"] });
+      const rc = await verifySlice(store, "r", "a", { commands: ["true"] });
       for (const lens of rc.risk.lenses) {
         store.recordReview("r", "a", {
           lens,
@@ -310,7 +313,7 @@ describe("Captain rebase path fixes (4.4a review)", () => {
   test(
     "an abort that leaves the branch somewhere other than where it was throws instead of reporting a conflict",
     withRepo(async (_repo, store) => {
-      const { mission, wt } = completedSlice(store, "r");
+      const { mission, wt } = await completedSlice(store, "r");
       commitFile(wt, "a/second.txt", "2\n");
       commitFile(mission.integrationDir, "a/file.txt", "other\n");
       await withAbort('"$GIT" "$@"; "$GIT" reset -q --hard HEAD^; exit 0', () => {
@@ -325,7 +328,7 @@ describe("Captain rebase path fixes (4.4a review)", () => {
   test(
     "Captain's rebase runs no repo hooks and no core.fsmonitor a worker set in repo config",
     withRepo(async (repo, store) => {
-      const { mission, wt } = completedSlice(store, "r");
+      const { mission, wt } = await completedSlice(store, "r");
       commitFile(mission.integrationDir, "other.txt", "o\n");
       const marks = path.join(repo, "marks");
       fs.mkdirSync(marks);
@@ -354,7 +357,7 @@ describe("Captain rebase path fixes (4.4a review)", () => {
   test(
     "a clean rebase that drops every commit because the change is already upstream blocks with a clear reason",
     withRepo(async (_repo, store) => {
-      const { mission } = completedSlice(store, "r");
+      const { mission } = await completedSlice(store, "r");
       commitFile(mission.integrationDir, "a/file.txt", "slice\n");
       store.beginRebase("r", "a");
 

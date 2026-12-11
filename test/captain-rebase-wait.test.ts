@@ -36,14 +36,17 @@ import {
 } from "./step-fixtures.js";
 
 /** One completed, verified slice `a` that adds `a/file.txt`, with a passing review per required lens. */
-function completedSlice(store: CaptainStore, slug: string): { mission: MissionRecord; wt: string } {
+async function completedSlice(
+  store: CaptainStore,
+  slug: string,
+): Promise<{ mission: MissionRecord; wt: string }> {
   const mission = store.initMission({ slug, goal: slug });
   store.addSlice({ missionSlug: slug, id: "a", title: "A", scopeGlobs: ["a/**"] });
   store.claimSlice(slug, "a");
   const wt = prepareSliceWorktree(store, slug, "a").worktreePath;
   commitFile(wt, "a/file.txt", "slice\n");
   store.markSliceCompleted(slug, "a");
-  const rc = verifySlice(store, slug, "a", { commands: ["true"] });
+  const rc = await verifySlice(store, slug, "a", { commands: ["true"] });
   for (const lens of rc.risk.lenses) {
     store.recordReview(slug, "a", {
       lens,
@@ -113,7 +116,7 @@ describe("Captain rebase path: a rebuild waiting on the scope lease (4.4a fix re
   test(
     "a rebuild waiting on the scope lease waits intervalMs between steps with no new events, and starts once the overlapping slice ends",
     withRepo(async (_repo, store) => {
-      const { mission } = completedSlice(store, "r");
+      const { mission } = await completedSlice(store, "r");
       store.addSlice({ missionSlug: "r", id: "b", title: "B", scopeGlobs: ["a/sub/**"] });
       commitFile(mission.integrationDir, "a/file.txt", "other\n");
       const host = new FakeHost({ a: { hang: true }, b: { hang: true } });
@@ -200,7 +203,7 @@ describe("Captain rebase path: a rebuild waiting on the scope lease (4.4a fix re
   test(
     "an unrelated commit that moves the integration head does not let an overlapping pending slice claim ahead of a's rebuild (P2)",
     withRepo(async (_repo, store) => {
-      const { mission } = completedSlice(store, "r");
+      const { mission } = await completedSlice(store, "r");
       commitFile(mission.integrationDir, "a/file.txt", "other\n");
       store.addSlice({ missionSlug: "r", id: "b", title: "B", scopeGlobs: ["a/sub/**"] });
       const host = new FakeHost({ a: { hang: true }, b: { hang: true }, c: { hang: true } });
@@ -226,7 +229,7 @@ describe("Captain rebase path: guards pinned by tests (4.4a fix review)", () => 
   test(
     "sliceWorktree refuses a sibling of the worktrees root that shares its prefix (worktrees-evil)",
     withRepo(async (_repo, store) => {
-      const { mission, wt } = completedSlice(store, "r");
+      const { mission, wt } = await completedSlice(store, "r");
       expect(sliceWorktree(mission, wt, "a")).toBe(fs.realpathSync(wt));
       const sibling = path.join(mission.driveDir, "worktrees-evil");
       fs.mkdirSync(sibling);
@@ -238,7 +241,7 @@ describe("Captain rebase path: guards pinned by tests (4.4a fix review)", () => 
   test(
     "recoverSliceRebase refuses a branch that is not a captain slice branch, and leaves its rebase alone",
     withRepo(async (_repo, store) => {
-      const { mission, wt } = completedSlice(store, "r");
+      const { mission, wt } = await completedSlice(store, "r");
       commitFile(mission.integrationDir, "a/file.txt", "other\n");
       git(wt, ["checkout", "-q", "-b", "feature"]);
       expect(spawnSync("git", ["rebase", mission.integrationBranch], { cwd: wt }).status).not.toBe(0);
@@ -253,7 +256,7 @@ describe("Captain rebase path: guards pinned by tests (4.4a fix review)", () => 
   test(
     "rebase --abort runs with hooks off: a hook that writes a file does not run",
     withRepo(async (_repo, store) => {
-      const { mission, wt } = completedSlice(store, "r");
+      const { mission, wt } = await completedSlice(store, "r");
       commitFile(mission.integrationDir, "a/file.txt", "other\n");
       expect(spawnSync("git", ["rebase", mission.integrationBranch], { cwd: wt }).status).not.toBe(0);
       store.beginRebase("r", "a");
@@ -276,7 +279,7 @@ describe("Captain rebase path: guards pinned by tests (4.4a fix review)", () => 
   test(
     "rebasingBranch reads head-name from rebase-apply too (git rebase --apply)",
     withRepo(async (_repo, store) => {
-      const { mission, wt } = completedSlice(store, "r");
+      const { mission, wt } = await completedSlice(store, "r");
       commitFile(mission.integrationDir, "a/file.txt", "other\n");
       const res = spawnSync("git", ["rebase", "--apply", mission.integrationBranch], { cwd: wt });
       expect(res.status).not.toBe(0);
@@ -293,7 +296,7 @@ describe("Captain rebase path: guards pinned by tests (4.4a fix review)", () => 
   test(
     "Captain's rebase passes --no-rebase-merges: rebase.rebaseMerges in repo config does not replay merges",
     withRepo(async (_repo, store) => {
-      const { mission, wt } = completedSlice(store, "r");
+      const { mission, wt } = await completedSlice(store, "r");
       git(wt, ["checkout", "-q", "-b", "side"]);
       commitFile(wt, "a/side.txt", "side\n");
       git(wt, ["checkout", "-q", "captain/r/slice/a"]);
@@ -310,7 +313,7 @@ describe("Captain rebase path: guards pinned by tests (4.4a fix review)", () => 
   test(
     "mergeConflicts never runs a core.fsmonitor hook from repo config",
     withRepo(async (_repo, store) => {
-      const { mission } = completedSlice(store, "r");
+      const { mission } = await completedSlice(store, "r");
       commitFile(mission.integrationDir, "a/file.txt", "other\n");
       const marker = path.join(os.tmpdir(), `captain-fsmonitor-ran-${process.pid}-${Date.now()}`);
       const hook = path.join(mission.driveDir, "fsmonitor.sh");
