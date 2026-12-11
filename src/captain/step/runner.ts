@@ -48,6 +48,11 @@ export interface StepOptions {
    * none free the start waits for a later step. Absent: no pool, as in tests that don't exercise it.
    */
   slots?: SlotPool;
+  /**
+   * Missions this run only watches (Q50: the unit and a mission run by hand). Their step settles and meters
+   * live workers and enforces caps; it applies no answer, recovers no merge, and starts or merges nothing.
+   */
+  watch?: (store: CaptainStore, slug: string) => boolean;
 }
 
 export interface StepResult {
@@ -379,12 +384,13 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
 export async function runStep(store: CaptainStore, slug: string, options: StepOptions): Promise<StepResult> {
   const startedAt = performance.now();
   const now = options.now ?? Date.now;
+  const watch = options.watch?.(store, slug) ?? false;
   // Answers recorded since the last step apply first, so this step decides on what you chose.
-  const answered = store.getMission(slug) ? applyAnswers(store, slug, now) : [];
+  const answered = store.getMission(slug) && !watch ? applyAnswers(store, slug, now) : [];
   const mission = store.getMission(slug);
   if (!mission) throw new Error(`Unknown mission: ${slug}`);
   // After End too: a dropped slice's unrecorded merge must not stay on the integration branch.
-  const merges = recoverMerges(store, slug, now());
+  const merges = watch ? [] : recoverMerges(store, slug, now());
   const workers = store.listUnsettledWorkers(slug);
   // Every lease of a live worker beats; this mission's other worker leases are freed. A busy pool skips it.
   const synced = options.slots?.sync(
@@ -445,6 +451,7 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     tokenFailures: failures,
     lawApproved: lawApprovals(store, slug),
     leasesLost,
+    watch,
   };
   const step = store.nextStep(slug);
   const trace = tracePath(mission);

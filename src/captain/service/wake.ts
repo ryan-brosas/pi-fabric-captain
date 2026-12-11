@@ -33,13 +33,19 @@ export interface WakeDeps {
  * not started (re-check N1) needs a `start`; one whose slices are all done, or that ended, has nothing left
  * for the service (re-check 2 N1); else, beside another manual run, the service drives it once that run ends,
  * the unit waiting for the lock meanwhile. A `driver.json` that lags may be the unit or a manual run, so it
- * reads as "another Captain" (re-check N4).
+ * reads as "another Captain" (re-check N4). A mission run by hand stays yours until `start` (Q50), so the
+ * service takes it over after that run only once started.
  */
 function driverNote(d: DriverHolder | null, slug: string, drive: ServiceDrive | undefined): string {
   const manual = d && !d.unit ? d : null;
-  if (manual?.slug === slug)
-    return `; the manual run (pid ${manual.pid}) drives ${slug} now and picks this up itself, and the service waits until it ends`;
-  if (drive === "not-started") return `; run start ${slug} to have the service drive it`;
+  const yours = drive === "manual" || drive === "not-started";
+  if (manual?.slug === slug) {
+    const after = yours
+      ? `; it stays yours when that run ends: run start ${slug} to have the service drive it`
+      : ", and the service waits until it ends";
+    return `; the manual run (pid ${manual.pid}) drives ${slug} now and picks this up itself${after}`;
+  }
+  if (yours) return `; run start ${slug} to have the service drive it`;
   if (drive === "done") return `; every slice of ${slug} is done, so the service has nothing left to drive`;
   if (drive === "ended") return `; mission ${slug} has ended, so the service has nothing left to drive`;
   if (!manual) return "";

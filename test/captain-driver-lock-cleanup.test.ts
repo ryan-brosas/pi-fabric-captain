@@ -51,12 +51,15 @@ describe("a throw after the driver lock is taken lets go of it (re-check 2 MF1)"
     withRepo(async (repo, store) => {
       plan(store);
       const dir = halfMade(repo);
-      brokenInfo(repo);
+      const info = brokenInfo(repo);
       const h = harness();
       try {
         const r = await startMission(repo, "m", h.deps);
         expect(r.code).toBe(2);
-        expect(h.lines.join("\n")).toContain("start m failed: EISDIR");
+        // N1 (re-check 3): the error names driver.json before the cause.
+        expect(h.lines.join("\n")).toContain(
+          `start m failed: can't write the driver info file ${info}: EISDIR`,
+        );
         expect(driverHolder(repo, { settleMs: 0 })).toBeNull();
         expect(fs.existsSync(dir)).toBe(true);
         expect(store.meter.startedMissions().has("m")).toBe(false);
@@ -151,6 +154,28 @@ describe("a throw after the driver lock is taken lets go of it (re-check 2 MF1)"
 });
 
 describe("an unwritable driver.lock (re-check 2 N2)", () => {
+  test(
+    "an unwritable .pi/captains with a used driver.lock: the take names driver.json and its folder, and lets go (re-check 3 N1)",
+    withRepo(async (repo) => {
+      const first = takeDriverLock(repo, { unit: false, slug: null });
+      if (!first.ok) throw new Error("expected the lock");
+      first.lock.release();
+      const dir = path.dirname(driverLockPath(repo));
+      fs.chmodSync(dir, 0o555);
+      try {
+        expect(() => takeDriverLock(repo, { unit: false, slug: null })).toThrow(
+          `can't write the driver info file ${path.join(dir, DRIVER_INFO_FILE)}: EACCES`,
+        );
+        expect(() => takeDriverLock(repo, { unit: false, slug: null })).toThrow(
+          `; make sure this user can write its folder ${dir}`,
+        );
+        expect(driverHolder(repo, { settleMs: 0 })).toBeNull();
+      } finally {
+        fs.chmodSync(dir, 0o755);
+      }
+    }),
+  );
+
   test(
     "start's error names the file and what to do, and start changes nothing",
     withRepo(async (repo, store) => {

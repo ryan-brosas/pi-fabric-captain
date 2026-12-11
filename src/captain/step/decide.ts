@@ -336,6 +336,7 @@ export function decideStep(s: Snapshot): { effects: Effect[]; gate: StartGate } 
   };
   settlePhase(st);
   if (st.ended) return endedStep(st);
+  if (s.watch) return watchStep(st);
   outcomePhase(st);
   const gate = meterPhase(s, st.live);
   st.effects.push(...gate.effects);
@@ -365,6 +366,21 @@ function endedStep(st: Step): { effects: Effect[]; gate: StartGate } {
   }
   const gate = meterPhase(st.s, st.live);
   st.effects.push(...gate.effects.filter((e) => e.kind === "meter"));
+  return {
+    effects: st.effects,
+    gate: { canStart: false, startRefusal: gate.startRefusal, spend: gate.spend },
+  };
+}
+
+/**
+ * The step of a mission the unit only watches (Q50: run by hand, not started). Like a paused mission's live
+ * workers, they are settled, metered and held to the caps by the meter phase (pause at the cap, stop at cap
+ * plus grace), and nothing starts. Unlike a paused mission, nothing else happens either: settled results stay
+ * unapplied for the mission's next driver, and nothing verifies, reviews, judges, rebases or merges.
+ */
+function watchStep(st: Step): { effects: Effect[]; gate: StartGate } {
+  const gate = meterPhase(st.s, st.live);
+  st.effects.push(...gate.effects);
   return {
     effects: st.effects,
     gate: { canStart: false, startRefusal: gate.startRefusal, spend: gate.spend },

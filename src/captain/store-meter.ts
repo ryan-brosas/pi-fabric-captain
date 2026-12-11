@@ -377,16 +377,43 @@ export class MeterTable {
 
   /**
    * The slugs of every mission started, at any time: `start` launched it (`markStarted`), or it has a worker
-   * record. Only a driver creates a worker (a 4.5a unit, which wrote no `mission.started`, or a foreground
-   * `run`), so a mission one was driving before an upgrade stays the unit's (re-check MF1).
+   * record and no manual mark. Only a driver creates a worker (a 4.5a unit, which wrote no `mission.started`,
+   * or a foreground `run`), so a mission one was driving before an upgrade stays the unit's (re-check MF1).
+   * A mission run by hand first (`markManual`) stays yours until `start` (Q50).
    */
   startedMissions(): Set<string> {
     const rows = this.db
       .prepare(
-        "SELECT mission_slug FROM events WHERE kind = 'mission.started' UNION SELECT mission_slug FROM workers",
+        "SELECT mission_slug FROM events WHERE kind = 'mission.started' UNION SELECT mission_slug FROM workers " +
+          "WHERE mission_slug NOT IN (SELECT mission_slug FROM events WHERE kind = 'mission.manual')",
       )
       .all() as { mission_slug: string }[];
     return new Set(rows.map((r) => String(r.mission_slug)));
+  }
+
+  /** Missions run by hand (`mission.manual`) and never started since: the service leaves them to you (Q50). */
+  manualMissions(): Set<string> {
+    const rows = this.db
+      .prepare(
+        "SELECT mission_slug FROM events WHERE kind = 'mission.manual' EXCEPT " +
+          "SELECT mission_slug FROM events WHERE kind = 'mission.started'",
+      )
+      .all() as { mission_slug: string }[];
+    return new Set(rows.map((r) => String(r.mission_slug)));
+  }
+
+  /**
+   * A foreground `run` marks its mission manual (`mission.manual`), so it stays yours until `start`, but only
+   * when the mission doesn't count for the service yet and has no mark: one the service drives, or a 4.5a
+   * one with worker records, stays the service's. Returns whether it wrote the mark.
+   */
+  markManual(missionSlug: string, info: { pid: number; at: number }): boolean {
+    const at = this.wholeNumber("manual.at", info.at);
+    return this.store.transaction(() => {
+      if (this.startedMissions().has(missionSlug) || this.manualMissions().has(missionSlug)) return false;
+      this.store.recordEvent(missionSlug, "mission.manual", { pid: info.pid, at });
+      return true;
+    });
   }
 
   /** Records a slot pool event for the mission (the slot pool lives in its own file, outside this store). */

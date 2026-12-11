@@ -13,7 +13,13 @@ import {
   waitForDriverLock,
 } from "./captain/service/driver-lock.js";
 import { type CommandRunner, runCommand } from "./captain/service/exec.js";
-import { closeOnSignal, driveRepo, missionExit, UNIT_NAME } from "./captain/service/lifecycle.js";
+import {
+  closeOnSignal,
+  driveRepo,
+  missionExit,
+  serviceDrive,
+  UNIT_NAME,
+} from "./captain/service/lifecycle.js";
 import { defaultServicePaths } from "./captain/service/paths.js";
 import { checkEnvFile } from "./captain/service/preflight.js";
 import { type StartDeps, startMission } from "./captain/service/start.js";
@@ -303,6 +309,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
       err(`No mission ${slug} in ${root}`);
       return RUN_EXIT.error;
     }
+    manualMark(store, root, slug, err);
     await runMission(store, slug, options);
     return missionExit(store, slug, out);
   } catch (e) {
@@ -315,6 +322,20 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     ownPool?.close();
     lock?.release();
   }
+}
+
+/**
+ * Q50: a mission you run by hand that the service doesn't drive yet stays yours (`mission.manual`) until
+ * `start`. One the service drives (started, or a 4.5a one with worker records) gets no mark, and the
+ * service takes it back when this run ends. The note goes to stderr, beside the effect lines on stdout.
+ */
+function manualMark(store: CaptainStore, root: string, slug: string, note: (l: string) => void): void {
+  if (serviceDrive(store, slug) === "not-started")
+    store.meter.markManual(slug, { pid: process.pid, at: Date.now() });
+  if (serviceDrive(store, slug) === "manual")
+    note(
+      `${slug} is run by hand, so it stays yours: the service drives it only after pi-fabric-captain start ${root} ${slug}`,
+    );
 }
 
 /** The step loop's options for `run`; under the unit each effect line names its mission. */

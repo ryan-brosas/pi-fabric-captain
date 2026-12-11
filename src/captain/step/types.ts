@@ -101,6 +101,8 @@ export interface Snapshot {
   lawApproved?: Record<string, string[]>;
   /** Live workers whose slot lease was reclaimed and found no free slot (4.3b): they run unleased. */
   leasesLost?: readonly string[];
+  /** The step only watches the mission (`StepOptions.watch`, Q50): settle, meter and caps, nothing else. */
+  watch?: boolean;
 }
 
 /**

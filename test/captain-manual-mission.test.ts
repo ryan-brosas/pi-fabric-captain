@@ -1,0 +1,256 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { CommandRunner } from "../src/captain/service/exec.js";
+import {
+  driveRepo,
+  repoMissions,
+  serviceDrive,
+  unfinishedMissions,
+} from "../src/captain/service/lifecycle.js";
+import { startMission } from "../src/captain/service/start.js";
+import { RUN_EXIT } from "../src/captain/service/types.js";
+import { systemdWake } from "../src/captain/service/wake.js";
+import { runMission } from "../src/captain/step/drive.js";
+import type { CaptainStore } from "../src/captain/store.js";
+import { main } from "./cli-harness.js";
+import { type Child, end, endAll, holding, missions, settle, start, until } from "./driver-lock-harness.js";
+import { harness, plan } from "./service-harness.js";
+import { commitFile, FakeHost, fast, markStarted, withRepo } from "./step-fixtures.js";
+
+const UNIT = "pi-fabric-captain@test.service";
+const CHILD = path.join(import.meta.dir, "fixtures", "driver-child.ts");
+const NO_ENV_FILE = path.join(os.tmpdir(), `captain-manual-no-env-${process.pid}`, "env");
+const quiet: CommandRunner = () => ({ status: 0, stdout: "", stderr: "" });
+const statuses = (store: CaptainStore, slug: string) => store.listSlices(slug).map((s) => s.status);
+
+afterEach(endAll);
+
+/** One count from the store's file, read on its own connection. */
+function count(store: CaptainStore, sql: string): number {
+  const db = new DatabaseSync(store.dbPath, { readOnly: true });
+  try {
+    return Number((db.prepare(sql).get() as { n: number }).n);
+  } finally {
+    db.close();
+  }
+}
+const marks = (store: CaptainStore) =>
+  count(store, "SELECT count(*) AS n FROM events WHERE kind = 'mission.manual'");
+
+/** A manual `run <repo> m` whose builder of slice a hangs, ended unfinished (as by a failure or Ctrl-C). */
+async function manualRun(repo: string, host: FakeHost, errs: string[] = []): Promise<number> {
+  return main(["run", repo, "m"], {
+    host,
+    envFile: NO_ENV_FILE,
+    out: () => {},
+    err: (l) => errs.push(l),
+    wait: async () => {
+      throw new Error("interrupted");
+    },
+  });
+}
+
+const unitRun = (repo: string, host: FakeHost, lines: string[] = []) =>
+  main(["run", "--unit", UNIT, repo], {
+    host,
+    run: quiet,
+    envFile: NO_ENV_FILE,
+    wait: async () => {},
+    out: (l) => lines.push(l),
+    err: (l) => lines.push(l),
+  });
+
+/** Finishes a hanging builder as its agent would: commits its file and writes its report with its token. */
+function finishBuilder(host: FakeHost, sliceId: string): void {
+  const req = host.started.find((r) => r.sliceId === sliceId && r.role === "builder");
+  if (!req) throw new Error(`no builder for ${sliceId}`);
+  commitFile(req.cwd, `${sliceId}/file.txt`, `${sliceId}\n`);
+  const token = /"token":"([0-9a-f]+)"/.exec(req.prompt)?.[1];
+  fs.writeFileSync(req.reportPath, JSON.stringify({ status: "completed", summary: "done", token }), "utf8");
+}
+
+/** systemdWake over an installed current unit, systemctl stubbed. */
+function unitWake() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "captain-manual-wake-"));
+  const run: CommandRunner = (file) => ({
+    status: 0,
+    stdout: file === "systemd-escape" ? `${UNIT}\n` : "",
+    stderr: "",
+  });
+  fs.writeFileSync(path.join(dir, UNIT), `ExecStart="/n" "/cli.js" "run" "--unit" "${UNIT}" "/r"\n`);
+  const wake = systemdWake({
+    run,
+    paths: { unitDir: dir, envFile: path.join(dir, "env"), releasesRoot: dir },
+  });
+  return { wake, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+describe("Q50: a mission run by hand stays yours until start", () => {
+  test(
+    "start after a manual run hands the mission to the service, which drives it to the end",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const host = new FakeHost({ a: { hang: true } });
+      const errs: string[] = [];
+      expect(await manualRun(repo, host, errs)).toBe(RUN_EXIT.error);
+      expect(errs[0]).toBe(
+        `m is run by hand, so it stays yours: the service drives it only after pi-fabric-captain start ${path.resolve(repo)} m`,
+      );
+      expect(store.meter.manualMissions()).toEqual(new Set(["m"]));
+      expect(store.meter.startedMissions().has("m")).toBe(false);
+      expect(serviceDrive(store, "m")).toBe("manual");
+      expect(unfinishedMissions(store)).toEqual([]);
+      // Its live builder is watched only; the next driver acts on it.
+      expect(repoMissions(store)).toEqual(["m"]);
+      const h = harness();
+      try {
+        expect((await startMission(repo, "m", h.deps)).code).toBe(0);
+      } finally {
+        h.cleanup();
+      }
+      expect(store.meter.manualMissions()).toEqual(new Set());
+      expect(serviceDrive(store, "m")).toBe("drives");
+      expect(unfinishedMissions(store)).toEqual(["m"]);
+      finishBuilder(host, "a");
+      const lines: string[] = [];
+      expect(await unitRun(repo, host, lines)).toBe(RUN_EXIT.merged);
+      expect(statuses(store, "m")).toEqual(["integrated"]);
+      expect(lines).toContain("mission m: 1 integrated");
+    }),
+    60_000,
+  );
+
+  test(
+    "a manual run of a mission the service drives writes no mark, and the service drives it after",
+    withRepo(async (repo, store) => {
+      plan(store);
+      markStarted(store, "m");
+      const host = new FakeHost({ a: { hang: true } });
+      const errs: string[] = [];
+      expect(await manualRun(repo, host, errs)).toBe(RUN_EXIT.error);
+      expect(errs.join("\n")).not.toContain("run by hand");
+      expect(store.meter.manualMissions()).toEqual(new Set());
+      expect(marks(store)).toBe(0);
+      expect(serviceDrive(store, "m")).toBe("drives");
+      finishBuilder(host, "a");
+      expect(await unitRun(repo, host)).toBe(RUN_EXIT.merged);
+      expect(statuses(store, "m")).toEqual(["integrated"]);
+    }),
+    60_000,
+  );
+
+  test(
+    "a 4.5a-style mission (worker records, no mark) still counts: a manual run of it writes no mark",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const host = new FakeHost({ a: { hang: true } });
+      // A worker record from an older driver (a library runMission writes no mark), and no mission.started.
+      await runMission(store, "m", { host, ...fast, maxSteps: 1, wait: async () => {} }).catch(() => {});
+      expect(store.listUnsettledWorkers("m").length).toBe(1);
+      expect(store.meter.startedMissions().has("m")).toBe(true);
+      expect(await manualRun(repo, host)).toBe(RUN_EXIT.error);
+      expect(marks(store)).toBe(0);
+      expect(serviceDrive(store, "m")).toBe("drives");
+    }),
+    60_000,
+  );
+
+  test(
+    "the unit only watches a manual mission's live worker: metered, held to its caps (pause, then stop at cap + grace), nothing starts",
+    withRepo(async (repo, store) => {
+      plan(store, { minutes: 1 });
+      const host = new FakeHost({ a: { hang: true } });
+      expect(await manualRun(repo, host)).toBe(RUN_EXIT.error);
+      const [w] = store.listUnsettledWorkers("m");
+      if (!w) throw new Error("expected the manual builder");
+      const startedBefore = host.started.length;
+      let clock = w.startedAt;
+      const kinds: string[] = [];
+      const code = await driveRepo(store, {
+        ...fast,
+        host,
+        now: () => clock,
+        wait: async () => {
+          clock += 30_000;
+        },
+        unit: UNIT,
+        run: quiet,
+        out: () => {},
+        err: () => {},
+        onStep: (r) => kinds.push(...r.applied.map((a) => a.effect.kind)),
+      });
+      expect(code).toBe(RUN_EXIT.merged);
+      expect(new Set(kinds)).toEqual(new Set(["meter", "pause", "stopWorker"]));
+      expect(host.started.length).toBe(startedBefore);
+      expect(host.stopped.length).toBe(1);
+      const seconds = store.meter.charged("m")[w.id]?.seconds ?? 0;
+      // cap 60 s + 10% grace + one observation (30 s).
+      expect(seconds).toBeGreaterThan(60);
+      expect(seconds).toBeLessThanOrEqual(66 + 30);
+      expect(store.getMission("m")?.status).toBe("paused");
+      expect(statuses(store, "m")).toEqual(["in_progress"]);
+      expect(serviceDrive(store, "m")).toBe("manual");
+    }),
+    60_000,
+  );
+
+  test(
+    "a Ctrl-C'd manual run's live worker: the unit settles and meters it, starts and merges nothing, and leaves its result to the next driver",
+    withRepo(async (repo, store) => {
+      missions(store);
+      const done = path.join(repo, ".adopt-done");
+      let holder: Child | undefined;
+      let unit: Child | undefined;
+      const w = unitWake();
+      try {
+        holder = await holding(repo);
+        // While the run lives it drives m, and m stays yours after it.
+        expect(w.wake(repo, "m", serviceDrive(store, "m")).reason).toBe(
+          `started ${UNIT} (a no-op if it was running); the manual run (pid ${holder.pid}) drives m now and picks this up itself; it stays yours when that run ends: run start m to have the service drive it`,
+        );
+        unit = start(process.execPath, [CHILD, "unit", repo], {
+          CAPTAIN_TEST_PLANS: "{}",
+          CAPTAIN_TEST_ADOPT: done,
+        });
+        await until("the unit's waiting line", () =>
+          (unit as Child).out().includes("waiting for the Captain"),
+        );
+        holder.proc.kill("SIGINT");
+        expect((await holder.exit).signal).toBe("SIGINT");
+        expect(w.wake(repo, "m", serviceDrive(store, "m")).reason).toBe(
+          `started ${UNIT} (a no-op if it was running); run start m to have the service drive it`,
+        );
+        const [worker] = store.listUnsettledWorkers("m");
+        if (!worker) throw new Error("expected the manual builder still running");
+        const before = store.meter.charged("m")[worker.id]?.seconds ?? 0;
+        await until("the unit to meter m", () => /\bm step \d+ meter a /.test((unit as Child).out()));
+        await until("a later charge", () => (store.meter.charged("m")[worker.id]?.seconds ?? 0) > before);
+        await settle(200);
+        fs.writeFileSync(done, "");
+        await until("the unit's end", () => (unit as Child).out().includes("no unfinished missions left"));
+        expect(await unit.exit).toEqual({ code: 0, signal: null });
+        const text = unit.out();
+        expect(text).toMatch(/\bm step \d+ settle a builder completed /);
+        expect(text).not.toMatch(
+          /\bm step \d+ (claim|prepare|startWorker|complete|verify|merge|fail|escalate) /,
+        );
+        expect(text).not.toMatch(/^mission m: /m);
+        expect(count(store, "SELECT count(*) AS n FROM workers WHERE mission_slug = 'm'")).toBe(1);
+        const settled = store.getWorker(worker.id);
+        expect(settled?.outcome).toBe("completed");
+        // The result waits for the mission's next driver: you, or the service after start.
+        expect(settled?.appliedAt).toBeNull();
+        expect(statuses(store, "m")).toEqual(["in_progress"]);
+        expect(serviceDrive(store, "m")).toBe("manual");
+      } finally {
+        w.cleanup();
+        await end(holder);
+        await end(unit);
+      }
+    }),
+    60_000,
+  );
+});
