@@ -323,6 +323,42 @@ describe("Captain caps metering (4.3a)", () => {
   );
 
   test(
+    "S1 fix2: two failed reads in a row after a worker settles leave its tokens pending; the next good read charges them",
+    withRepo(async (_repo, store) => {
+      let t = 1_000_000;
+      store.initMission({ slug: "m", goal: "m" });
+      addSlices(store, "m", 1);
+      const host = new ClockHost(
+        () => t,
+        () => 30_000,
+      );
+      let fail = false;
+      const source: TokenSource = {
+        name: "ledger",
+        async read(ws) {
+          if (fail) throw new Error("ledger down");
+          return new Map(ws.map((w) => [w.id, 500]));
+        },
+      };
+      const opts = { host, ...fast, now: () => t, tokenSources: [source] };
+      await runStep(store, "m", opts);
+      const id = host.started[0]?.id ?? "";
+      fail = true;
+      t += 40_000;
+      await runStep(store, "m", opts); // the worker settles; its read fails
+      t += 1_000;
+      await runStep(store, "m", opts); // the pending re-read fails too
+      expect(store.meter.tokensPending("m").map((w) => w.id)).toEqual([id]);
+      expect(store.getMission("m")?.spend.tokens).toBe(0);
+      fail = false;
+      t += 1_000;
+      await runStep(store, "m", opts);
+      expect(store.getMission("m")?.spend.tokens).toBe(500);
+      expect(store.meter.tokensPending("m")).toEqual([]);
+    }),
+  );
+
+  test(
     "security S2: a token read that hangs times out, counts as failed, and its tokens are charged later",
     withRepo(async (_repo, store) => {
       let t = 1_000_000;
