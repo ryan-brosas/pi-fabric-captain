@@ -9,12 +9,14 @@ import * as slots from "../laws/slots.laws.ts";
 // `mutants`, each naming the one law that alone must refute it.
 // Typed loosely here because each file's rule has its own state shape.
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous gdp-wired rules
+type Loose = any;
 type LawFile = {
   name: string;
-  real: any;
-  mutant: any;
-  mutants?: { rule: any; refutedBy: string | null }[];
-  lawsOf: (r: any) => { laws: any[]; stepLaws: any[] };
+  real: Loose;
+  mutant: Loose;
+  mutants?: { rule: Loose; refutedBy: string | null }[];
+  lawsOf: (r: Loose) => { laws: Loose[]; stepLaws: Loose[] };
+};
 };
 
 const files: LawFile[] = [budget, slots, driver, slice];
