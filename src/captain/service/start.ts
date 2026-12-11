@@ -25,7 +25,7 @@ import {
   toolHomeDirs,
 } from "./tools.js";
 import type { Refusal, ServicePaths, ToolPin, UnitEnv } from "./types.js";
-import { renderUnit, unitName, verifyUnit } from "./unit.js";
+import { renderUnit, unitName, unitSlug, verifyUnit } from "./unit.js";
 import { applyRecovery, type PlannedMove, planRecovery, type Recovery } from "./worktree-recovery.js";
 
 export interface StartDeps {
@@ -263,6 +263,21 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     const unitPath = path.join(deps.paths.unitDir, name);
     const current = fs.existsSync(unitPath) ? fs.readFileSync(unitPath, "utf8") : null;
     const changed = current !== text;
+    // ADR 0001: one unit drives a repo. Never swap the mission under a unit that is running or starting.
+    const driving = current === null ? null : unitSlug(current);
+    if (driving !== null && driving !== slug) {
+      const r = systemctl("is-active", name);
+      const said = r.stdout.trim();
+      if (r.status !== 3 || ["activating", "deactivating", "reloading", "refreshing"].includes(said)) {
+        const how = r.status === 0 ? said || "active" : said || `is-active: ${firstLine(r)}`;
+        return refuse([
+          {
+            rule: "other-mission-running",
+            reason: `mission ${driving} is driving ${root} through ${name} (${how}); one unit drives a repo, so stop it first with \`systemctl --user stop ${name}\`, then start ${slug}`,
+          },
+        ]);
+      }
+    }
     const isActive = () => systemctl("is-active", "--quiet", name).status === 0;
     // An active, unchanged unit is not stopped, so its half-made worktrees stay: nothing to ask about.
     const leaveMoves = moves.length > 0 && !changed && isActive();

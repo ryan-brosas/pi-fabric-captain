@@ -82,6 +82,17 @@ export function renderUnit(spec: UnitSpec): string {
   ].join("\n");
 }
 
+/**
+ * The mission an installed unit drives: the last word of its `ExecStart=` (as `renderUnit` writes it),
+ * unescaped. Null when the text has no such line.
+ */
+export function unitSlug(text: string): string | null {
+  const exec = /^ExecStart=(.*)$/m.exec(text)?.[1];
+  const last = exec === undefined ? undefined : /"((?:[^"\\]|\\.)*)"\s*$/.exec(exec)?.[1];
+  if (last === undefined) return null;
+  return last.replace(/\$\$/g, "$").replace(/%%/g, "%").replace(/\\(.)/g, "$1");
+}
+
 /** `systemd-analyze --user verify` on the text, written to a temp folder. Null when it passes. */
 export function verifyUnit(name: string, text: string, run: CommandRunner): string | null {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "captain-unit-"));

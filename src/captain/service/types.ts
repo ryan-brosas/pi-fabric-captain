@@ -17,7 +17,8 @@ export type PreflightRule =
   | "mission-finished"
   | "repo-mismatch"
   | "bad-build"
-  | "env-sets-path";
+  | "env-sets-path"
+  | "other-mission-running";
 
 /**
  * What `run` exits with. The unit restarts on any failure except `blocked` and `paused` (a mission

@@ -5,8 +5,17 @@ import path from "node:path";
 import { runCommand } from "../src/captain/service/exec.js";
 import { checkNode } from "../src/captain/service/preflight.js";
 import { startMission } from "../src/captain/service/start.js";
+import { renderUnit, unitSlug } from "../src/captain/service/unit.js";
 import { applyRecovery, inspectWorktree } from "../src/captain/service/worktree-recovery.js";
-import { halfMade, harness, PACKAGE_ROOT, plan, refusedWith } from "./service-harness.js";
+import {
+  type Harness,
+  halfMade,
+  harness,
+  PACKAGE_ROOT,
+  plan,
+  refusedWith,
+  systemctlCalls,
+} from "./service-harness.js";
 import { git, initGitRepo, withRepo } from "./step-fixtures.js";
 
 const driveOf = (repo: string) => path.join(fs.realpathSync(repo), ".pi", "captains", "m");
@@ -211,5 +220,98 @@ describe("codex 5: the unit's node must meet engines.node", () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe("codex 6: one unit per repo; a second mission can't replace the running one", () => {
+  async function installM(h: Harness, repo: string, store: import("../src/captain/store.js").CaptainStore) {
+    plan(store);
+    store.initMission({ slug: "n", goal: "g", caps: { tokens: 1000, minutes: 60 } });
+    store.addSlice({ missionSlug: "n", id: "a", title: "A", scopeGlobs: ["a/**"] });
+    const first = await startMission(repo, "m", h.deps);
+    expect(first.code).toBe(0);
+    h.calls.length = 0;
+    return { unitPath: first.unitPath ?? "", text: fs.readFileSync(first.unitPath ?? "", "utf8") };
+  }
+
+  for (const [label, active, stdout] of [
+    ["active", true, "active\n"],
+    ["activating (auto-restart)", false, "activating\n"],
+  ] as const) {
+    test(
+      `mission n is refused while the unit driving m is ${label}; the unit file is untouched`,
+      withRepo(async (repo, store) => {
+        const h = harness();
+        try {
+          const { unitPath, text } = await installM(h, repo, store);
+          h.state.active = active;
+          const base = h.deps.run;
+          h.deps.run = (f, a, o) => {
+            if (f === "systemctl" && a[1] === "is-active" && !a.includes("--quiet")) {
+              h.calls.push([f, ...a]);
+              return { status: active ? 0 : 3, stdout, stderr: "" };
+            }
+            return base(f, a, o);
+          };
+          const r = await startMission(repo, "n", h.deps);
+          expect(r.code).toBe(1);
+          const reason = r.refusals.find((x) => x.rule === "other-mission-running")?.reason ?? "";
+          expect(reason).toContain(`mission m is driving`);
+          expect(reason).toContain(`(${stdout.trim()})`);
+          expect(reason).toContain("systemctl --user stop pi-fabric-captain@");
+          expect(reason).toContain("then start n");
+          expect(systemctlCalls(h).map((c) => c[2])).toEqual(["is-active"]);
+          expect(fs.readFileSync(unitPath, "utf8")).toBe(text);
+        } finally {
+          h.cleanup();
+        }
+      }),
+    );
+  }
+
+  test(
+    "mission n starts once the unit driving m is inactive, and the unit then names n",
+    withRepo(async (repo, store) => {
+      const h = harness();
+      try {
+        const { unitPath } = await installM(h, repo, store);
+        h.state.active = false;
+        const r = await startMission(repo, "n", h.deps);
+        expect(r.code).toBe(0);
+        expect(unitSlug(fs.readFileSync(unitPath, "utf8"))).toBe("n");
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+
+  test(
+    "starting m again while it runs keeps today's behaviour (no refusal)",
+    withRepo(async (repo, store) => {
+      const h = harness();
+      try {
+        await installM(h, repo, store);
+        h.state.active = true;
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(0);
+        expect(r.refusals).toEqual([]);
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+
+  test("unitSlug reads back the slug renderUnit wrote, escapes included", () => {
+    for (const slug of ["m", 'we"ird $HOME %i \\x']) {
+      const text = renderUnit({
+        repoRoot: "/r",
+        slug,
+        node: "/usr/bin/node",
+        releaseDir: "/rel",
+        env: { workingDirectory: "/rel", envFile: "/e", pathEnv: "/usr/bin" },
+      });
+      expect(unitSlug(text)).toBe(slug);
+    }
+    expect(unitSlug("[Service]\n")).toBeNull();
   });
 });
