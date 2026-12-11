@@ -7,7 +7,7 @@ import { answerCard } from "./cards.js";
 import { refuseMissionFolder } from "./control-guard.js";
 import { serviceDrive } from "./service/lifecycle.js";
 import { type PiConfirm, startFromPi } from "./service/pi-start.js";
-import { type ResumeCheck, resumeToolCheck } from "./service/resume-check.js";
+import { type ResumeCheck, resumeChecks, resumeToolCheck } from "./service/resume-check.js";
 import type { StartDeps } from "./service/start.js";
 import { systemdWake, type Wake } from "./service/wake.js";
 import { CaptainStore } from "./store.js";
@@ -153,6 +153,10 @@ export const wakeFor = (start?: Partial<StartDeps>): Wake =>
 /** Resume's tool check (Q51 A) with start's own runner and paths, so tests stub both, as `wakeFor` does. */
 export const resumeCheckFor = (start?: Partial<StartDeps>): ResumeCheck =>
   resumeToolCheck({ run: start?.run, paths: start?.paths });
+
+/** N4: whether that check will run for `slug` (and may probe for up to 60 s per tool). */
+export const resumeChecksFor = (store: CaptainStore, slug: string, start?: Partial<StartDeps>): boolean =>
+  resumeChecks(store, slug, { run: start?.run, paths: start?.paths });
 
 /**
  * Resumes a paused mission for Pi, then wakes its service, which exits while paused (exit 3). `check` (Q51 A,

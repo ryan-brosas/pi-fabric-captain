@@ -153,6 +153,10 @@ export function checkNode(versionText: string, packageJson: string): Refusal[] {
 /**
  * systemd applies `EnvironmentFile=` after `Environment=`, so a `PATH` in the env file would replace the
  * pinned one, in the probes and in the unit alike. Refusing it keeps the unit on the PATH start probed.
+ * MF1/N5: the proof check reads the env file only through systemd (`unitEnvironment`), so this scan no longer
+ * shapes the check's environment; it guards the unit's `PATH` before any probe runs (start, resume and the
+ * CLI's check). A line is a `PATH` override as systemd reads it: `PATH=` with optional blanks around the name.
+ * `export PATH=...` is not one: systemd skips it as the invalid name `export PATH`.
  * A file that exists but can't be read (or is a directory) is `env-file-unreadable`: systemd would skip
  * it, but start can't tell what it holds, so it fails closed.
  */
@@ -170,7 +174,7 @@ export function checkEnvFile(envFile: string): Refusal[] {
       },
     ];
   }
-  if (!/^[ \t]*(export[ \t]+)?PATH[ \t]*=/m.test(text)) return [];
+  if (!/^[ \t]*PATH[ \t]*=/m.test(text)) return [];
   return [
     {
       rule: "env-sets-path",

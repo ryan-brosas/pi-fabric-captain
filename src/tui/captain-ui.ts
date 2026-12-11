@@ -8,6 +8,7 @@ import {
   pauseFromPi,
   piActor,
   resumeCheckFor,
+  resumeChecksFor,
   resumeFromPi,
   wakeFor,
 } from "../captain/provider-control.js";
@@ -26,6 +27,9 @@ const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const STARTER_TEMPLATES_DIR = path.resolve(MODULE_DIR, "../../templates");
 
 export { formatSpend } from "../captain/caps.js";
+
+/** Long enough for Pi's TUI to draw a notice (it throttles frames to 16 ms) before a blocking step. */
+const TUI_FRAME_MS = 50;
 
 function formatMissionSummary(repoRoot: string, slug?: string): string {
   const dbPath = path.join(repoRoot, ".pi", "captains", "captain.sqlite");
@@ -102,6 +106,11 @@ async function control(
     const by = piActor(ctx);
     if (sub === "pause") ctx.ui.notify(pauseFromPi(store, slug, by, reason).message, "info");
     else {
+      // N4: resume's probes run synchronously (up to 60 s per tool), so say so and let the TUI draw it first.
+      if (resumeChecksFor(store, slug, startOverrides)) {
+        ctx.ui.notify(`checking tools for ${slug} ...`, "info");
+        await new Promise((r) => setTimeout(r, TUI_FRAME_MS));
+      }
       const check = resumeCheckFor(startOverrides);
       const r = resumeFromPi(store, slug, by, reason, wake, Date.now(), check);
       ctx.ui.notify(r.message, r.refusals.length > 0 ? "error" : "info");

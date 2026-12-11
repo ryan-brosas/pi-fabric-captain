@@ -52,6 +52,11 @@ export interface Harness {
   tmp: string;
   /** Per-tool canned answer of `systemd-run <tool> ...`; a tool without one runs its fake directly. */
   probe: Map<string, CommandResult>;
+  /**
+   * What the fake systemd's `systemd-run ... /usr/bin/env -0` prints for a transient unit, with `PATH` from its
+   * `-E PATH=`: synthetic values only, never the host's environment. A canned `probe.get("env")` replaces it.
+   */
+  unitEnv: Record<string, string>;
   /** What the stubbed `systemctl --user is-active` says; a stubbed `stop` clears it. */
   state: { active: boolean };
   cleanup: () => void;
@@ -66,12 +71,22 @@ export function harness(tools: readonly string[] = REQUIRED_TOOLS): Harness {
   const lines: string[] = [];
   const probe = new Map<string, CommandResult>();
   const state = { active: false };
+  const unitEnv: Record<string, string> = { HOME: path.join(tmp, "home"), LANG: "C.UTF-8" };
   const run: CommandRunner = (file, args, opts) => {
     calls.push([file, ...args]);
     if (file === "systemd-run") {
       const command = args.slice(args.indexOf("--") + 1);
       const canned = probe.get(path.basename(command[0] ?? ""));
-      return canned ?? runCommand(command[0] ?? "", command.slice(1), opts);
+      if (canned) return canned;
+      if (path.basename(command[0] ?? "") === "env") {
+        const pathArg = args.find((a) => a.startsWith("PATH="));
+        const env = { ...unitEnv, ...(pathArg ? { PATH: pathArg.slice(5) } : {}) };
+        const stdout = Object.entries(env)
+          .map(([k, v]) => `${k}=${v}\0`)
+          .join("");
+        return { status: 0, stdout, stderr: "" };
+      }
+      return runCommand(command[0] ?? "", command.slice(1), opts);
     }
     if (file === "systemctl") {
       if (args.includes("is-active")) return { status: state.active ? 0 : 3, stdout: "", stderr: "" };
@@ -103,6 +118,7 @@ export function harness(tools: readonly string[] = REQUIRED_TOOLS): Harness {
     bin,
     tmp,
     probe,
+    unitEnv,
     state,
     cleanup: () => fs.rmSync(tmp, { recursive: true, force: true }),
   };
@@ -145,12 +161,8 @@ export function override(
   };
 }
 
-/**
- * The systemctl calls that act on units. `show-environment` only reads the user manager's environment for the
- * proof check (Q53 A), so a refused start may make it; the Q53 tests assert it on their own.
- */
-export const systemctlCalls = (h: Harness) =>
-  h.calls.filter((c) => c[0] === "systemctl" && !c.includes("show-environment"));
+/** Every systemctl call: a refused start makes none (the proof check reads its environment via systemd-run). */
+export const systemctlCalls = (h: Harness) => h.calls.filter((c) => c[0] === "systemctl");
 export const rules = (r: { refusals: { rule: string }[] }) => r.refusals.map((x) => x.rule);
 
 export async function refusedWith(h: Harness, repo: string, rule: string): Promise<StartResult> {

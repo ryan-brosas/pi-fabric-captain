@@ -27,6 +27,24 @@ export function unitPathEnv(text: string): string | null {
   return value.startsWith("PATH=") ? value.slice(5) : null;
 }
 
+/** The installed unit file the check reads, when resume of `slug` is checked at all: else null. */
+function checkedUnit(
+  store: CaptainStore,
+  slug: string,
+  run: CommandRunner,
+  paths: ServicePaths,
+): string | null {
+  if (store.getMission(slug)?.status !== "paused" || serviceDrive(store, slug) !== "drives") return null;
+  const file = path.join(paths.unitDir, unitName(fs.realpathSync(store.repoRoot), run));
+  // No unit: the wake says so, and the start it asks for runs the whole pre-flight.
+  return fs.existsSync(file) ? file : null;
+}
+
+/** N4: true when `resumeToolCheck` will check `slug` (and may probe), so a caller can say so first. */
+export function resumeChecks(store: CaptainStore, slug: string, deps: ResumeCheckDeps = {}): boolean {
+  return checkedUnit(store, slug, deps.run ?? runCommand, deps.paths ?? defaultServicePaths()) !== null;
+}
+
 /**
  * Q51 A: before resume changes anything, the quick tool check of start's pre-flight, without the proof check.
  * Only for a paused mission the installed unit drives: the scope at the mission's integration head (else its
@@ -39,13 +57,10 @@ export function resumeToolCheck(deps: ResumeCheckDeps = {}): ResumeCheck {
   const run = deps.run ?? runCommand;
   return (store, slug) => {
     const mission = store.getMission(slug);
-    if (mission?.status !== "paused" || serviceDrive(store, slug) !== "drives") return [];
     const paths = deps.paths ?? defaultServicePaths();
+    const file = checkedUnit(store, slug, run, paths);
+    if (!mission || file === null) return [];
     const root = fs.realpathSync(store.repoRoot);
-    const name = unitName(root, run);
-    const file = path.join(paths.unitDir, name);
-    // No unit: the wake says so, and the start it asks for runs the whole pre-flight.
-    if (!fs.existsSync(file)) return [];
     const again = `run start ${slug} again`;
     const pathEnv = unitPathEnv(fs.readFileSync(file, "utf8"));
     if (pathEnv === null)

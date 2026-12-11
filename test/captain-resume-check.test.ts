@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,11 +8,11 @@ import type { FabricInvocationContext } from "pi-fabric/protocol";
 import { createCaptainProvider } from "../src/captain/provider.js";
 import { startMission } from "../src/captain/service/start.js";
 import { resolveTools, toolNames } from "../src/captain/service/tools.js";
-import { parseEnvFile, parseManagerEnv } from "../src/captain/service/unit-env.js";
+import { unitEnvironment } from "../src/captain/service/unit-env.js";
 import type { Wake } from "../src/captain/service/wake.js";
 import type { CaptainStore } from "../src/captain/store.js";
 import { registerCaptainUi } from "../src/tui/captain-ui.js";
-import { type Harness, harness, override, plan, writeTools } from "./service-harness.js";
+import { type Harness, harness, plan, writeTools } from "./service-harness.js";
 import { commitFile, git, withRepo } from "./step-fixtures.js";
 
 const tmpPreflights = () =>
@@ -22,62 +23,39 @@ const tmpPreflights = () =>
 
 const GO_LAW = "package lim\n\n// gdp: law capped: Used <= Limit\ntype L struct{ Used, Limit uint }\n";
 
-const showEnv = (h: Harness, stdout: string) => {
-  h.deps.run = override(h.deps.run, (file, args) =>
-    file === "systemctl" && args.includes("show-environment") ? stdout : null,
-  );
-};
+/** A synthetic secret: it may reach the check's environment, never a printed line. */
+const SECRET = "sk-q55-never-printed";
 
-describe("Q53 A: the service's environment, read as systemd writes it", () => {
-  test("show-environment: plain values and systemd's $'...' quoting", () => {
-    const text = [
-      "HOME=/home/u",
-      "LANG=en_US.UTF-8",
-      "Q=$'a\\tb\\nc\\\\d\\'e'",
-      "SPACE=$'x y'",
-      "EMPTY=",
-      "1BAD=x",
-      "no equals",
-      "",
-    ].join("\n");
-    expect(parseManagerEnv(text)).toEqual({
-      HOME: "/home/u",
-      LANG: "en_US.UTF-8",
-      Q: "a\tb\nc\\d'e",
-      SPACE: "x y",
-      EMPTY: "",
-    });
+/** The fake systemd's answer to `systemd-run ... /usr/bin/env -0`: these entries, NUL-ended. */
+const unitEnvOut = (h: Harness, env: Record<string, string>) =>
+  h.probe.set("env", {
+    status: 0,
+    stdout: Object.entries(env)
+      .map(([k, v]) => `${k}=${v}\0`)
+      .join(""),
+    stderr: "",
   });
 
-  test("the env file: comments, quotes, escapes, continuation, export, bad names", () => {
-    const text = [
-      "# comment",
-      "; also a comment",
-      "A=plain  ",
-      "  B = spaced value",
-      "C='single $x \\n'",
-      'D="double \\"q\\" \\$x \\n"',
-      "E=one\\",
-      "two",
-      "export F=exported",
-      "G=a#b",
-      "bad-name=1",
-      "H=",
-    ].join("\n");
-    expect(parseEnvFile(text)).toEqual({
-      A: "plain",
-      B: "spaced value",
-      C: "single $x \\n",
-      D: 'double "q" $x \\n',
-      E: "onetwo",
-      F: "exported",
-      G: "a#b",
-      H: "",
-    });
+/** The variables a fake tool's `env -0` saw, without the ones its own shell adds. */
+function seenEnv(file: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const e of fs.readFileSync(file, "utf8").split("\0")) {
+    const eq = e.indexOf("=");
+    if (eq > 0 && !["PWD", "OLDPWD", "SHLVL", "_"].includes(e.slice(0, eq)))
+      out[e.slice(0, eq)] = e.slice(eq + 1);
+  }
+  return out;
+}
+
+describe("Q53 A, MF1 (Q55 A): the check's environment comes from systemd, Captain parses nothing", () => {
+  test("env -0 output: split on NUL, at the first = of each entry", () => {
+    const run = () => ({ status: 0, stdout: "K=a=b\0EMPTY=\0ML=x\ny\0NOEQ\0=v\0", stderr: "" });
+    const env = unitEnvironment({ workingDirectory: "/", envFile: "/e", pathEnv: "/p" }, run);
+    expect(env).toEqual({ K: "a=b", EMPTY: "", ML: "x\ny" });
   });
 
   test(
-    "start's proof check runs in the manager's env plus the env file, never the caller's",
+    "start's proof check runs in exactly what the probes' transient unit prints with env -0, never the caller's",
     withRepo(async (repo, store) => {
       plan(store);
       commitFile(repo, "k/PROOF.bend", "# proofs\n");
@@ -85,31 +63,53 @@ describe("Q53 A: the service's environment, read as systemd writes it", () => {
       const seen = path.join(h.tmp, "bend-env");
       fs.writeFileSync(
         path.join(h.bin, "bend"),
-        `#!/bin/sh\n[ "$2" = --verdict ] || { echo Bend; exit 0; }\nenv > '${seen}'\necho "ALL PROOFS CHECK"\n`,
+        `#!/bin/sh\n[ "$2" = --verdict ] || { echo Bend; exit 0; }\n/usr/bin/env -0 > '${seen}'\necho "ALL PROOFS CHECK"\n`,
         { mode: 0o755 },
       );
+      // Lines a home-made parser reads differently from systemd 262 (the review's MF1 table), in a CRLF file.
       fs.mkdirSync(path.dirname(h.deps.paths.envFile), { recursive: true });
-      fs.writeFileSync(h.deps.paths.envFile, "Q53_FILE=from-file\nQ53_BOTH=file\n", { mode: 0o600 });
-      showEnv(h, "Q53_MANAGER=from-manager\nQ53_BOTH=manager\nQ53_QUOTED=$'a\\tb'\nPATH=/manager/bin\n");
+      const file = [
+        "export Q55_E=1",
+        'Q55_A=foo"bar"',
+        "Q55_B=x 'y'",
+        "# comment \\",
+        "Q55_D=after",
+        "Q55_N=val",
+      ];
+      fs.writeFileSync(h.deps.paths.envFile, `${file.join("\r\n")}\r\n`, { mode: 0o600 });
+      // What the fake systemd says the unit gets: systemd's reading of those lines, plus a secret and a newline.
+      const unitPath = `${h.bin}:/usr/bin:/bin`;
+      const want = {
+        HOME: path.join(h.tmp, "home"),
+        Q55_A: 'foo"bar"',
+        Q55_B: "x 'y'",
+        Q55_D: "after",
+        Q55_N: "val",
+        Q55_ML: "line1\nline2",
+        Q55_TOKEN: SECRET,
+        PATH: unitPath,
+      };
+      unitEnvOut(h, want);
       process.env.Q53_CALLER = "from-caller";
       try {
         const r = await startMission(repo, "m", h.deps);
         expect(r.refusals).toEqual([]);
         expect(r.code).toBe(0);
-        const env = Object.fromEntries(
-          fs
-            .readFileSync(seen, "utf8")
-            .split("\n")
-            .filter((l) => l.includes("="))
-            .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
-        );
-        expect(env.Q53_CALLER).toBeUndefined();
-        expect(env.Q53_FILE).toBe("from-file");
-        expect(env.Q53_MANAGER).toBe("from-manager");
-        expect(env.Q53_BOTH).toBe("file");
-        expect(env.Q53_QUOTED).toBe("a\tb");
-        expect(env.HOME).toBe(os.userInfo().homedir);
-        expect(env.PATH).toBe(`${h.bin}:${h.bin}:/usr/bin:/bin`);
+        const env = seenEnv(seen);
+        // checkProofs puts bend's own folder first on PATH and adds BEND_NO_TELEMETRY, as verify does; every
+        // other variable is systemd's, exactly.
+        expect(env.PATH).toBe(`${h.bin}:${unitPath}`);
+        expect({ ...env, PATH: unitPath }).toEqual({ ...want, BEND_NO_TELEMETRY: "1" });
+        // The same transient unit the probes run in: only the command after `--` differs.
+        const runs = h.calls.filter((c) => c[0] === "systemd-run");
+        const envCall = runs.find((c) => c.at(-2) === "/usr/bin/env" && c.at(-1) === "-0") ?? [];
+        const probe = runs.find((c) => c.includes(path.join(h.bin, "lean"))) ?? [];
+        const opts = (c: string[]) =>
+          c.slice(0, c.indexOf("--")).filter((a) => !a.startsWith("--working-directory="));
+        expect(opts(envCall)).toEqual(opts(probe));
+        expect(envCall).toContain(`EnvironmentFile=-${h.deps.paths.envFile}`);
+        expect(envCall).toContain(`PATH=${unitPath}`);
+        expect(h.lines.some((l) => l.includes(SECRET))).toBe(false);
       } finally {
         delete process.env.Q53_CALLER;
         h.cleanup();
@@ -119,28 +119,57 @@ describe("Q53 A: the service's environment, read as systemd writes it", () => {
   );
 
   test(
-    "a user manager start can't read fails start with that line, before any temp folder or unit",
+    "a PATH from systemd other than the pinned one refuses env-sets-path, naming PATH, never a value",
     withRepo(async (repo, store) => {
       plan(store);
       commitFile(repo, "k/PROOF.bend", "# proofs\n");
       const h = harness(toolNames(true));
-      showEnv(h, "!Failed to connect to bus: No medium found");
+      unitEnvOut(h, { HOME: path.join(h.tmp, "home"), Q55_TOKEN: SECRET, PATH: `/opt/${SECRET}/bin` });
       const before = tmpPreflights();
       try {
         const r = await startMission(repo, "m", h.deps);
-        expect(r.code).toBe(2);
-        expect(h.lines).toContain(
-          "start m failed: systemctl --user show-environment failed: Failed to connect to bus: No medium found; the proof check runs in the service's environment, which comes from the systemd user manager",
-        );
+        expect(r.code).toBe(1);
+        expect(r.refusals).toEqual([
+          {
+            rule: "env-sets-path",
+            reason: `the unit's environment has a PATH other than the one start pins (systemd read ${h.deps.paths.envFile}); remove the PATH line from it`,
+          },
+        ]);
+        expect(h.lines.some((l) => l.includes(SECRET))).toBe(false);
         expect(fs.existsSync(h.deps.paths.unitDir)).toBe(false);
         expect(tmpPreflights()).toEqual(before);
-        expect(store.meter.startedMissions().has("m")).toBe(false);
       } finally {
         h.cleanup();
       }
     }),
     60_000,
   );
+
+  for (const stderr of ["Failed to connect to bus: No medium found", ""])
+    test(
+      `a unit systemd-run can't run fails start (exit 2) with ${stderr ? "its line" : "its exit"}, never its output, before any temp folder or unit`,
+      withRepo(async (repo, store) => {
+        plan(store);
+        commitFile(repo, "k/PROOF.bend", "# proofs\n");
+        const h = harness(toolNames(true));
+        h.probe.set("env", { status: 1, stdout: `Q55_TOKEN=${SECRET}\0`, stderr });
+        const before = tmpPreflights();
+        try {
+          const r = await startMission(repo, "m", h.deps);
+          expect(r.code).toBe(2);
+          expect(h.lines).toContain(
+            `start m failed: systemd-run --user /usr/bin/env -0 failed: ${stderr || "exit 1"}; the proof check runs in the service's environment, which comes from the systemd user manager`,
+          );
+          expect(h.lines.some((l) => l.includes(SECRET))).toBe(false);
+          expect(fs.existsSync(h.deps.paths.unitDir)).toBe(false);
+          expect(tmpPreflights()).toEqual(before);
+          expect(store.meter.startedMissions().has("m")).toBe(false);
+        } finally {
+          h.cleanup();
+        }
+      }),
+      60_000,
+    );
 });
 
 function context(cwd: string): FabricInvocationContext {
@@ -159,6 +188,30 @@ interface Resumed {
   status: string;
   message: string;
   refusals: { rule: string; reason: string }[];
+}
+
+/**
+ * N1: resume's tool check in a child process whose `HOME` is a fake home with a working bend in `~/.bend/bin` and
+ * lean in `~/.elan/bin`, so a resume that searched them would find the tool on every host, CI too.
+ */
+function resumeInFakeHome(
+  h: Harness,
+  repo: string,
+): { home: string; refusals: { rule: string; reason: string }[] } {
+  const home = path.join(h.tmp, "fake-home");
+  writeTools(path.join(home, ".bend", "bin"), ["bend"]);
+  writeTools(path.join(home, ".elan", "bin"), ["lean"]);
+  const p = h.deps.paths;
+  const child = path.join(import.meta.dir, "fixtures", "resume-child.ts");
+  const r = spawnSync(process.execPath, [child, repo, p.unitDir, p.envFile, p.releasesRoot], {
+    env: { ...process.env, HOME: home },
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  expect(r.status).toBe(0);
+  const out = JSON.parse(r.stdout);
+  expect(out.home).toBe(home);
+  return out;
 }
 
 /** A started mission paused at a cap (its pause card open), and a provider whose wake records each call. */
@@ -192,11 +245,12 @@ describe("Q51 A: resume runs start's quick tool check, card answers don't", () =
         const unitPath = `${h.bin}:/usr/bin:/bin`;
         expect(resolveTools(["lean"], "/usr/bin:/bin").missing).toEqual(["lean"]);
         fs.rmSync(path.join(h.bin, "lean"));
+        const missing = `lean is not on the unit's PATH (${unitPath}), but bend --verdict on k/PROOF.bend needs it; run start m again to pin it`;
+        // N1: a lean in the fake ~/.elan/bin doesn't count; only the unit's PATH does.
+        expect(resumeInFakeHome(h, repo).refusals).toEqual([{ rule: "tool-missing", reason: missing }]);
         const r = await s.resume();
         expect(r.resumed).toBe(false);
-        expect(r.message).toBe(
-          `resume m refused:\n  tool-missing: lean is not on the unit's PATH (${unitPath}), but bend --verdict on k/PROOF.bend needs it; run start m again to pin it`,
-        );
+        expect(r.message).toBe(`resume m refused:\n  tool-missing: ${missing}`);
         expect(store.getMission("m")?.status).toBe("paused");
         expect(store.cards.get("m", s.card)?.status).toBe("open");
         expect(s.woke).toEqual([]);
@@ -325,6 +379,9 @@ describe("Q51 A: resume runs start's quick tool check, card answers don't", () =
           ui: { notify: (text: string, level: string) => notes.push({ text, level }) },
         } as unknown as ExtensionCommandContext;
         await handler?.("resume m", ctx);
+        // N4: the probes block Pi for up to 60 s per tool, so it says so first.
+        expect(notes[0]).toEqual({ text: "checking tools for m ...", level: "info" });
+        expect(notes).toHaveLength(2);
         expect(notes.at(-1)?.level).toBe("error");
         expect(notes.at(-1)?.text).toStartWith(
           "resume m refused:\n  tool-missing: lean is not on the unit's PATH",
