@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { secondsRun } from "./caps.js";
+import { frozenReason } from "./frozen.js";
 import type { FailureCause, JudgeAnswer } from "./kernel.js";
 import { partScopeRefusal } from "./scope.js";
 import { checkSliceId, rowToSlice } from "./store-schema.js";
@@ -162,9 +163,16 @@ export class FailureTable {
    * transaction, so no crash leaves a blocked slice without one. A merged slice stays merged.
    */
   escalate(slug: string, id: string, e: EscalationInput, at: number): FailureWrite<SliceRecord> {
+    return this.store.transaction(() => this.escalateIn(slug, id, e, at));
+  }
+
+  /** `escalate`'s body, in its transaction: a dropped slice or an ended mission's slice is refused. */
+  private escalateIn(slug: string, id: string, e: EscalationInput, at: number): FailureWrite<SliceRecord> {
     const slice = this.slice(slug, id);
     if (!slice) return { ok: false, reason: `Unknown slice: ${id}` };
     if (slice.status === "integrated") return { ok: false, reason: `Slice ${id} is already integrated` };
+    const frozen = frozenReason(this.db, slug, id);
+    if (frozen) return { ok: false, reason: frozen };
     this.store.transaction(() => {
       this.db
         .prepare(

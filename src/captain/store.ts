@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { SPAWN_FENCE_FILE } from "../herdr/spawn-fence.js";
 import { resolveCaps, startRefusal, wholeNumber } from "./caps.js";
+import { frozenReason, refuseFrozen } from "./frozen.js";
 import { LENSES } from "./kernel.js";
 import { doneSliceIds, findScopeConflicts } from "./scope.js";
 import { CardTable, type NoteInput } from "./store-cards.js";
@@ -399,17 +400,20 @@ export class CaptainStore {
   ): SliceRecord {
     const slice = this.getSlice(missionSlug, sliceId);
     if (!slice) throw new Error(`Unknown slice: ${sliceId}`);
-    this.db
-      .prepare(
-        `UPDATE slices
-         SET status = 'completed',
-             head_sha = COALESCE(?, head_sha),
-             terminal_address = COALESCE(?, terminal_address),
-             updated_at = ?
-         WHERE mission_slug = ? AND id = ?`,
-      )
-      .run(options?.headSha ?? null, options?.terminalAddress ?? null, Date.now(), missionSlug, sliceId);
-    this.recordEvent(missionSlug, "slice.completed", { headSha: options?.headSha }, sliceId);
+    this.transaction(() => {
+      refuseFrozen(this.db, missionSlug, sliceId);
+      this.db
+        .prepare(
+          `UPDATE slices
+           SET status = 'completed',
+               head_sha = COALESCE(?, head_sha),
+               terminal_address = COALESCE(?, terminal_address),
+               updated_at = ?
+           WHERE mission_slug = ? AND id = ?`,
+        )
+        .run(options?.headSha ?? null, options?.terminalAddress ?? null, Date.now(), missionSlug, sliceId);
+      this.recordEvent(missionSlug, "slice.completed", { headSha: options?.headSha }, sliceId);
+    });
     this.writeSnapshot(missionSlug);
     const updated = this.getSlice(missionSlug, sliceId);
     if (!updated) throw new Error(`Failed to reload slice ${sliceId}`);
@@ -460,6 +464,8 @@ export class CaptainStore {
     const refused = this.transaction(() => {
       const current = this.getSlice(missionSlug, sliceId);
       if (!current) return `Unknown slice: ${sliceId}`;
+      const frozen = frozenReason(this.db, missionSlug, sliceId);
+      if (frozen) return frozen;
       // A stale step (two runs at once) must not undo a merge; only the refinery's revert leaves integrated.
       if (current.status === "integrated" && nextStatus !== "reverted")
         return `Slice ${sliceId} is already integrated`;
@@ -483,12 +489,15 @@ export class CaptainStore {
   }
 
   markSliceIntegrated(missionSlug: string, sliceId: string, mergeSha: string): SliceRecord {
-    this.db
-      .prepare(
-        "UPDATE slices SET status = 'integrated', head_sha = ?, last_error = NULL, updated_at = ? WHERE mission_slug = ? AND id = ?",
-      )
-      .run(mergeSha, Date.now(), missionSlug, sliceId);
-    this.recordEvent(missionSlug, "slice.integrated", { mergeSha }, sliceId);
+    this.transaction(() => {
+      refuseFrozen(this.db, missionSlug, sliceId);
+      this.db
+        .prepare(
+          "UPDATE slices SET status = 'integrated', head_sha = ?, last_error = NULL, updated_at = ? WHERE mission_slug = ? AND id = ?",
+        )
+        .run(mergeSha, Date.now(), missionSlug, sliceId);
+      this.recordEvent(missionSlug, "slice.integrated", { mergeSha }, sliceId);
+    });
     this.writeSnapshot(missionSlug);
     const updated = this.getSlice(missionSlug, sliceId);
     if (!updated) throw new Error(`Failed to reload slice ${sliceId}`);

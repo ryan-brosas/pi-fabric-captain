@@ -10,6 +10,7 @@ import type { SlotPool } from "../slots.js";
 import type { CaptainStore } from "../store.js";
 import type { MissionRecord, Role, SliceRecord } from "../types.js";
 import { applyAnswers, notifyCards, reconcileCards } from "./cards.js";
+import { consume } from "./consume.js";
 import { decideStep, followUp } from "./decide.js";
 import { escalate, resolveFailure } from "./failure.js";
 import type { JudgeHost } from "./judge.js";
@@ -249,28 +250,8 @@ async function startWorker(
   return { ok: true, workerId: id, terminal };
 }
 
-class Refused extends Error {}
-
 function withSnapshot(ctx: Ctx, result: EffectResult): EffectResult {
   if (result.ok) ctx.store.writeSnapshot(ctx.mission.slug);
-  return result;
-}
-
-/**
- * Applies a write in one transaction and, when it acts on a settled worker's result, marks the worker
- * applied in that transaction. A refused write rolls back and leaves the result for the next step.
- */
-function consume(ctx: Ctx, workerId: string | undefined, write: () => EffectResult): EffectResult {
-  let result: EffectResult = { ok: true };
-  try {
-    ctx.store.transaction(() => {
-      result = write();
-      if (!result.ok) throw new Refused();
-      if (workerId !== undefined) ctx.store.markWorkerApplied(workerId, ctx.now());
-    });
-  } catch (err) {
-    if (!(err instanceof Refused)) throw err;
-  }
   return result;
 }
 

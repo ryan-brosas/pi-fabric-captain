@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { SliceFrozenError } from "./frozen.js";
 import { unsafeBelow } from "./fs-paths.js";
 import { LENSES, mayMerge, mayWrite, mergeTarget, type RefKind } from "./kernel.js";
 import { classifyRisk } from "./risk.js";
@@ -450,6 +451,9 @@ export function integrateSlice(
     reason,
     postMergeReceipts: [],
   });
+  if (mission.status === "completed" || mission.status === "aborted") {
+    return refuse(`Mission ${slug} is ${mission.status}; nothing merges`);
+  }
   if (slice.status !== "completed") {
     return refuse(`Slice status must be 'completed', got '${slice.status}'`);
   }
@@ -538,7 +542,16 @@ export function integrateSlice(
     }
   }
 
-  store.markSliceIntegrated(slug, sliceId, mergeSha);
+  // Another run can end the mission while this merge runs. markSliceIntegrated re-checks the mission and the
+  // slice in the transaction that records the merge; if End won, the merge commit is undone, not kept.
+  try {
+    store.markSliceIntegrated(slug, sliceId, mergeSha);
+  } catch (err) {
+    if (!(err instanceof SliceFrozenError)) throw err;
+    const undone = git(mission.integrationDir, ["rev-parse", "HEAD"]) === mergeSha;
+    if (undone) git(mission.integrationDir, ["reset", "--hard", "HEAD~1"]);
+    return refuse(`${err.message}; merge ${mergeSha} ${undone ? "undone" : "left: the head moved on"}`);
+  }
 
   if (options?.cleanup !== false) {
     tryGit(mission.repoRoot, ["worktree", "remove", slice.worktreePath]);
