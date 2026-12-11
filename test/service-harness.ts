@@ -13,13 +13,14 @@ const REAL_GIT = resolveTools(["git"], process.env.PATH ?? "").pins[0]?.path ?? 
 
 /**
  * A fake tool script. `git` answers `--version` itself and hands everything else to the real git;
- * `bend` fails on `--version` like Bend 2.0.41 does.
+ * `bend` fails on `--version` like Bend 2.0.41 does; `node` prints a version that meets `engines.node`.
  */
 export function fakeTool(name: string): string {
   if (name === "git")
     return `#!/bin/sh\nif [ "$1" = --version ]; then echo 'git version 2.47.1'; exit 0; fi\nexec '${REAL_GIT}' "$@"\n`;
   if (name === "bend")
     return '#!/bin/sh\nif [ "$1" = --version ]; then echo "bend: unknown option --version" >&2; exit 1; fi\necho "Bend 2.0.41"\n';
+  if (name === "node") return "#!/bin/sh\necho v24.0.0\n";
   return `#!/bin/sh\necho '${name} 1.0'\n`;
 }
 

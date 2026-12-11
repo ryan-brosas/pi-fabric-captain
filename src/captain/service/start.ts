@@ -9,6 +9,7 @@ import {
   checkDrivePaths,
   checkEnvFile,
   checkGit,
+  checkNode,
   checkPlan,
   checkPlatform,
   checkUnitCode,
@@ -134,6 +135,9 @@ function preflight(root: string, mission: MissionRecord, slices: SliceRecord[], 
     refusals.push(...probe.refusals);
     const gitVersion = probe.versions.get("git");
     if (gitVersion !== undefined) refusals.push(...checkGit(gitVersion));
+    const nodeVersion = probe.versions.get("node");
+    if (nodeVersion !== undefined)
+      refusals.push(...checkNode(nodeVersion, path.join(deps.packageRoot, "package.json")));
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }

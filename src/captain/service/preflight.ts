@@ -84,6 +84,36 @@ export function checkGit(versionText: string): Refusal[] {
   ];
 }
 
+const triple = (m: RegExpExecArray): number[] => [1, 2, 3].map((i) => Number(m[i] ?? 0));
+
+/**
+ * The unit's node must meet `engines.node` in the release's `package.json` (a `>=X[.Y[.Z]]` range).
+ * No `engines.node` means no requirement; a range Captain can't read is refused, not guessed.
+ */
+export function checkNode(versionText: string, packageJson: string): Refusal[] {
+  const refuse = (reason: string): Refusal[] => [{ rule: "old-node", reason }];
+  let range: unknown;
+  try {
+    range = (JSON.parse(fs.readFileSync(packageJson, "utf8")) as { engines?: { node?: unknown } })?.engines
+      ?.node;
+  } catch (e) {
+    return refuse(
+      `could not read engines.node from ${packageJson}: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
+  if (range === undefined) return [];
+  const text = typeof range === "string" ? range.trim() : null;
+  const want = text === null ? null : /^\s*>=\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?\s*$/.exec(text);
+  if (!want)
+    return refuse(`${packageJson} asks for node ${JSON.stringify(range)}, a range start can't check`);
+  const got = /^v?(\d+)\.(\d+)\.(\d+)/.exec(versionText.trim());
+  if (!got) return refuse(`the unit's node printed "${versionText.trim()}", not a version`);
+  const [a, b] = [triple(got), triple(want)];
+  const i = a.findIndex((n, k) => n !== b[k]);
+  if (i === -1 || (a[i] as number) > (b[i] as number)) return [];
+  return refuse(`the unit's node is ${versionText.trim()}, but pi-fabric-captain needs node ${text}`);
+}
+
 /**
  * systemd applies `EnvironmentFile=` after `Environment=`, so a `PATH` in the env file would replace the
  * pinned one, in the probes and in the unit alike. Refusing it keeps the unit on the PATH start probed.

@@ -6,6 +6,7 @@ export type PreflightRule =
   | "caps-unset"
   | "not-linux"
   | "old-git"
+  | "old-node"
   | "tool-missing"
   | "tool-fails"
   | "unit-code-in-repo"

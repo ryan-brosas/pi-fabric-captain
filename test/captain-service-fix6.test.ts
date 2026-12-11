@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { runCommand } from "../src/captain/service/exec.js";
+import { checkNode } from "../src/captain/service/preflight.js";
 import { startMission } from "../src/captain/service/start.js";
 import { applyRecovery, inspectWorktree } from "../src/captain/service/worktree-recovery.js";
-import { halfMade, harness, plan, refusedWith } from "./service-harness.js";
+import { halfMade, harness, PACKAGE_ROOT, plan, refusedWith } from "./service-harness.js";
 import { git, initGitRepo, withRepo } from "./step-fixtures.js";
 
 const driveOf = (repo: string) => path.join(fs.realpathSync(repo), ".pi", "captains", "m");
@@ -165,4 +167,49 @@ describe("codex 4: the env file can't replace the pinned PATH", () => {
       }
     }),
   );
+});
+
+describe("codex 5: the unit's node must meet engines.node", () => {
+  test(
+    "a probed node v22 is refused with the package.json requirement",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      try {
+        h.probe.set("node", { status: 0, stdout: "v22.11.0\n", stderr: "" });
+        const r = await refusedWith(h, repo, "old-node");
+        expect(r.refusals.find((x) => x.rule === "old-node")?.reason).toBe(
+          "the unit's node is v22.11.0, but pi-fabric-captain needs node >=24",
+        );
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+
+  test("checkNode reads the requirement from package.json and compares numerically", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-node-"));
+    const pkg = path.join(tmp, "package.json");
+    const want = (range: unknown) =>
+      fs.writeFileSync(pkg, JSON.stringify(range === undefined ? {} : { engines: { node: range } }));
+    try {
+      want(">=24");
+      expect(checkNode("v24.0.0\n", pkg)).toEqual([]);
+      expect(checkNode("v100.0.0", pkg)).toEqual([]);
+      expect(checkNode("v23.99.99", pkg).map((r) => r.rule)).toEqual(["old-node"]);
+      want(">=24.2.1");
+      expect(checkNode("v24.10.0", pkg)).toEqual([]);
+      expect(checkNode("v24.2.1", pkg)).toEqual([]);
+      expect(checkNode("v24.2.0", pkg).map((r) => r.rule)).toEqual(["old-node"]);
+      expect(checkNode("node 1.0", pkg)[0]?.reason).toContain("not a version");
+      want("^24 || ^26");
+      expect(checkNode("v24.0.0", pkg)[0]?.reason).toContain("a range start can't check");
+      want(undefined);
+      expect(checkNode("v1.0.0", pkg)).toEqual([]);
+      const real = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8"));
+      expect(real.engines.node).toBe(">=24");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
