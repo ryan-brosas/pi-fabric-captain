@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   afterConflict,
   afterFailure,
+  blindPause,
   capsSet,
   graceFor,
   LENSES,
@@ -10,7 +11,6 @@ import {
   MAX_NAT,
   mayCleanUp,
   mayMerge,
-  blindPause,
   mayStart,
   mayStartRead,
   mayTakeSlot,
@@ -73,8 +73,7 @@ describe("kernel: caps", () => {
             expect(mayStartRead(t, m, d, rf)).toBe(mayStart(t, m, d) && !(rf && t !== null));
             cases++;
           }
-    for (const t of grid)
-      for (const b of [false, true]) expect(blindPause(t, b)).toBe(b && t !== null);
+    for (const t of grid) for (const b of [false, true]) expect(blindPause(t, b)).toBe(b && t !== null);
     expect(cases).toBe(216);
     expect(mayStartRead(on(0, 10, 1), null, null, true)).toBe(false);
     expect(mayStartRead(null, null, null, true)).toBe(true);
