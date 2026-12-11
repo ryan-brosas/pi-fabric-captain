@@ -161,12 +161,30 @@ export interface PiFabricJudgeHostOptions {
 
 export const JUDGE_ASK = "Judge the failed slice described in the attached file.";
 
+/** The conversation id from pi-fabric's first `-p --mode json` line, `{"type":"session","conversation":{"id":...}}`. */
+export function sessionId(stdout: string): string | null {
+  const end = stdout.indexOf("\n");
+  const first = end < 0 ? stdout : stdout.slice(0, end);
+  if (first.length > 64 * 1024 || !first.includes('"session"')) return null;
+  try {
+    const line = JSON.parse(first) as { type?: unknown; conversation?: { id?: unknown } };
+    const id = line?.type === "session" ? line.conversation?.id : undefined;
+    return typeof id === "string" && /^[\w.:-]{1,200}$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Runs each judge headless, read-only and without a saved session: `pi-fabric -p --mode json`. The
  * prompt goes in a file (`@file`), since one argv string over 128 KiB never starts. Each judge runs in
- * its own process group; at the timeout the group gets SIGTERM, then SIGKILL after the grace, and the
- * answer never waits longer than timeout plus grace. When the judge exits, whatever it left in its group
- * gets SIGTERM and, after the grace, SIGKILL.
+ * its own process group. `pi-fabric -p` is only a client: the run itself lives in the pi-fabric daemon
+ * and goes on when the client dies. So at the timeout (or too much output) Captain first runs
+ * `pi-fabric daemon abort <conversation id>`, with the id from the client's first `session` line; the
+ * daemon stops the run, and the client prints the aborted `submission_settled` with its usage and exits.
+ * Without that line (nothing submitted yet, or not pi-fabric) the group gets SIGTERM instead. Either way
+ * the group gets SIGKILL after the grace, and the answer never waits longer than timeout plus grace.
+ * When the judge exits, whatever it left in its group gets SIGTERM and, after the grace, SIGKILL.
  */
 export class PiFabricJudgeHost implements JudgeHost {
   constructor(private readonly options: PiFabricJudgeHostOptions = {}) {}
@@ -233,15 +251,18 @@ export class PiFabricJudgeHost implements JudgeHost {
       const stop = (why: string): void => {
         if (stopped) return;
         stopped = why;
-        signalGroup("SIGTERM");
+        // Killing the client alone would leave the run spending in the daemon; abort it there.
+        const id = sessionId(Buffer.concat(chunks.slice(0, 16)).toString("utf8"));
+        if (id) abortRun(command, id, cwd, grace);
+        else signalGroup("SIGTERM");
         setTimeout(() => {
           signalGroup("SIGKILL");
           finish(why);
-        }, grace);
+        }, grace).unref();
       };
       const timer = setTimeout(() => stop(`timed out after ${timeout} ms`), timeout);
       child.stdout.on("data", (chunk: Buffer) => {
-        if (stopped) return;
+        // Output after a timeout still counts: the aborted run's settled line carries its tokens.
         size += chunk.length;
         if (size > maxOutput) stop(`gave too much output (over ${maxOutput} bytes)`);
         else chunks.push(chunk);
@@ -252,9 +273,19 @@ export class PiFabricJudgeHost implements JudgeHost {
         // The judge is gone, but children it left in its group (tool or MCP processes) may not be:
         // SIGTERM now, SIGKILL after the grace. The answer does not wait for either.
         signalGroup("SIGTERM");
-        setTimeout(() => signalGroup("SIGKILL"), grace);
+        setTimeout(() => signalGroup("SIGKILL"), grace).unref();
         finish(code === 0 ? null : `exited ${code ?? signal ?? "?"}`);
       });
     });
   }
+}
+
+/**
+ * Asks the pi-fabric daemon to abort a conversation's run (`pi-fabric daemon abort <id> --json`). Best
+ * effort: it is killed after the grace, and a failure leaves only the group kill.
+ */
+function abortRun(command: string, id: string, cwd: string, grace: number): void {
+  const abort = spawn(command, ["daemon", "abort", id, "--json"], { cwd, stdio: "ignore" });
+  abort.on("error", () => {});
+  setTimeout(() => abort.kill("SIGKILL"), grace).unref();
 }

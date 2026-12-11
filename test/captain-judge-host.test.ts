@@ -94,6 +94,35 @@ describe("the pi-fabric judge process", () => {
     expect(gone(pid)).toBe(true);
   });
 
+  test("a timed-out pi-fabric judge has its daemon run aborted by the conversation id from its session line, and the aborted run's tokens are kept", async () => {
+    const aborted = JSON.stringify({
+      kind: "submission_settled",
+      conversationId: "ephemeral-7",
+      submissionId: 1,
+      status: "aborted",
+      usage: { input: 9, output: 4, cacheRead: 0, cacheWrite: 0, cost: 0 },
+    });
+    const session = JSON.stringify({ type: "session", conversation: { id: "ephemeral-7" } });
+    // Like the real client, the fake runs until the daemon run settles; only `daemon abort` settles it.
+    const { dir, file } = script(
+      (dir) =>
+        `if [ "$1" = daemon ]; then printf '%s\\n' "$@" > '${dir}/abort.tmp'; mv '${dir}/abort.tmp' '${dir}/abort'; exit 0; fi\nprintf '%s\\n' '${session}'\nwhile [ ! -f '${dir}/abort' ]; do sleep 0.05; done\nprintf '%s\\n' '${aborted}'\nexit 1`,
+    );
+    const host = new PiFabricJudgeHost({ command: file, timeoutMs: 300, killGraceMs: 2_000 });
+    const started = performance.now();
+    const reply = await host.ask({ missionSlug: "m", sliceId: "a", cwd: dir, prompt: "judge" });
+    expect(fs.readFileSync(path.join(dir, "abort"), "utf8").trim().split("\n")).toEqual([
+      "daemon",
+      "abort",
+      "ephemeral-7",
+      "--json",
+    ]);
+    expect(reply).toMatchObject({ answer: "malformed", tokens: 13 });
+    expect(reply.error).toContain("timed out after 300 ms");
+    // It ends when the aborted run settles, well before the grace.
+    expect(performance.now() - started).toBeLessThan(300 + 1_500);
+  });
+
   test("a 1 MiB judge prompt goes by file: argv stays small and the judge reads all of it", async () => {
     const { dir, file } = script(
       (dir) =>
