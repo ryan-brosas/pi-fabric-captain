@@ -9,6 +9,7 @@ import { defaultServicePaths } from "./captain/service/paths.js";
 import { checkEnvFile } from "./captain/service/preflight.js";
 import { type StartDeps, startMission } from "./captain/service/start.js";
 import { RUN_EXIT } from "./captain/service/types.js";
+import { defaultSlotsPath, SlotPool } from "./captain/slots.js";
 import { HcWorkerHost } from "./captain/step/hc-host.js";
 import { type JudgeHost, PiFabricJudgeHost } from "./captain/step/judge.js";
 import { runMission } from "./captain/step/runner.js";
@@ -35,6 +36,8 @@ export interface CliDeps {
   start?: Partial<StartDeps>;
   /** The env file `run` re-checks at boot when no `--env-file` is given. Default: `defaultServicePaths().envFile`. */
   envFile?: string;
+  /** The machine slot pool. Default: the one at `defaultSlotsPath()`, but only with the default host. */
+  slots?: SlotPool;
 }
 
 /**
@@ -162,6 +165,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     return RUN_EXIT.error;
   }
   let store: CaptainStore | undefined;
+  let ownPool: SlotPool | undefined;
   try {
     store = new CaptainStore(root);
     if (!store.getMission(slug)) {
@@ -169,12 +173,16 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
       return RUN_EXIT.error;
     }
     const host = deps.host ?? new HcWorkerHost({ client: new CliHerdrClient() });
+    // Like the judge: a caller that brings its own host brings its own pool, or none.
+    if (!deps.host && !deps.slots) ownPool = new SlotPool({ path: defaultSlotsPath() });
+    const slots = deps.slots ?? ownPool;
     await runMission(store, slug, {
       host,
       judge: judgeFor(deps),
       intervalMs,
       wait: deps.wait,
       tokenSources: deps.tokenSources,
+      slots,
       onStep: (r) => {
         for (const e of r.tokenErrors) out(`step ${r.step} tokens - ${e.source} refused: ${e.error}`);
         for (const a of r.applied) out(formatEffect(r.step, a));
@@ -200,6 +208,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     return RUN_EXIT.error;
   } finally {
     store?.close();
+    ownPool?.close();
   }
 }
 

@@ -1,8 +1,10 @@
 import { afterFailure, type FailureFacts, type JudgeAnswer } from "../kernel.js";
+import type { SlotPool } from "../slots.js";
 import type { CaptainStore } from "../store.js";
 import type { MissionRecord, SliceRecord, SliceStatus, Spend } from "../types.js";
 import { JUDGE_FORMAT, type JudgeHost, type JudgeReply } from "./judge.js";
 import { type StartGate, startGate } from "./meter.js";
+import { leaseHolder, leaseSlot } from "./slot.js";
 import type { Effect, EffectResult } from "./types.js";
 
 export type FailEffect = Extract<Effect, { kind: "fail" }>;
@@ -63,6 +65,8 @@ export interface FailureCtx {
   newId: () => string;
   /** The step's start gate from the meter phase. Absent: the gate on the mission's stored spend alone. */
   gate?: StartGate;
+  /** The machine slot pool: a judge leases a slot before it starts and frees it when it returns. */
+  slots?: SlotPool;
 }
 
 /**
@@ -83,7 +87,26 @@ function judgeGate(ctx: FailureCtx, mission: MissionRecord): StartGate {
   return startGate(mission, spend);
 }
 
-async function askJudge(ctx: FailureCtx, slice: SliceRecord, prompt: string): Promise<JudgeReply> {
+/** Asks the judge as run `id`, whose slot lease (if any) is already taken; frees that lease when it returns. */
+async function askJudge(
+  ctx: FailureCtx,
+  slice: SliceRecord,
+  prompt: string,
+  id: string,
+): Promise<JudgeReply> {
+  try {
+    return await askJudgeLeased(ctx, slice, prompt, id);
+  } finally {
+    ctx.slots?.release(id);
+  }
+}
+
+async function askJudgeLeased(
+  ctx: FailureCtx,
+  slice: SliceRecord,
+  prompt: string,
+  id: string,
+): Promise<JudgeReply> {
   if (!ctx.judge) return { answer: "malformed", reason: "", parts: [], tokens: 0, error: "No judge host" };
   const startedAt = ctx.now();
   let reply: JudgeReply;
@@ -99,7 +122,7 @@ async function askJudge(ctx: FailureCtx, slice: SliceRecord, prompt: string): Pr
     reply = { answer: "malformed", reason: "", parts: [], tokens: 0, error };
   }
   ctx.store.failures.recordJudgeRun({
-    id: ctx.newId(),
+    id,
     missionSlug: ctx.mission.slug,
     sliceId: slice.id,
     startedAt,
@@ -150,9 +173,14 @@ export async function resolveFailure(ctx: FailureCtx, effect: FailEffect): Promi
   const judgeCounts = (["retry", "split"] as const).some(
     (judge) => afterFailure({ ...facts, judge }) !== "escalate",
   );
-  const reply: JudgeReply | null = judgeCounts
-    ? await askJudge(ctx, slice, judgePrompt(mission, slice, effect, facts))
-    : null;
+  let reply: JudgeReply | null = null;
+  if (judgeCounts) {
+    // The judge leases a slot first; with none free the failure waits, unresolved, for a later step.
+    const id = ctx.newId();
+    const wait = leaseSlot(ctx.slots, id, leaseHolder(ctx.mission), "judge", ctx.now());
+    if (wait) return () => wait;
+    reply = await askJudge(ctx, slice, judgePrompt(mission, slice, effect, facts), id);
+  }
   const judge: JudgeAnswer = reply?.answer ?? "escalate";
   const next = afterFailure({ ...facts, judge });
   const at = ctx.now();
