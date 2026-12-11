@@ -197,6 +197,34 @@ esac
 echo "ALL PROOFS CHECK"; exit 0
 `;
 
+/** Fake bend and lean like real bend 2.0.41: l1's slice stops at b_ok, base at c_ok; l2 stops at c_ok in both. */
+const BEND_L = `#!/bin/sh
+case "$1" in
+  */proof-base/*/l1/*|*/l2/*) printf 'SOME PROOFS FAIL\\nLocation: c_ok\\n10 | def c_ok()\\n'; exit 1 ;;
+  */l1/*) printf 'SOME PROOFS FAIL\\nLocation: b_ok\\n7 | def b_ok()\\n'; exit 1 ;;
+esac
+echo "ALL PROOFS CHECK"; exit 0
+`;
+
+describe("a failing bend check names the proof bend stopped at (4.6 N14)", () => {
+  test(
+    "the slice stops at an earlier proof than base: not excused; the same proof: already fails",
+    withRepo(async (repo, store) => {
+      const f = fakes([]);
+      for (const t of ["bend", "lean"]) fs.writeFileSync(path.join(f.bin, t), BEND_L, { mode: 0o755 });
+      commitFile(repo, "l1/PROOF.bend", "x\n");
+      commitFile(repo, "l2/PROOF.bend", "x\n");
+      const base = git(repo, ["rev-parse", "HEAD"]).slice(0, 12);
+      const r = await verifyAll(store, "l1/main.bend", "def main() -> u32:\n  0\n", f.options);
+      expect(r.map((p) => [p.files[0], p.reason])).toEqual([
+        ["l1/PROOF.bend", "exited 1 at proof b_ok"],
+        ["l2/PROOF.bend", `exited 1 at proof c_ok; already fails at integration ${base}`],
+      ]);
+    }),
+    60_000,
+  );
+});
+
 describe("a fault is excused only by the same fault on the same files at base (4.6 MF10)", () => {
   test(
     "two PROOF.bend files: k1 fails everywhere and is excused; k2 passes at base, so the slice is blamed",

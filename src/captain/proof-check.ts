@@ -349,7 +349,10 @@ function verdict(
   if (r.stopped) return plain(r.stopped, r.cut !== undefined);
   if (r.signal) return plain(`killed by ${r.signal}`, true);
   if (plan.tool === "bend") {
-    if (r.exitCode !== 0) return plain(`exited ${r.exitCode ?? "by a signal"}`);
+    // bend stops at a file's first failing proof and names it, so a slice that breaks an earlier proof than
+    // base's fails with another reason, which base can't excuse (N14).
+    const at = /^Location: ([\w.:-]{1,80})$/m.exec(r.output)?.[1];
+    if (r.exitCode !== 0) return plain(`exited ${r.exitCode ?? "by a signal"}${at ? ` at proof ${at}` : ""}`);
     return r.output.includes(PROOF_PASS)
       ? { reason: null, faults: [] }
       : plain(`did not print ${PROOF_PASS}`);
