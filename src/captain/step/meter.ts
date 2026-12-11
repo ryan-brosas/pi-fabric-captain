@@ -28,8 +28,8 @@ export interface CapsGate {
 /**
  * Whole worker-seconds from a worker's start to `now`, rounded down. Totals run from `startedAt`, so
  * rounding never adds up across steps: each worker is off by under a second. A worker is recorded once it is
- * about to start, so time spent waiting to start is not counted; nor is time after it settles, since
- * only unsettled workers are metered.
+ * about to start, so time spent waiting to start is not counted; a settled worker is metered up to its
+ * `endedAt`, never past it.
  */
 export const secondsRun = (w: Pick<WorkerRecord, "startedAt">, now: number): number =>
   Math.max(0, Math.floor((now - w.startedAt) / 1000));
@@ -37,8 +37,10 @@ export const secondsRun = (w: Pick<WorkerRecord, "startedAt">, now: number): num
 /**
  * The meter phase. Charges every worker that was unsettled at the start of the step, up to `now`:
  * seconds run, and tokens from the token sources (running totals, never less than already charged).
+ * A settled worker in `s.pending` or `s.unmetered` is charged seconds up to its `endedAt`, so time a
+ * stop took, or a step that crashed after settling it, is charged by a later step, once.
  * A worker's tokens are final once a read succeeds after it settles: in the step that sees it settle,
- * or, if that read failed, in a later step that reads its tokens again (`s.pending`, tokens only).
+ * or, if that read failed, in a later step that reads its tokens again (`s.pending`).
  * Then, on the spend that leaves, asks the kernel: below every cap a worker may start
  * (`kernel.mayStart`); at a cap an active mission pauses with `startRefusal`'s reason; at cap plus
  * grace (`kernel.mustStop`) every live worker with a terminal stops. Spend is seen only after it
@@ -54,13 +56,13 @@ export function meterPhase(s: Snapshot, live: readonly WorkerRecord[]): CapsGate
   const settledNow = new Set(s.observations.flatMap((o) => (o.state === "settled" ? [o.workerId] : [])));
   const readFailed = (s.tokenErrors?.length ?? 0) > 0;
   let blind: { id: string; n: number } | null = null;
-  const charge = (w: WorkerRecord, ran: boolean, final: boolean) => {
+  const charge = (w: WorkerRecord, until: number, read: boolean, final: boolean) => {
     const before = s.charged?.[w.id] ?? { seconds: 0, tokens: 0 };
-    const seconds = ran ? Math.max(before.seconds, secondsRun(w, s.now)) : before.seconds;
+    const seconds = Math.max(before.seconds, secondsRun(w, until));
     const tokens = Math.max(before.tokens, s.usage?.[w.id] ?? 0);
     const failedBefore = s.tokenFailures?.[w.id] ?? 0;
-    const failedReads = readFailed ? failedBefore + 1 : 0;
-    if (failedReads >= TOKEN_READ_FAILURE_LIMIT && !blind) blind = { id: w.id, n: failedReads };
+    const failedReads = !read ? failedBefore : readFailed ? failedBefore + 1 : 0;
+    if (read && failedReads >= TOKEN_READ_FAILURE_LIMIT && !blind) blind = { id: w.id, n: failedReads };
     const same = seconds === before.seconds && tokens === before.tokens;
     if (same && !final && failedReads === failedBefore) return;
     const meter = { kind: "meter" as const, sliceId: w.sliceId, workerId: w.id, seconds, tokens };
@@ -68,8 +70,10 @@ export function meterPhase(s: Snapshot, live: readonly WorkerRecord[]): CapsGate
     spend.workerSeconds += seconds - before.seconds;
     spend.tokens += tokens - before.tokens;
   };
-  for (const w of s.workers) charge(w, true, readOk && settledNow.has(w.id));
-  for (const w of s.pending ?? []) charge(w, false, readOk);
+  for (const w of s.workers) charge(w, s.now, true, readOk && settledNow.has(w.id));
+  const read = new Set((s.pending ?? []).map((w) => w.id));
+  const settled = new Map([...(s.pending ?? []), ...(s.unmetered ?? [])].map((w) => [w.id, w]));
+  for (const w of settled.values()) charge(w, w.endedAt ?? s.now, read.has(w.id), readOk && read.has(w.id));
   const m = meters({ caps: s.mission.caps, spend });
   const underCaps = mayStart(m.tokens, m.minutes, m.dollars);
   const active = s.mission.status === "active";

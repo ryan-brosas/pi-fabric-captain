@@ -71,6 +71,8 @@ export interface Snapshot {
   usage?: Record<string, number>;
   /** Settled workers whose tokens are not final yet: a step reads them again until a read succeeds. */
   pending?: WorkerRecord[];
+  /** Settled workers charged fewer whole seconds than they ran, `endedAt` minus `startedAt` (4.3). */
+  unmetered?: WorkerRecord[];
   /**
    * There is a token source and every read this step succeeded. Only then do a settled worker's tokens
    * become final. With no source, nothing is pending and no worker is marked final.

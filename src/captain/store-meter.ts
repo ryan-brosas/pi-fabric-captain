@@ -103,6 +103,22 @@ export class MeterTable {
   }
 
   /**
+   * Settled workers charged fewer whole seconds than they ran, from `started_at` to `ended_at`: a stop
+   * that took time after the last charge, or a step that crashed between settling and metering.
+   */
+  secondsOwed(missionSlug: string): WorkerRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT w.* FROM workers w LEFT JOIN worker_meter m ON m.worker_id = w.id
+         WHERE w.mission_slug = ? AND w.ended_at IS NOT NULL
+           AND coalesce(m.seconds, 0) < (w.ended_at - w.started_at) / 1000
+         ORDER BY w.started_at, w.id`,
+      )
+      .all(missionSlug) as Record<string, unknown>[];
+    return rows.map((r) => this.store.toWorker(r));
+  }
+
+  /**
    * Raises a worker's charged totals to `totals`, adds the difference to the mission's spend in the
    * same transaction, and returns what that adds. A total below what is already charged adds nothing,
    * so charging the same totals twice adds them once. `final`: the tokens read was after the worker

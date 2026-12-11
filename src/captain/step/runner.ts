@@ -301,6 +301,7 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
   const pending = (sources.length > 0 ? store.meter.tokensPending(slug) : []).filter(
     (w) => mission.status === "active" || (failures[w.id] ?? 0) < TOKEN_READ_FAILURE_LIMIT,
   );
+  const unmetered = store.meter.secondsOwed(slug);
   const observeAt = performance.now();
   const observations = await options.host.observe(workers);
   const tokens = await readTokens(
@@ -322,6 +323,7 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     charged,
     usage: tokens.usage,
     pending,
+    unmetered,
     tokensReadOk: sources.length > 0 && tokens.errors.length === 0,
     tokenErrors: tokens.errors,
     tokenFailures: failures,
