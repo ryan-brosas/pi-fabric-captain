@@ -48,12 +48,19 @@ describe("herdr-core template parser and discovery", () => {
       expect(installed.installed).toContain("agy.md");
       expect(installed.installed).toContain("bend-prover.md");
       expect(installed.installed).toContain("law-guard.md");
+      expect(installed.installed).toContain("security-reviewer.md");
+      expect(installed.installed.length + installed.skipped.length).toBe(7);
 
       const discovered = discoverHerdrTemplates(dir);
       const builder = discovered.find((t) => t.name === "builder");
       expect(builder?.command).toBe("pi --model custom");
       expect(builder?.readOnly).toBe(false);
       expect(discovered.find((t) => t.name === "law-guard")?.readOnly).toBe(true);
+      expect(discovered.find((t) => t.name === "security-reviewer")).toMatchObject({
+        runnerId: "herdr.security-reviewer",
+        command: "pi --thinking medium",
+        readOnly: true,
+      });
       expect(sanitizeTemplateRunnerId("My Custom_Role!")).toBe("herdr.my-custom_role");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

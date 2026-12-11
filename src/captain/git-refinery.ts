@@ -1,15 +1,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { evaluateIntegrateGate } from "./gate-laws.js";
+import { LENSES, mayMerge, mayWrite, mergeTarget, type RefKind } from "./kernel.js";
+import { classifyRisk } from "./risk.js";
 import type { CaptainStore } from "./store.js";
-import type { CommandReceipt, IntegrateResult, RiskClassification, VerifyReceipt } from "./types.js";
-
-const SECURITY_PATH_PATTERN =
-  /(?:^|\/)(?:auth|login|session|token|jwt|oauth|secret|crypto|password|key|middleware|rbac|permission|billing|stripe|payment|webhook|sql|migration|schema|security|policy|sandbox|eval|exec)/i;
-
-const FORMAL_PATH_PATTERN =
-  /(?:\.bend$|(?:^|\/)(?:LAWS|SPEC|PROOF)\.bend$|(?:^|\/).*(?:gate-laws|quota|budget|rate[-_]?limit|ledger|state[-_]?machine))/i;
+import type { CommandReceipt, IntegrateResult, MissionRecord, SliceRecord, VerifyReceipt } from "./types.js";
 
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, {
@@ -28,30 +23,37 @@ function tryGit(cwd: string, args: string[]): { ok: boolean; stdout: string; std
   };
 }
 
-export function classifyRisk(changedFiles: string[], diffLines: number): RiskClassification {
-  const securityPaths = changedFiles.filter((f) => SECURITY_PATH_PATTERN.test(f));
-  const formalPaths = changedFiles.filter((f) => FORMAL_PATH_PATTERN.test(f));
-  const reviewLenses: 1 | 2 | 3 = diffLines <= 80 ? 1 : diffLines <= 300 ? 2 : 3;
+/** Classifies a branch name before Captain writes it. */
+export function refKind(
+  mission: Pick<MissionRecord, "slug" | "baseBranch" | "integrationBranch">,
+  ref: string,
+): RefKind {
+  const name = ref.replace(/^refs\/heads\//, "");
+  const slicePrefix = `captain/${mission.slug}/slice/`;
+  if (name === mission.baseBranch || name === "main" || name === "master") return "main";
+  if (name === mission.integrationBranch) return "integration";
+  if (name.startsWith(slicePrefix) && name.length > slicePrefix.length) return "slice";
+  return "other";
+}
 
-  const recommendedReviewers: string[] = ["herdr.reviewer"];
-  if (reviewLenses >= 2) recommendedReviewers.push("herdr.agy-reviewer");
-  if (reviewLenses >= 3) recommendedReviewers.push("pi-fabric:review");
-  if (securityPaths.length > 0) recommendedReviewers.push("captain-security");
-  if (formalPaths.length > 0) {
-    const hasBend = formalPaths.some((p) => p.endsWith(".bend"));
-    recommendedReviewers.push(hasBend ? "herdr.bend-prover" : "herdr.law-guard");
-  }
+/** `git patch-id --stable` of the diff from `base` to HEAD, or "" when the diff is empty. */
+function patchIdSince(cwd: string, base: string): string {
+  const diff = spawnSync("git", ["diff", base, "HEAD"], {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  if (diff.status !== 0) throw new Error(`git diff ${base} HEAD failed: ${diff.stderr}`);
+  if (!diff.stdout) return "";
+  const id = spawnSync("git", ["patch-id", "--stable"], { cwd, encoding: "utf8", input: diff.stdout });
+  if (id.status !== 0) throw new Error(`git patch-id failed: ${id.stderr}`);
+  return id.stdout.trim().split(/\s+/)[0] ?? "";
+}
 
-  return {
-    diffLines,
-    changedFiles,
-    reviewLenses,
-    securitySensitive: securityPaths.length > 0,
-    securityPaths,
-    formalSensitive: formalPaths.length > 0,
-    formalPaths,
-    recommendedReviewers,
-  };
+/** The slice's merge-base with the integration branch, and the patch-id of its diff from there. */
+function slicePatch(worktreePath: string, integrationBranch: string): { base: string; patchId: string } {
+  const base = git(worktreePath, ["merge-base", integrationBranch, "HEAD"]);
+  return { base, patchId: patchIdSince(worktreePath, base) };
 }
 
 export function parseWorkflowChecks(workflowMdPath: string): string[] {
@@ -184,7 +186,10 @@ export function prepareSliceWorktree(
     }
   }
 
-  const branchName = slice.branchName ?? `slice/${slug}/${sliceId}`;
+  const branchName = slice.branchName ?? `captain/${slug}/slice/${sliceId}`;
+  if (refKind(mission, branchName) !== "slice" || !mayWrite("slice")) {
+    throw new Error(`Captain may not write ${branchName}: it is not a captain/${slug}/slice/* branch`);
+  }
   const worktreePath = slice.worktreePath ?? path.join(mission.driveDir, "worktrees", sliceId);
 
   if (!fs.existsSync(path.join(worktreePath, ".git"))) {
@@ -225,18 +230,11 @@ export function verifySlice(
   const dirty = porcelain.length > 0;
   const headSha = git(slice.worktreePath, ["rev-parse", "HEAD"]);
 
-  const diffFilesRaw = tryGit(slice.worktreePath, [
-    "diff",
-    "--name-only",
-    `${mission.integrationBranch}...HEAD`,
-  ]).stdout;
+  const { base, patchId } = slicePatch(slice.worktreePath, mission.integrationBranch);
+  const diffFilesRaw = git(slice.worktreePath, ["diff", "--name-only", base, "HEAD"]);
   const changedFiles = diffFilesRaw ? diffFilesRaw.split(/\r?\n/).filter(Boolean) : [];
 
-  const numstatRaw = tryGit(slice.worktreePath, [
-    "diff",
-    "--numstat",
-    `${mission.integrationBranch}...HEAD`,
-  ]).stdout;
+  const numstatRaw = git(slice.worktreePath, ["diff", "--numstat", base, "HEAD"]);
   let diffLines = 0;
   for (const line of numstatRaw.split(/\r?\n/)) {
     const parts = line.split(/\t/);
@@ -252,16 +250,18 @@ export function verifySlice(
     detectRepoTestCommands(slice.worktreePath, path.join(mission.driveDir, "WORKFLOW.md"));
 
   const receipts: CommandReceipt[] = [];
-  if (!dirty) {
+  const empty = patchId === "";
+  if (!dirty && !empty) {
     commands.forEach((cmd, idx) => {
       const logPath = path.join(mission.driveDir, "artifacts", `${sliceId}-verify-${idx + 1}.log`);
       receipts.push(runShellReceipt(slice.worktreePath as string, cmd, logPath));
     });
   }
 
-  const passed = !dirty && receipts.every((r) => r.exitCode === 0);
+  const passed = !dirty && !empty && receipts.every((r) => r.exitCode === 0);
   const receipt: VerifyReceipt = {
     headSha,
+    patchId,
     dirty,
     risk,
     commands: receipts,
@@ -271,6 +271,37 @@ export function verifySlice(
 
   store.recordVerifyReceipt(slug, sliceId, receipt);
   return receipt;
+}
+
+/** Readable reasons for a merge-gate refusal. The decision itself is the kernel's. */
+function gateReasons(
+  slice: SliceRecord,
+  receipt: VerifyReceipt,
+  liveHead: string,
+  patchId: string,
+): string[] {
+  const reasons: string[] = [];
+  if (!receipt.passed) reasons.push("Verify receipt failed checks");
+  if (receipt.dirty) reasons.push("Worktree was dirty at verify time");
+  if (receipt.headSha !== liveHead) {
+    reasons.push(`SHA drift detected: verified ${receipt.headSha}, live HEAD is ${liveHead}`);
+  }
+  const allLenses = LENSES.map((lens) => ({ lens, passed: true, sameChange: true }));
+  const facts = { passed: true, clean: true, sameCommit: true };
+  if (!mayMerge(receipt.risk, facts, allLenses, true)) {
+    reasons.push(`Diff is ${receipt.risk.lines} lines, too big to merge: split it`);
+  }
+  if (receipt.risk.laws) {
+    reasons.push(`Edits law files (${receipt.risk.lawPaths.join(", ")}); needs an approved law-edit card`);
+  }
+  const missing = receipt.risk.lenses.filter(
+    (lens) => !slice.reviews.some((r) => r.lens === lens && r.passed && r.patchId === patchId),
+  );
+  for (const lens of missing) {
+    const stale = slice.reviews.some((r) => r.lens === lens && r.passed);
+    reasons.push(`Missing a passing ${lens} review${stale ? " of this change (patch-id changed)" : ""}`);
+  }
+  return reasons.length > 0 ? reasons : ["Merge gate refused"];
 }
 
 export function integrateSlice(
@@ -287,15 +318,36 @@ export function integrateSlice(
     return { ok: false, reverted: false, reason: "Slice has no worktree or branch", postMergeReceipts: [] };
   }
 
-  const liveHeadSha = git(slice.worktreePath, ["rev-parse", "HEAD"]);
-  const gate = evaluateIntegrateGate(slice, liveHeadSha);
-  if (!gate.ok) {
-    return {
-      ok: false,
-      reverted: false,
-      reason: gate.reasons.join("; "),
-      postMergeReceipts: [],
-    };
+  const refuse = (reason: string): IntegrateResult => ({
+    ok: false,
+    reverted: false,
+    reason,
+    postMergeReceipts: [],
+  });
+  if (slice.status !== "completed") {
+    return refuse(`Slice status must be 'completed', got '${slice.status}'`);
+  }
+  const target = refKind(mission, mission.integrationBranch);
+  if (!mayWrite(target) || target !== mergeTarget()) {
+    return refuse(
+      `Captain merges only into its integration branch; ${mission.integrationBranch} is ${target}`,
+    );
+  }
+  const receipt = slice.verifyReceipt;
+  if (!receipt) return refuse("Missing verify receipt");
+
+  const liveHead = git(slice.worktreePath, ["rev-parse", "HEAD"]);
+  const { patchId } = slicePatch(slice.worktreePath, mission.integrationBranch);
+  const verify = { passed: receipt.passed, clean: !receipt.dirty, sameCommit: receipt.headSha === liveHead };
+  const reviews = slice.reviews.map((r) => ({
+    lens: r.lens,
+    passed: r.passed,
+    sameChange: r.patchId === patchId,
+  }));
+  // Law-file edits stay unapproved until step 4 wires the law-edit Accept Card.
+  const lawEditsApproved = false;
+  if (!mayMerge(receipt.risk, verify, reviews, lawEditsApproved)) {
+    return refuse(gateReasons(slice, receipt, liveHead, patchId).join("; "));
   }
 
   prepareBaseWorktree(store, slug);

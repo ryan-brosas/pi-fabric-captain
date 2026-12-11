@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { DEFAULT_CAPS, startRefusal } from "./caps.js";
-import { MAX_NAT } from "./kernel.js";
+import { LENSES, MAX_NAT } from "./kernel.js";
 import { findScopeConflicts } from "./scope.js";
 import {
   openCaptainDb,
@@ -390,31 +390,17 @@ export class CaptainStore {
     return updated;
   }
 
-  recordReview(
-    missionSlug: string,
-    sliceId: string,
-    channel: "review" | "security" | "formal",
-    verdict: ReviewVerdict,
-  ): SliceRecord {
+  /** Appends a review. Each lens counts once it passes on the slice's current patch-id. */
+  recordReview(missionSlug: string, sliceId: string, verdict: ReviewVerdict): SliceRecord {
+    if (!(LENSES as readonly string[]).includes(verdict.lens)) {
+      throw new TypeError(`Unknown review lens: ${String(verdict.lens)}`);
+    }
     const slice = this.getSlice(missionSlug, sliceId);
     if (!slice) throw new Error(`Unknown slice: ${sliceId}`);
-
-    if (channel === "review") {
-      const reviews = [...slice.reviews, verdict];
-      this.db
-        .prepare("UPDATE slices SET reviews = ?, updated_at = ? WHERE mission_slug = ? AND id = ?")
-        .run(JSON.stringify(reviews), Date.now(), missionSlug, sliceId);
-    } else if (channel === "security") {
-      this.db
-        .prepare("UPDATE slices SET security_review = ?, updated_at = ? WHERE mission_slug = ? AND id = ?")
-        .run(JSON.stringify(verdict), Date.now(), missionSlug, sliceId);
-    } else {
-      this.db
-        .prepare("UPDATE slices SET formal_review = ?, updated_at = ? WHERE mission_slug = ? AND id = ?")
-        .run(JSON.stringify(verdict), Date.now(), missionSlug, sliceId);
-    }
-
-    this.recordEvent(missionSlug, `slice.${channel}`, verdict, sliceId);
+    this.db
+      .prepare("UPDATE slices SET reviews = ?, updated_at = ? WHERE mission_slug = ? AND id = ?")
+      .run(JSON.stringify([...slice.reviews, verdict]), Date.now(), missionSlug, sliceId);
+    this.recordEvent(missionSlug, "slice.review", verdict, sliceId);
     this.writeSnapshot(missionSlug);
     const updated = this.getSlice(missionSlug, sliceId);
     if (!updated) throw new Error(`Failed to reload slice ${sliceId}`);

@@ -1,3 +1,5 @@
+import type { Lens, Risk } from "./kernel.js";
+
 export type SliceKind = "parallel" | "stacked" | "research" | "formal";
 export type SliceStatus = "pending" | "in_progress" | "completed" | "integrated" | "reverted" | "blocked";
 
@@ -35,15 +37,14 @@ export interface MissionRecord {
   updatedAt: number;
 }
 
-export interface RiskClassification {
-  diffLines: number;
+/** The kernel risk facts for a diff, the paths behind each, and the lenses it requires. */
+export interface RiskClassification extends Risk {
   changedFiles: string[];
-  reviewLenses: 1 | 2 | 3;
-  securitySensitive: boolean;
   securityPaths: string[];
-  formalSensitive: boolean;
-  formalPaths: string[];
-  recommendedReviewers: string[];
+  statefulPaths: string[];
+  bendPaths: string[];
+  lawPaths: string[];
+  lenses: Lens[];
 }
 
 export interface CommandReceipt {
@@ -55,6 +56,8 @@ export interface CommandReceipt {
 
 export interface VerifyReceipt {
   headSha: string;
+  /** `git patch-id --stable` of the slice's diff from its merge-base with the integration branch. */
+  patchId: string;
   dirty: boolean;
   risk: RiskClassification;
   commands: CommandReceipt[];
@@ -63,9 +66,11 @@ export interface VerifyReceipt {
 }
 
 export interface ReviewVerdict {
-  reviewer: string;
+  lens: Lens;
   runner: string;
   passed: boolean;
+  /** The patch-id of the change this review read. */
+  patchId: string;
   findings: string;
   artifactPath?: string;
   recordedAt: number;
@@ -90,8 +95,6 @@ export interface SliceRecord {
   retryCount: number;
   verifyReceipt: VerifyReceipt | null;
   reviews: ReviewVerdict[];
-  securityReview: ReviewVerdict | null;
-  formalReview: ReviewVerdict | null;
   lastError: string | null;
   createdAt: number;
   updatedAt: number;
