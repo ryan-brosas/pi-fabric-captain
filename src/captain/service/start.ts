@@ -28,6 +28,9 @@ import type { Refusal, ServicePaths, ToolPin, UnitEnv } from "./types.js";
 import { renderUnit, unitName, unitSlug, verifyUnit } from "./unit.js";
 import { applyRecovery, type PlannedMove, planRecovery, type Recovery } from "./worktree-recovery.js";
 
+/** What `systemctl is-active` prints, with exit 3, for a unit that is still changing state (auto-restart prints "activating"). */
+const BUSY_STATES: readonly string[] = ["activating", "deactivating", "reloading", "refreshing"];
+
 export interface StartDeps {
   paths: ServicePaths;
   run: CommandRunner;
@@ -191,10 +194,14 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     /** A daemon-reload succeeded after the new unit file was written. */
     loaded: boolean;
   } | null = null;
-  /** What systemd says the unit is now: 0 is active, 3 is not running, anything else is unknown. */
+  /** What systemd says the unit is now: 0 is active, 3 is not running unless it is still changing state, anything else is unknown. */
   const askState = (name: string): { state: "running" | "stopped" | "unknown"; note: string } => {
     const r = systemctl("is-active", name);
     if (r.status === 0) return { state: "running", note: "" };
+    const said = r.stdout.trim();
+    // A unit waiting out RestartSec exits 3 too, but prints "activating": systemd will start it again.
+    if (r.status === 3 && BUSY_STATES.includes(said))
+      return { state: "unknown", note: ` (systemd says ${said}, so it may run again)` };
     if (r.status === 3) return { state: "stopped", note: "" };
     return { state: "unknown", note: ` (systemctl --user is-active ${name} failed: ${firstLine(r)})` };
   };
@@ -276,7 +283,7 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     if (driving !== null && driving !== slug) {
       const r = systemctl("is-active", name);
       const said = r.stdout.trim();
-      if (r.status !== 3 || ["activating", "deactivating", "reloading", "refreshing"].includes(said)) {
+      if (r.status !== 3 || BUSY_STATES.includes(said)) {
         const how = r.status === 0 ? said || "active" : said || `is-active: ${firstLine(r)}`;
         return refuse([
           {

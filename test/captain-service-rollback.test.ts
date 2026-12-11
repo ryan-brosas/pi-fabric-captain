@@ -542,6 +542,12 @@ describe("fix5 should-fix 1: when the rollback can't finish, unitState comes fro
     ["active", { status: 0, stdout: "active\n", stderr: "" }, "running", "is running:"],
     ["inactive", { status: 3, stdout: "inactive\n", stderr: "" }, "stopped", "is stopped:"],
     [
+      "activating (auto-restart, exit 3)",
+      { status: 3, stdout: "activating\n", stderr: "" },
+      "unknown",
+      "is in an unknown state (systemd says activating, so it may run again)",
+    ],
+    [
       "unable to run",
       { status: null, stdout: "", stderr: "spawnSync systemctl ETIMEDOUT" },
       "unknown",
