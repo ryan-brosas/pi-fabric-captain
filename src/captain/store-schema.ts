@@ -15,7 +15,8 @@ import type {
   WorkerRecord,
 } from "./types.js";
 
-export const SCHEMA_VERSION = 2;
+/** Bump on every schema change: nothing migrates while v0.2 is a pre-release (guard: test/captain-schema.test.ts). */
+export const SCHEMA_VERSION = 3;
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== "string" || !raw) return fallback;

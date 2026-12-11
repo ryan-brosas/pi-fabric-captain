@@ -14,33 +14,63 @@ export interface TokenSource {
   read(workers: readonly WorkerRecord[]): Promise<ReadonlyMap<string, number>>;
 }
 
-/** A source whose read failed this step. Its workers' tokens are charged on a later read. */
+/**
+ * A source whose read failed or timed out this step. The step reads the same workers again next step,
+ * settled ones included, until a read succeeds, so their tokens are charged then. A source that never
+ * succeeds charges nothing: the runner records each failure as a `meter.token_error` event and the CLI
+ * prints it.
+ */
 export interface TokenReadError {
   source: string;
+  /** At most `TOKEN_ERROR_MAX` characters: sources may put paths or secrets in their errors. */
   error: string;
 }
 
+/** How long one source's read may take before it counts as failed. */
+export const TOKEN_READ_TIMEOUT_MS = 10_000;
+
+/** Longest error text kept from a source. */
+export const TOKEN_ERROR_MAX = 200;
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`read timed out after ${ms} ms`)), ms);
+  });
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+}
+
 /**
- * Total tokens per worker id across `sources`. A source that throws, or reports a value that is not a
- * whole number, is skipped for this step: totals are running, so nothing is lost, only charged later.
+ * Total tokens per worker id across `sources`. A source that throws, takes longer than `timeoutMs`, or
+ * reports a value that is not a whole number, is skipped for this step and returned in `errors`.
  */
 export async function readTokens(
   sources: readonly TokenSource[],
   workers: readonly WorkerRecord[],
+  timeoutMs = TOKEN_READ_TIMEOUT_MS,
 ): Promise<{ usage: Record<string, number>; errors: TokenReadError[] }> {
   const usage: Record<string, number> = {};
   const errors: TokenReadError[] = [];
   if (workers.length === 0) return { usage, errors };
-  const reads = await Promise.allSettled(sources.map((s) => s.read(workers)));
+  const reads = await Promise.allSettled(
+    sources.map((s) =>
+      withTimeout(
+        Promise.resolve().then(() => s.read(workers)),
+        timeoutMs,
+      ),
+    ),
+  );
+  const fail = (source: string, error: string) =>
+    errors.push({ source, error: error.slice(0, TOKEN_ERROR_MAX) });
   reads.forEach((r, i) => {
-    const source = sources[i]?.name ?? String(i);
+    const source = (sources[i]?.name ?? String(i)).slice(0, TOKEN_ERROR_MAX);
     if (r.status === "rejected") {
-      errors.push({ source, error: r.reason instanceof Error ? r.reason.message : String(r.reason) });
+      fail(source, r.reason instanceof Error ? r.reason.message : String(r.reason));
       return;
     }
     const bad = [...r.value].find(([, n]) => !Number.isSafeInteger(n) || n < 0);
     if (bad) {
-      errors.push({ source, error: `worker ${bad[0]} read ${String(bad[1])} tokens` });
+      fail(source, `worker ${bad[0]} read ${String(bad[1])} tokens`);
       return;
     }
     for (const [id, n] of r.value) usage[id] = (usage[id] ?? 0) + n;

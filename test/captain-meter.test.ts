@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { graceFor } from "../src/captain/kernel.js";
 import { decide } from "../src/captain/step/decide.js";
 import { runMission, runStep } from "../src/captain/step/runner.js";
-import type { TokenSource } from "../src/captain/step/tokens.js";
+import { readTokens, TOKEN_ERROR_MAX, type TokenSource } from "../src/captain/step/tokens.js";
 import type { Observation, Snapshot, WorkerHost, WorkerStartRequest } from "../src/captain/step/types.js";
 import type { CaptainStore } from "../src/captain/store.js";
 import type { MissionRecord, WorkerRecord } from "../src/captain/types.js";
@@ -55,8 +55,12 @@ class ClockHost implements WorkerHost {
     });
   }
   async stop(terminal: string): Promise<void> {
-    this.stopped.add(terminal.slice(2));
+    const id = terminal.slice(2);
+    this.stopped.add(id);
+    const run = this.runs.get(id);
+    if (run) run.life = Math.min(run.life, this.clock() - run.start);
   }
+  /** When the worker ends: its planned end, or when it was stopped. A stopped worker spends nothing more. */
   endOf(id: string): number {
     const run = this.runs.get(id);
     return run ? run.start + run.life : 0;
@@ -162,6 +166,14 @@ describe("Captain caps metering (4.3a)", () => {
     expect(decide(s).map((e) => e.kind)).toEqual([]);
   });
 
+  test("N1: a paused mission over its caps gets no new pause effect and starts nothing", () => {
+    const s = snap(
+      { ...capped({ tokens: 1_000 }, { tokens: 990 }), status: "paused" },
+      { usage: { wa: 50 } },
+    );
+    expect(decide(s).map((e) => e.kind)).toEqual(["meter"]);
+  });
+
   test(
     "charging the same totals twice adds them to the mission's spend once",
     withRepo(async (_repo, store) => {
@@ -175,11 +187,38 @@ describe("Captain caps metering (4.3a)", () => {
         reportPath: "/r",
         startedAt: 0,
       });
-      expect(store.chargeWorker("m", "w", { seconds: 30, tokens: 7 }, 1)).toEqual({ seconds: 30, tokens: 7 });
-      expect(store.chargeWorker("m", "w", { seconds: 30, tokens: 7 }, 2)).toEqual({ seconds: 0, tokens: 0 });
-      expect(store.chargeWorker("m", "w", { seconds: 20, tokens: 9 }, 3)).toEqual({ seconds: 0, tokens: 2 });
+      expect(store.meter.charge("m", "w", { seconds: 30, tokens: 7 }, 1)).toEqual({ seconds: 30, tokens: 7 });
+      expect(store.meter.charge("m", "w", { seconds: 30, tokens: 7 }, 2)).toEqual({ seconds: 0, tokens: 0 });
+      expect(store.meter.charge("m", "w", { seconds: 20, tokens: 9 }, 3)).toEqual({ seconds: 0, tokens: 2 });
       expect(store.getMission("m")?.spend).toEqual({ tokens: 9, workerSeconds: 30, dollarCents: 0 });
-      expect(store.chargedWorkers("m")).toEqual({ w: { seconds: 30, tokens: 9 } });
+      expect(store.meter.charged("m")).toEqual({ w: { seconds: 30, tokens: 9 } });
+    }),
+  );
+
+  test(
+    "N2: a charge and its spend roll back together when adding the spend fails",
+    withRepo(async (_repo, store) => {
+      store.initMission({ slug: "m", goal: "m" });
+      addSlices(store, "m", 1);
+      store.addWorker({
+        id: "w",
+        missionSlug: "m",
+        sliceId: "s0",
+        role: "builder",
+        reportPath: "/r",
+        startedAt: 0,
+      });
+      store.meter.charge("m", "w", { seconds: 10, tokens: 5 }, 1);
+      const real = store.addSpend.bind(store);
+      Object.assign(store, {
+        addSpend: (slug: string, spend: Parameters<CaptainStore["addSpend"]>[1]) => {
+          real(slug, spend);
+          throw new Error("disk full");
+        },
+      });
+      expect(() => store.meter.charge("m", "w", { seconds: 40, tokens: 9 }, 2)).toThrow("disk full");
+      expect(store.meter.charged("m")).toEqual({ w: { seconds: 10, tokens: 5 } });
+      expect(store.getMission("m")?.spend).toEqual({ tokens: 5, workerSeconds: 10, dollarCents: 0 });
     }),
   );
 
@@ -234,6 +273,100 @@ describe("Captain caps metering (4.3a)", () => {
       expect(store.getMission("m")?.spend.tokens).toBe(400);
     }),
   );
+
+  test(
+    "S1: a settled worker's tokens are charged by a later read when the source fails the step it settles",
+    withRepo(async (_repo, store) => {
+      let t = 1_000_000;
+      store.initMission({ slug: "m", goal: "m" });
+      addSlices(store, "m", 1);
+      const host = new ClockHost(
+        () => t,
+        () => 30_000,
+      );
+      let fail = false;
+      let total = 100;
+      const reads: string[][] = [];
+      const source: TokenSource = {
+        name: "ledger",
+        async read(ws) {
+          reads.push(ws.map((w) => w.id));
+          if (fail) throw new Error("ledger down");
+          return new Map(ws.map((w) => [w.id, total]));
+        },
+      };
+      const opts = { host, ...fast, now: () => t, tokenSources: [source] };
+      await runStep(store, "m", opts);
+      const id = host.started[0]?.id ?? "";
+      t += 10_000;
+      await runStep(store, "m", opts);
+      expect(store.getMission("m")?.spend.tokens).toBe(100);
+      fail = true;
+      total = 500;
+      t += 35_000;
+      const settling = await runStep(store, "m", opts);
+      expect(settling.tokenErrors).toEqual([{ source: "ledger", error: "ledger down" }]);
+      expect(store.listUnsettledWorkers("m")).toEqual([]);
+      expect(store.meter.tokensPending("m").map((w) => w.id)).toEqual([id]);
+      fail = false;
+      t += 1_000;
+      reads.length = 0;
+      await runStep(store, "m", opts);
+      expect(reads).toEqual([[id]]);
+      expect(store.getMission("m")?.spend.tokens).toBe(500);
+      expect(store.meter.tokensPending("m")).toEqual([]);
+      t += 1_000;
+      reads.length = 0;
+      await runStep(store, "m", opts);
+      expect(reads).toEqual([]);
+    }),
+  );
+
+  test(
+    "security S2: a token read that hangs times out, counts as failed, and its tokens are charged later",
+    withRepo(async (_repo, store) => {
+      let t = 1_000_000;
+      store.initMission({ slug: "m", goal: "m" });
+      addSlices(store, "m", 1);
+      const host = new ClockHost(
+        () => t,
+        () => 3_600_000,
+      );
+      let hang = true;
+      const source: TokenSource = {
+        name: "slow",
+        read(ws) {
+          if (hang) return new Promise(() => {});
+          return Promise.resolve(new Map(ws.map((w) => [w.id, 300])));
+        },
+      };
+      const opts = { host, ...fast, now: () => t, tokenSources: [source], tokenReadTimeoutMs: 20 };
+      await runStep(store, "m", opts);
+      t += 1_000;
+      const hung = await runStep(store, "m", opts);
+      expect(hung.tokenErrors).toEqual([{ source: "slow", error: "read timed out after 20 ms" }]);
+      expect(store.getMission("m")?.spend.workerSeconds).toBe(1);
+      expect(store.getMission("m")?.spend.tokens).toBe(0);
+      hang = false;
+      t += 1_000;
+      await runStep(store, "m", opts);
+      expect(store.getMission("m")?.spend.tokens).toBe(300);
+    }),
+  );
+
+  test("security nit: token error text is cut to TOKEN_ERROR_MAX before it is returned or stored", async () => {
+    const long = `/home/secret/${"x".repeat(5_000)}`;
+    const source: TokenSource = {
+      name: "n".repeat(5_000),
+      async read() {
+        throw new Error(long);
+      },
+    };
+    const { errors } = await readTokens([source], [worker("wa", "a", "builder", null)]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.error).toBe(long.slice(0, TOKEN_ERROR_MAX));
+    expect(errors[0]?.source).toHaveLength(TOKEN_ERROR_MAX);
+  });
 
   test(
     "a step that only meters is idle: runMission waits between steps instead of spinning",
@@ -318,7 +451,7 @@ describe("Captain caps metering (4.3a)", () => {
           if (atCap) {
             expect(starts).toEqual([]);
             expect(store.getMission(slug)?.status).toBe("paused");
-            expect(store.lastPause(slug)?.cause).toBe("caps");
+            expect(store.meter.lastPause(slug)?.cause).toBe("caps");
           }
           if (after.workerSeconds >= limit.sec || after.tokens >= limit.tok) {
             expect(store.listUnsettledWorkers(slug)).toEqual([]);

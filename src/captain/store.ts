@@ -5,7 +5,7 @@ import { SPAWN_FENCE_FILE } from "../herdr/spawn-fence.js";
 import { DEFAULT_CAPS, startRefusal } from "./caps.js";
 import { LENSES, MAX_NAT } from "./kernel.js";
 import { findScopeConflicts } from "./scope.js";
-import { type Charged, MeterTable, type MissionPause, type PauseCause } from "./store-meter.js";
+import { MeterTable } from "./store-meter.js";
 import {
   checkBaseBranch,
   checkSliceId,
@@ -13,6 +13,7 @@ import {
   rowToDecision,
   rowToMission,
   rowToSlice,
+  rowToWorker,
   sanitizeSlug,
   writeCapyDrive,
   writeMissionSnapshot,
@@ -87,7 +88,7 @@ export class CaptainStore {
   readonly dbPath: string;
   private readonly db: DatabaseSync;
   private readonly workers: WorkerTable;
-  private readonly meter: MeterTable;
+  readonly meter: MeterTable; // worker metering and cap pauses (4.3)
 
   constructor(repoRoot: string, dbFileName = "captain.sqlite") {
     this.repoRoot = path.resolve(repoRoot);
@@ -110,11 +111,14 @@ export class CaptainStore {
       (slug, kind, payload, sliceId) => this.recordEvent(slug, kind, payload, sliceId),
       wholeNumber,
     );
-    this.meter = new MeterTable(
-      this.db,
-      (slug, kind, payload) => this.recordEvent(slug, kind, payload),
+    this.meter = new MeterTable(this.db, {
+      recordEvent: (slug, kind, payload) => this.recordEvent(slug, kind, payload),
       wholeNumber,
-    );
+      transaction: (fn) => this.transaction(fn),
+      addSpend: (slug, spend) => this.addSpend(slug, spend),
+      writeSnapshot: (slug) => this.writeSnapshot(slug),
+      toWorker: rowToWorker,
+    });
   }
 
   close(): void {
@@ -537,34 +541,6 @@ export class CaptainStore {
   /** Marks a settled worker's result as acted on. Call it in the transaction that acts on it. */
   markWorkerApplied(id: string, at: number): WorkerRecord {
     return this.transaction(() => this.workers.markApplied(id, at));
-  }
-
-  /** What each worker of a mission has been charged so far, by worker id. */
-  chargedWorkers(missionSlug: string): Record<string, Charged> {
-    return this.meter.charged(missionSlug);
-  }
-
-  /** Raises a worker's charged totals and adds the difference to the mission's spend, in one transaction. */
-  chargeWorker(missionSlug: string, workerId: string, totals: Charged, at: number): Charged {
-    return this.transaction(() => {
-      const added = this.meter.charge(missionSlug, workerId, totals, at);
-      if (added.seconds > 0 || added.tokens > 0) {
-        this.addSpend(missionSlug, { workerSeconds: added.seconds, tokens: added.tokens });
-      }
-      return added;
-    });
-  }
-
-  /** Pauses an active mission and records why. False when it was not active. */
-  pauseMission(missionSlug: string, cause: PauseCause, reason: string, at: number): boolean {
-    const paused = this.transaction(() => this.meter.pause(missionSlug, cause, reason, at));
-    if (paused) this.writeSnapshot(missionSlug);
-    return paused;
-  }
-
-  /** The mission's last pause and its reason, or null. */
-  lastPause(missionSlug: string): MissionPause | null {
-    return this.meter.lastPause(missionSlug);
   }
 
   upsertDecision(card: DecisionCard): void {

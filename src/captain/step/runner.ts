@@ -21,6 +21,8 @@ export interface StepOptions {
   postMergeCommands?: string[];
   /** Where worker tokens are read (4.3). Default: none, so workers count toward minutes only. */
   tokenSources?: readonly TokenSource[];
+  /** How long each token source may take per step; a slower read fails. Default `TOKEN_READ_TIMEOUT_MS`. */
+  tokenReadTimeoutMs?: number;
 }
 
 export interface StepResult {
@@ -38,7 +40,10 @@ export interface StepResult {
    * writing the trace. Time in the host's observe and in applying effects (git, workers) isn't its own.
    */
   ms: { total: number; own: number };
-  /** Token sources that failed this step; their tokens are charged on a later read. */
+  /**
+   * Token sources that failed or timed out this step, also recorded as a `meter.token_error` event.
+   * The workers they read, settled ones too, are read again each step until a read succeeds.
+   */
   tokenErrors: TokenReadError[];
 }
 
@@ -257,11 +262,11 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
       return consume(ctx, effect.workerId, () => ({ ok: true }));
     case "meter": {
       const { seconds, tokens } = effect;
-      const added = store.chargeWorker(slug, effect.workerId, { seconds, tokens }, ctx.now());
+      const added = store.meter.charge(slug, effect.workerId, { seconds, tokens }, ctx.now(), effect.final);
       return { ok: true, addedSeconds: added.seconds, addedTokens: added.tokens };
     }
     case "pause":
-      return store.pauseMission(slug, effect.cause, effect.reason, ctx.now())
+      return store.meter.pause(slug, effect.cause, effect.reason, ctx.now())
         ? { ok: true }
         : { ok: false, reason: `Mission ${slug} is not active` };
   }
@@ -280,11 +285,15 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
   const workers = store.listUnsettledWorkers(slug);
   const slices = store.listSlices(slug);
   const settled = store.listUnappliedWorkers(slug);
+  const sources = options.tokenSources ?? [];
+  // With no token source there is nothing to read again, so settled workers are never pending.
+  const pending = sources.length > 0 ? store.meter.tokensPending(slug) : [];
   const observeAt = performance.now();
   const observations = await options.host.observe(workers);
-  const tokens = await readTokens(options.tokenSources ?? [], workers);
+  const tokens = await readTokens(sources, [...workers, ...pending], options.tokenReadTimeoutMs);
   let elsewhereMs = performance.now() - observeAt;
-  const charged = store.chargedWorkers(slug);
+  store.meter.tokenErrors(slug, tokens.errors, now());
+  const charged = store.meter.charged(slug);
   const snapshot: Snapshot = {
     mission,
     slices,
@@ -294,6 +303,8 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     now: now(),
     charged,
     usage: tokens.usage,
+    pending,
+    tokensReadOk: sources.length > 0 && tokens.errors.length === 0,
   };
   const step = store.nextStep(slug);
   const trace = tracePath(mission);

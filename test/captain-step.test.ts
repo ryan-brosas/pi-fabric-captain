@@ -254,7 +254,7 @@ describe("Captain step: claim to merge against fake workers", () => {
       const results = await runMission(store, "cap", { host, ...fast, wait: async () => {} });
       expect(results.map(kinds)).toEqual([["pause"], []]);
       expect(store.getMission("cap")?.status).toBe("paused");
-      expect(store.lastPause("cap")?.reason).toBe("Cap reached: tokens 100/100");
+      expect(store.meter.lastPause("cap")?.reason).toBe("Cap reached: tokens 100/100");
       expect(store.getSlice("cap", "s1")?.status).toBe("pending");
       expect(host.started).toEqual([]);
     }),
