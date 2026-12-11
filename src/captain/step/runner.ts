@@ -144,7 +144,6 @@ async function startWorker(
   }
   const id = (ctx.options.newId ?? randomUUID)();
   const reportPath = path.join(mission.driveDir, "workers", id, "report.json");
-  fs.mkdirSync(path.dirname(reportPath), { recursive: true });
   const { role, patchId } = effect;
   const { token, hash } = newWorkerToken();
   // The status is read in the transaction that records the worker: a pause from Pi that lands after the
@@ -166,6 +165,7 @@ async function startWorker(
     return null;
   });
   if (refused !== null) return { ok: false, reason: refused };
+  fs.mkdirSync(path.dirname(reportPath), { recursive: true });
   let terminal: string;
   try {
     ({ terminal } = await ctx.options.host.start({
