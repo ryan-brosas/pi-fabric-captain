@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { PI_SETTLE_MS } from "./driver-lock.js";
 import { runCommand } from "./exec.js";
 import { defaultServicePaths } from "./paths.js";
 import { type StartDeps, type StartResult, startMission } from "./start.js";
@@ -57,6 +58,9 @@ export async function startFromPi(input: PiStartInput): Promise<PiStartOutcome> 
     home: os.homedir(),
     packageRoot: PACKAGE_ROOT,
     now: Date.now,
+    // Pi must not block on a lagging driver.json; the lagging answer is "a manual run", which only
+    // leaves half-made worktrees to that run and names it in the start line.
+    driverSettleMs: PI_SETTLE_MS,
     ...input.overrides,
     yes: confirm ? false : input.yes,
     yesName: input.yesName ?? "yes: true",

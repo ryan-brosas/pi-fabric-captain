@@ -6,6 +6,12 @@ import { fileURLToPath } from "node:url";
 import { CARDS_USAGE, cardsCommand } from "./captain/cards-cli.js";
 import { refuseMissionFolder } from "./captain/control-guard.js";
 import { commandNotifier, type Notifier } from "./captain/notify.js";
+import {
+  type DriverLock,
+  drivenBy,
+  takeDriverLock,
+  waitForDriverLock,
+} from "./captain/service/driver-lock.js";
 import { type CommandRunner, runCommand } from "./captain/service/exec.js";
 import { closeOnSignal, driveRepo, missionExit, UNIT_NAME } from "./captain/service/lifecycle.js";
 import { defaultServicePaths } from "./captain/service/paths.js";
@@ -135,6 +141,45 @@ function envFileRefused(args: RunArgs, deps: CliDeps, err: (l: string) => void):
   return refusals.length > 0;
 }
 
+/**
+ * Takes the repo's driver lock before the first step (ADR 0001: one driver per repo). A foreground run
+ * finds it held: prints `another Captain is driving this repo (pid N)` and gets null, before the store is
+ * opened. The unit waits for it instead, printing one line per holder, so it takes over when a foreground
+ * run ends and never exits into its start limit.
+ */
+async function lockRepo(
+  root: string,
+  args: RunArgs,
+  deps: CliDeps,
+  out: (l: string) => void,
+  err: (l: string) => void,
+): Promise<DriverLock | null> {
+  const role = { unit: args.unit !== undefined, slug: args.slug ?? null };
+  if (!role.unit) {
+    const r = takeDriverLock(root, role);
+    if (r.ok) return r.lock;
+    err(drivenBy(r.holder));
+    return null;
+  }
+  let waited = false;
+  const lock = await waitForDriverLock(root, role, {
+    intervalMs: args.intervalMs,
+    wait: deps.wait,
+    onWait: (h) => {
+      waited = true;
+      out(`waiting for the Captain driving this repo (pid ${h?.pid ?? "unknown"})`);
+    },
+  });
+  try {
+    if (waited) out("the other Captain ended; driving this repo now");
+  } catch (e) {
+    // Re-check 2 MF1: main only releases a lock this returned, so let go of it before throwing.
+    lock.release();
+    throw e;
+  }
+  return lock;
+}
+
 /** Asks one yes/no question on the terminal. */
 async function askTty(question: string): Promise<boolean> {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -207,7 +252,8 @@ export function formatEffect(step: number, { effect, result }: AppliedEffect): s
  * 1 if any mission is blocked, else 3 if any is paused, else 0. The unit restarts on 2 and on signals,
  * not on 1 or 3: a restart would only find the same blocked slice or paused mission.
  * A foreground run (outside the unit) is blocked too, with `RUN_EXIT.blocked`, by an env file that sets
- * PATH or can't be read, even though only the unit loads that file.
+ * PATH or can't be read, even though only the unit loads that file, and by another driver of the repo
+ * (`lockRepo`), without opening the store. The unit waits for that driver instead.
  */
 export async function main(argv: readonly string[], deps: CliDeps = {}): Promise<number> {
   const out = deps.out ?? ((line: string) => console.log(line));
@@ -232,13 +278,17 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
   let store: CaptainStore | undefined;
   let wake: Wake | undefined;
   let ownPool: SlotPool | undefined;
+  let lock: DriverLock | null = null;
   const what = args.slug ?? root;
   const unhook = closeOnSignal(() => {
     wake?.close();
     store?.close();
     ownPool?.close();
+    lock?.release();
   });
   try {
+    lock = await lockRepo(root, args, deps, out, err);
+    if (!lock) return RUN_EXIT.blocked;
     store = new CaptainStore(root);
     const labels: Record<string, string> =
       args.slug === undefined ? { repo: repoLabel(root) } : { mission: args.slug };
@@ -263,6 +313,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     wake?.close();
     store?.close();
     ownPool?.close();
+    lock?.release();
   }
 }
 

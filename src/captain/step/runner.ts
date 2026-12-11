@@ -383,6 +383,8 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
  * One step: build the snapshot, decide, then apply each effect in order through the store, the
  * refinery and the host, appending one trace line per applied effect. A refused claim or a failed
  * worktree skips the rest of that slice's effects in this step, except its block.
+ * Low-level and unlocked: it takes no driver lock. Call it only while holding the repo's driver lock;
+ * `runMission` and `driveMissions` take it themselves (ADR 0001).
  */
 export async function runStep(store: CaptainStore, slug: string, options: StepOptions): Promise<StepResult> {
   const startedAt = performance.now();

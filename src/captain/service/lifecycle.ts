@@ -24,16 +24,40 @@ export function unfinishedMissions(store: CaptainStore): string[] {
   const started = store.meter.startedMissions();
   return store
     .listMissions()
-    .filter((m) => started.has(m.slug))
-    .filter((m) => m.status === "active" || m.status === "paused")
-    .filter((m) => {
-      const outcomes = [...sliceOutcomes(store.listSlices(m.slug)).values()];
-      // A slice you dropped from a card counts as accepted, as in `missionExit`.
-      return outcomes.length === 0 || outcomes.some((o) => o !== "done" && o !== "dropped");
-    })
+    .filter((m) => serviceDrives(store, m.slug, started))
     .map((m) => m.slug)
     .sort();
 }
+
+/**
+ * Whether the unit drives a mission, and if not, why (re-check 2 N1): `ended` (completed or aborted),
+ * `done` (it has slices and every one is done or dropped), `not-started` (no `mission.started`, or no such
+ * mission), else `drives`.
+ */
+export type ServiceDrive = "drives" | "not-started" | "done" | "ended";
+
+/**
+ * The one rule `unfinishedMissions` applies to each mission (above), with the reason it fails. The wake's note
+ * after a card answer or a resume reads this very function, so it stays true if the rule changes (re-check
+ * N1). `started` saves re-reading `startedMissions` per mission.
+ */
+export function serviceDrive(
+  store: CaptainStore,
+  slug: string,
+  started: ReadonlySet<string> = store.meter.startedMissions(),
+): ServiceDrive {
+  const m = store.getMission(slug);
+  if (!m) return "not-started";
+  if (m.status !== "active" && m.status !== "paused") return "ended";
+  const outcomes = [...sliceOutcomes(store.listSlices(m.slug)).values()];
+  // A slice you dropped from a card counts as accepted, as in `missionExit`.
+  if (outcomes.length > 0 && outcomes.every((o) => o === "done" || o === "dropped")) return "done";
+  return started.has(m.slug) ? "drives" : "not-started";
+}
+
+/** Whether the unit drives `slug`: `serviceDrive` says `drives`. */
+export const serviceDrives = (store: CaptainStore, slug: string, started?: ReadonlySet<string>): boolean =>
+  serviceDrive(store, slug, started) === "drives";
 
 /** One of `RUN_EXIT`'s codes. */
 export type RunExitCode = (typeof RUN_EXIT)[keyof typeof RUN_EXIT];
