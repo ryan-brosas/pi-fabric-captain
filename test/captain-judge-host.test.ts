@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,8 +16,16 @@ const answer = JSON.stringify({
   usage: { input: 2, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0 },
 });
 
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 function script(body: (dir: string) => string): { dir: string; file: string } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "captain-judge-host-"));
+  dirs.push(dir);
   const file = path.join(dir, "pi-fabric");
   fs.writeFileSync(file, `#!/bin/sh\n${body(dir)}\n`, { mode: 0o755 });
   return { dir, file };
@@ -54,7 +62,35 @@ describe("the pi-fabric judge process", () => {
     const deadline = Date.now() + 2_000;
     while (!pids.every(gone) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
     expect(pids.every(gone)).toBe(true);
-    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a timed-out judge whose leader dies on SIGTERM before the grace still has its group SIGKILLed: a grandchild that ignores SIGTERM is gone after timeout plus grace", async () => {
+    const { dir, file } = script(
+      (dir) => `(trap '' TERM; exec sleep 20) >/dev/null &\necho "$$ $!" > '${dir}/pids'\nexec sleep 20`,
+    );
+    const host = new PiFabricJudgeHost({ command: file, timeoutMs: 300, killGraceMs: 400 });
+    const started = performance.now();
+    const reply = await host.ask({ missionSlug: "m", sliceId: "a", cwd: dir, prompt: "judge" });
+    expect(reply.error).toContain("timed out after 300 ms");
+    const pids = fs.readFileSync(path.join(dir, "pids"), "utf8").trim().split(" ").map(Number);
+    expect(pids.length).toBe(2);
+    await sleep(300 + 400 + 600 - (performance.now() - started));
+    expect(pids.filter((pid) => !gone(pid))).toEqual([]);
+  });
+
+  test("a judge that answers and exits leaves nothing in its group: a child that ignores SIGTERM is SIGKILLed after the grace, and the answer does not wait for it", async () => {
+    const { dir, file } = script(
+      (dir) => `(trap '' TERM; exec sleep 20) >/dev/null &\necho "$!" > '${dir}/pids'\nprintf '%s\\n' '${answer}'`,
+    );
+    const host = new PiFabricJudgeHost({ command: file, killGraceMs: 400 });
+    const started = performance.now();
+    const reply = await host.ask({ missionSlug: "m", sliceId: "a", cwd: dir, prompt: "judge" });
+    expect(reply).toMatchObject({ answer: "retry", error: null });
+    expect(performance.now() - started).toBeLessThan(400);
+    const pid = Number(fs.readFileSync(path.join(dir, "pids"), "utf8").trim());
+    expect(gone(pid)).toBe(false);
+    await sleep(400 + 600);
+    expect(gone(pid)).toBe(true);
   });
 
   test("a 1 MiB judge prompt goes by file: argv stays small and the judge reads all of it", async () => {
@@ -72,7 +108,6 @@ describe("the pi-fabric judge process", () => {
     expect(argv.at(-2)).toMatch(/^@.*prompt\.md$/);
     expect(fs.readFileSync(path.join(dir, "prompt"), "utf8")).toBe(prompt);
     expect(fs.existsSync((argv.at(-2) as string).slice(1))).toBe(false);
-    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   test("a judge that prints more than the output cap is stopped as too much output, not as timed out", async () => {
@@ -82,7 +117,6 @@ describe("the pi-fabric judge process", () => {
     expect(reply.answer).toBe("malformed");
     expect(reply.error).toContain("gave too much output (over 1000 bytes)");
     expect(reply.error).not.toContain("timed out");
-    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   test("a fence that never closes over 60 KB of whitespace reads at once", () => {

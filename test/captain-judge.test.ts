@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -24,6 +24,11 @@ const settled = (text: string, input: number, output: number, extra: Record<stri
       ...extra,
     }),
   ].join("\n");
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
 
 describe("judge answers", () => {
   test("a judge answer is retry, split with 2-6 titled parts, or escalate; anything else is malformed", () => {
@@ -102,6 +107,7 @@ describe("judge answers", () => {
 
   test("the pi-fabric judge runs headless, read-only and sessionless, and a failed run is malformed", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "captain-judge-"));
+    dirs.push(dir);
     const argvFile = path.join(dir, "argv");
     const script = path.join(dir, "pi-fabric");
     const line = settled('{"next":"split","parts":[{"title":"A"},{"title":"B"}]}', 40, 2);
@@ -135,7 +141,6 @@ describe("judge answers", () => {
       expect(failed.error).toContain("exited 1");
     } finally {
       delete process.env.JUDGE_FAIL;
-      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

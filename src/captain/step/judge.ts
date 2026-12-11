@@ -161,7 +161,8 @@ export const JUDGE_ASK = "Judge the failed slice described in the attached file.
  * Runs each judge headless, read-only and without a saved session: `pi-fabric -p --mode json`. The
  * prompt goes in a file (`@file`), since one argv string over 128 KiB never starts. Each judge runs in
  * its own process group; at the timeout the group gets SIGTERM, then SIGKILL after the grace, and the
- * answer never waits longer than timeout plus grace.
+ * answer never waits longer than timeout plus grace. When the judge exits, whatever it left in its group
+ * gets SIGTERM and, after the grace, SIGKILL.
  */
 export class PiFabricJudgeHost implements JudgeHost {
   constructor(private readonly options: PiFabricJudgeHostOptions = {}) {}
@@ -206,12 +207,11 @@ export class PiFabricJudgeHost implements JudgeHost {
       let size = 0;
       let stopped: string | null = null;
       let done = false;
-      let killTimer: ReturnType<typeof setTimeout> | undefined;
       const finish = (why: string | null): void => {
         if (done) return;
         done = true;
+        // A pending SIGKILL is left running: the group still gets it after the grace, without delaying the answer.
         clearTimeout(timer);
-        clearTimeout(killTimer);
         const out = parsePiJsonOutput(Buffer.concat(chunks).toString("utf8"));
         if (why) resolve(malformed(`${command} ${why}`, out.tokens));
         else if (out.text === null) resolve(malformed(out.error ?? "The judge gave no answer", out.tokens));
@@ -230,7 +230,7 @@ export class PiFabricJudgeHost implements JudgeHost {
         if (stopped) return;
         stopped = why;
         signalGroup("SIGTERM");
-        killTimer = setTimeout(() => {
+        setTimeout(() => {
           signalGroup("SIGKILL");
           finish(why);
         }, grace);
@@ -244,8 +244,12 @@ export class PiFabricJudgeHost implements JudgeHost {
       });
       child.on("error", (err: NodeJS.ErrnoException) => finish(`did not start (${err.code ?? err.message})`));
       child.on("close", (code, signal) => {
-        if (stopped) finish(stopped);
-        else finish(code === 0 ? null : `exited ${code ?? signal ?? "?"}`);
+        if (stopped) return finish(stopped);
+        // The judge is gone, but children it left in its group (tool or MCP processes) may not be:
+        // SIGTERM now, SIGKILL after the grace. The answer does not wait for either.
+        signalGroup("SIGTERM");
+        setTimeout(() => signalGroup("SIGKILL"), grace);
+        finish(code === 0 ? null : `exited ${code ?? signal ?? "?"}`);
       });
     });
   }
