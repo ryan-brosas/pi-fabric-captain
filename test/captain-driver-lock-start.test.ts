@@ -1,16 +1,22 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { answerCard } from "../src/captain/cards.js";
 import { resumeFromPi } from "../src/captain/provider-control.js";
-import { driverHolder } from "../src/captain/service/driver-lock.js";
-import { serviceDrives, unfinishedMissions } from "../src/captain/service/lifecycle.js";
+import {
+  DRIVER_INFO_FILE,
+  driverHolder,
+  driverLockPath,
+  takeDriverLock,
+} from "../src/captain/service/driver-lock.js";
 import type { CommandRunner } from "../src/captain/service/exec.js";
+import { serviceDrives, unfinishedMissions } from "../src/captain/service/lifecycle.js";
 import { startFromPi } from "../src/captain/service/pi-start.js";
 import { startMission } from "../src/captain/service/start.js";
-import { runMission } from "../src/captain/step/drive.js";
 import { systemdWake } from "../src/captain/service/wake.js";
+import { runMission } from "../src/captain/step/drive.js";
 import { type Child, captain, end, endAll, holding, until } from "./driver-lock-harness.js";
 import { halfMade, harness, plan, systemctlCalls } from "./service-harness.js";
 import { FakeHost, FakeJudge, fast, markStarted, withRepo } from "./step-fixtures.js";
@@ -84,6 +90,90 @@ describe("start, card answers and resume beside a manual run (Q48 A)", () => {
         await end(holder);
         await end(unit);
         h.cleanup();
+      }
+    }),
+    60_000,
+  );
+
+  test(
+    "start holds the driver lock while it moves half-made worktrees: a manual run started then is refused with start's pid (re-check N3)",
+    withRepo(async (repo, store) => {
+      plan(store);
+      store.initMission({ slug: "n", goal: "next" });
+      store.addSlice({ missionSlug: "n", id: "b", title: "B", scopeGlobs: ["b/**"] });
+      const dir = halfMade(repo);
+      const h = harness();
+      const base = h.deps.run;
+      let manual: { status: number | null; stderr: string } | null = null;
+      let during: unknown = null;
+      h.deps.run = (file, args, opts) => {
+        // The first git call of the move: the window between start's holder check and its last move.
+        if (manual === null && args.includes("worktree") && args.includes("unlock")) {
+          during = driverHolder(repo, { settleMs: 0 });
+          const child = path.join(import.meta.dir, "fixtures", "driver-child.ts");
+          const r = spawnSync(process.execPath, [child, "fg", repo, "n"], {
+            env: { ...process.env, CAPTAIN_TEST_PLANS: "{}" },
+            encoding: "utf8",
+            timeout: 30_000,
+          });
+          manual = { status: r.status, stderr: r.stderr.trim() };
+        }
+        return base(file, args, opts);
+      };
+      try {
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.refusals).toEqual([]);
+        expect(r.code).toBe(0);
+        expect(during).toMatchObject({ pid: process.pid, unit: false, slug: "m" });
+        expect(manual).toEqual({
+          status: 1,
+          stderr: `another Captain is driving this repo (pid ${process.pid})`,
+        });
+        expect(r.recovered.map((x) => x.sliceId)).toEqual(["a"]);
+        expect(fs.existsSync(dir)).toBe(false);
+        expect(store.getSlice("n", "b")?.status).toBe("pending");
+        // Released before systemctl: the unit start launched can take it.
+        expect(driverHolder(repo)).toBeNull();
+        expect(h.lines.join("\n")).not.toContain("manual run");
+      } finally {
+        h.cleanup();
+      }
+    }),
+    60_000,
+  );
+
+  test(
+    "a lagging driver.json reads as another Captain, not the manual run, in start and the wake (re-check N4)",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const dir = halfMade(repo);
+      const h = harness();
+      h.deps.driverSettleMs = 0;
+      const w = unitWake();
+      const r = takeDriverLock(repo, { unit: true, slug: null });
+      if (!r.ok) throw new Error("expected the lock");
+      try {
+        // driver.json names someone else: driverHolder's cautious answer, slug null and since 0.
+        const info = path.join(path.dirname(driverLockPath(repo)), DRIVER_INFO_FILE);
+        fs.writeFileSync(info, JSON.stringify({ pid: 1, unit: true, slug: null, since: 1 }));
+        const pid = process.pid;
+        const s = await startMission(repo, "m", h.deps);
+        expect(s.code).toBe(0);
+        expect(fs.readFileSync(path.join(dir, "README.md"), "utf8")).toBe("partial");
+        expect(h.lines).toContain(
+          `another Captain (pid ${pid}) is driving this repo, so half-made worktrees were left alone; the driver that holds the lock owns them`,
+        );
+        expect(h.lines.at(-1)).toBe(
+          `the service will start driving m when another Captain (pid ${pid}) ends.`,
+        );
+        expect(h.lines.join("\n")).not.toContain("manual run");
+        expect(w.wake(repo, "m").reason).toBe(
+          `started ${UNIT} (a no-op if it was running); it waits for another Captain (pid ${pid}) and drives m when that one ends`,
+        );
+      } finally {
+        r.lock.release();
+        h.cleanup();
+        w.cleanup();
       }
     }),
     60_000,

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { CaptainStore } from "../store.js";
 import type { MissionRecord, SliceRecord } from "../types.js";
-import { type DriverHolder, driverHolder } from "./driver-lock.js";
+import { type DriverHolder, type DriverLock, driverHolder, lagging, takeDriverLock } from "./driver-lock.js";
 import { type CommandRunner, firstLine } from "./exec.js";
 import { realish } from "./paths.js";
 import {
@@ -178,6 +178,8 @@ interface StartRun extends RollbackScope {
   root: string;
   /** Who held the repo's driver lock just before the worktree moves and systemctl; null when nobody did. */
   driver: DriverHolder | null;
+  /** The driver lock start holds itself while it moves half-made worktrees (re-check N3); released before systemctl. */
+  lock: DriverLock | null;
 }
 
 /** The rendered unit and what is installed at its path now. */
@@ -272,11 +274,14 @@ function moveHalfMade(
   leaveMoves: boolean,
 ): StartResult | null {
   const { moves } = u.ready;
-  if (moves.length === 0 || leaveMoves) return null;
+  if (moves.length === 0 || leaveMoves) {
+    holderNow(run);
+    return null;
+  }
   let todo = moves;
-  const held = run.driver;
   // An active unit holding the lock is stopped below when its unit changed; any other driver owns them.
-  if (held && !(held.unit && u.changed && isActive(run, u.name))) return leftToDriver(run, held);
+  if (!takeForMoves(run) && !(run.driver?.unit && u.changed && isActive(run, u.name)))
+    return leftToDriver(run, run.driver);
   if (u.changed && isActive(run, u.name)) {
     // The unit restarts anyway, so stop the driver first, then move only what is still half-made.
     const stop = run.systemctl("stop", u.name);
@@ -290,8 +295,7 @@ function moveHalfMade(
       loaded: false,
     };
     // A manual run may have taken the lock the moment the unit let go of it.
-    const after = holderNow(run);
-    if (after) return leftToDriver(run, after);
+    if (!run.lock && !takeForMoves(run)) return leftToDriver(run, run.driver);
     const again = planRecovery(mission, store.listSlices(run.slug), run.deps.run, u.git).moves;
     todo = again.filter((m) => moves.some((p) => p.sliceId === m.sliceId && p.dir === m.dir));
   }
@@ -310,11 +314,24 @@ function holderNow(run: StartRun): DriverHolder | null {
   return run.driver;
 }
 
+/**
+ * Review N3: start takes the driver lock itself for the worktree moves, so no driver can start between its
+ * holder check and the last move (a manual run then is refused with start's pid). Refused, `run.driver` says
+ * who holds it. `startIn` releases it before systemctl.
+ */
+function takeForMoves(run: StartRun): boolean {
+  const r = takeDriverLock(run.root, { unit: false, slug: run.slug }, { settleMs: run.deps.driverSettleMs });
+  run.lock = r.ok ? r.lock : null;
+  run.driver = r.ok ? null : r.holder;
+  return r.ok;
+}
+
 /** The driver holding the lock owns the slice worktrees: start moves none of them, and says so. */
-function leftToDriver(run: StartRun, d: DriverHolder): null {
-  const who = d.unit ? "the service" : "a manual run";
+function leftToDriver(run: StartRun, d: DriverHolder | null): null {
+  // A lagging driver.json may be the unit or a manual run (re-check N4).
+  const who = !d || lagging(d) ? "" : d.unit ? "the service, " : "a manual run, ";
   run.deps.out(
-    `another Captain (${who}, pid ${d.pid}) is driving this repo, so half-made worktrees were left alone; the driver that holds the lock owns them`,
+    `another Captain (${who}pid ${d?.pid ?? "unknown"}) is driving this repo, so half-made worktrees were left alone; the driver that holds the lock owns them`,
   );
   return null;
 }
@@ -363,8 +380,10 @@ function activate(run: StartRun, u: UnitPlan): StartResult {
   );
   // Q48: beside a manual run the unit just started waits for the driver lock, then drives.
   const d = run.driver;
-  if (d && !d.unit)
-    run.deps.out(`the service will start driving ${run.slug} when the manual run (pid ${d.pid}) ends.`);
+  if (d && !d.unit) {
+    const who = lagging(d) ? "another Captain" : "the manual run";
+    run.deps.out(`the service will start driving ${run.slug} when ${who} (pid ${d.pid}) ends.`);
+  }
   return { code: 0, refusals: [], recovered: run.recovered, unitPath: u.unitPath };
 }
 
@@ -400,8 +419,14 @@ async function startIn(run: StartRun, root: string, store: CaptainStore): Promis
   if (declined) return declined;
   writeRelease(ready.release);
   // After the prompt, right before any move or systemctl (review N4): a manual run may have started meanwhile.
-  holderNow(run);
-  const stuck = moveHalfMade(run, mission, store, u, leaveMoves);
+  // With moves to make, start holds the driver lock through them and lets go before systemctl (re-check N3).
+  let stuck: StartResult | null;
+  try {
+    stuck = moveHalfMade(run, mission, store, u, leaveMoves);
+  } finally {
+    run.lock?.release();
+    run.lock = null;
+  }
   if (stuck) return stuck;
   // Before systemctl: an active unit's next pass, or the unit this start launches, must already see it.
   const info = { release: ready.release.id, unit: u.name, at: deps.now() };
@@ -429,6 +454,7 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     marked: false,
     root: "",
     driver: null,
+    lock: null,
   };
   if (!fs.existsSync(path.join(given, ".pi", "captains", "captain.sqlite")))
     return fail(run, `No Captain store in ${given}`);
