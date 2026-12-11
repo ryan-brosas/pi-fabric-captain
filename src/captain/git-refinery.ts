@@ -338,6 +338,9 @@ function gateReasons(
 /**
  * The files a merge of `head` into `branch` would conflict in, or null files when it merges clean.
  * `git merge-tree --write-tree` writes only objects: no ref, index or worktree changes.
+ * `core.fsmonitor=false` is belt and braces: merge-tree reads trees from the object store and never the
+ * index or worktree, which is the only thing a monitor speeds up, so git never starts one here (a mutation
+ * that drops it still passes the "never runs a core.fsmonitor hook" test).
  */
 export function mergeConflicts(
   cwd: string,
