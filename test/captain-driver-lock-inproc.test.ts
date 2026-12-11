@@ -63,6 +63,41 @@ describe("the step loop takes the driver lock itself (N5)", () => {
   );
 
   test(
+    "a second step loop running at the same time in one process is refused, taken or borrowed (re-check N2)",
+    withRepo(async (repo, store) => {
+      oneSlice(store);
+      const line = `a step loop in this process (pid ${process.pid}) is already driving this repo`;
+      let second: Promise<unknown> | undefined;
+      // The second loop starts while the first is inside its first step.
+      const firstStep = () => {
+        second ??= runMission(store, "m", { ...quiet, host: new FakeHost() });
+      };
+      await runMission(store, "m", { ...quiet, host: new FakeHost(), onStep: firstStep });
+      await expect(second).rejects.toThrow(line);
+      expect(store.getSlice("m", "a")?.status).toBe("integrated");
+      expect(driverHolder(repo)).toBeNull();
+      // Under the CLI's own take (a borrow), two loops at once are refused the same way.
+      const r = takeDriverLock(repo, { unit: true, slug: null });
+      if (!r.ok) throw new Error("expected the lock");
+      try {
+        let inner: Promise<unknown> | undefined;
+        const look = () => {
+          inner ??= driveMissions(store, () => ["m"], { ...quiet, host: new FakeHost() });
+        };
+        await driveMissions(store, () => ["m"], { ...quiet, host: new FakeHost(), onStep: look });
+        await expect(inner).rejects.toThrow(line);
+        // One after the other is fine, and the owner's lock stays held.
+        await driveMissions(store, () => ["m"], { ...quiet, host: new FakeHost() });
+        expect(driverHolder(repo)).toMatchObject({ pid: process.pid, unit: true });
+      } finally {
+        r.lock.release();
+      }
+      expect(driverHolder(repo)).toBeNull();
+    }),
+    60_000,
+  );
+
+  test(
     "beside another process's lock they throw the refusal line and step nothing",
     withRepo(async (repo, store) => {
       oneSlice(store);

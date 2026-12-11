@@ -276,7 +276,7 @@ describe("one driver per repo (driver lock)", () => {
     expect(callers).toEqual({
       runStep: ["captain/step/drive.ts"],
       runMission: ["cli.ts"],
-      driveMissions: ["captain/service/lifecycle.ts", "captain/step/drive.ts"],
+      driveMissions: ["captain/service/lifecycle.ts"],
       driveRepo: ["cli.ts"],
       recoverMerges: ["captain/step/runner.ts"],
       integrateSlice: ["captain/step/runner.ts"],

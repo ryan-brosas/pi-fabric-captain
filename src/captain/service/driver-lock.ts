@@ -47,7 +47,7 @@ export function driverLockPath(repoRoot: string): string {
  * that fails and closes leaves it held. Only a raw `fs` open and close of driver.lock in the holder drops it,
  * which no Captain code does; the map makes a second take refuse and keeps the connection alive.
  */
-const held = new Map<string, { db: DatabaseSync; refs: number }>();
+const held = new Map<string, { db: DatabaseSync; refs: number; loops: number }>();
 
 /** The settle Pi's start, resume and card-answer paths pass to `driverHolder`: they must not block Pi for long. */
 export const PI_SETTLE_MS = 50;
@@ -97,15 +97,22 @@ function once(lockFile: string): () => void {
   };
 }
 
+export interface TakeOptions {
+  now?: () => number;
+  /** The settle of the refused holder's `driverHolder`. Default 500 ms. */
+  settleMs?: number;
+}
+
 /**
  * Takes the repo's driver lock without waiting: an fcntl lock the OS drops when this process dies, SIGKILL
  * included, so a crash leaves no stale lock. Refused, it names the holder when it can. The repo must already
  * have `.pi/captains/` (a Captain store).
  */
-export function takeDriverLock(repoRoot: string, role: DriverRole, now = Date.now): TakeDriverLock {
+export function takeDriverLock(repoRoot: string, role: DriverRole, opts: TakeOptions = {}): TakeDriverLock {
   const file = driverLockPath(repoRoot);
+  const holderNow = () => driverHolder(repoRoot, { settleMs: opts.settleMs });
   // A second take in this process is refused: the first one's owner releases it.
-  if (held.has(file)) return { ok: false, holder: driverHolder(repoRoot) };
+  if (held.has(file)) return { ok: false, holder: holderNow() };
   const db = new DatabaseSync(file);
   try {
     db.exec("PRAGMA busy_timeout = 0");
@@ -116,20 +123,21 @@ export function takeDriverLock(repoRoot: string, role: DriverRole, now = Date.no
   } catch (err) {
     db.close();
     if (!isBusy(err) && !/database is locked/i.test(String(err))) throw err;
-    return { ok: false, holder: driverHolder(repoRoot) };
+    return { ok: false, holder: holderNow() };
   }
-  held.set(file, { db, refs: 1 });
-  const holder: DriverHolder = { pid: process.pid, ...role, since: now() };
+  held.set(file, { db, refs: 1, loops: 0 });
+  const holder: DriverHolder = { pid: process.pid, ...role, since: (opts.now ?? Date.now)() };
   writeInfo(infoPath(file), holder);
   return { ok: true, lock: { path: file, holder, release: once(file) } };
 }
 
 /**
- * Runs `fn` while this process holds the repo's driver lock. A process that already holds it (the CLI's
- * `run`, or an outer call) lends it, and the lock stays until its owner releases it. Otherwise this takes it,
- * and releases it after `fn`. Throws `another Captain is driving this repo (pid N)` when another process
- * holds it. `runMission` and `driveMissions` run through this, so a library caller can't step missions beside
- * the service.
+ * Runs one step loop, `fn`, while this process holds the repo's driver lock. A process that already holds it
+ * (the CLI's `run`) lends it, and the lock stays until its owner releases it. Otherwise this takes it, and
+ * releases it after `fn`. Throws `another Captain is driving this repo (pid N)` when another process holds
+ * it, and `a step loop in this process (pid N) is already driving this repo` while one runs here (re-check
+ * N2): the lock is per process, so loops are counted apart from the take. `runMission` and `driveMissions`
+ * run through this, so a library caller can't step missions beside the service or beside itself.
  */
 export async function withDriverLock<T>(
   repoRoot: string,
@@ -140,6 +148,8 @@ export async function withDriverLock<T>(
   const mine = held.get(file);
   let done: () => void;
   if (mine) {
+    if (mine.loops > 0)
+      throw new Error(`a step loop in this process (pid ${process.pid}) is already driving this repo`);
     mine.refs += 1;
     done = once(file);
   } else {
@@ -147,9 +157,12 @@ export async function withDriverLock<T>(
     if (!r.ok) throw new Error(drivenBy(r.holder));
     done = r.lock.release;
   }
+  const entry = held.get(file);
+  if (entry) entry.loops += 1;
   try {
     return await fn();
   } finally {
+    if (entry) entry.loops -= 1;
     done();
   }
 }
@@ -259,6 +272,12 @@ export function driverHolder(repoRoot: string, opts: HolderOptions = {}): Driver
     sleepSync(20);
   }
 }
+
+/**
+ * A holder read while its `driver.json` still lagged: `driverHolder`'s cautious answer. It may be the unit or a
+ * manual run, so start and the wake call it "another Captain (pid N)" (re-check N4).
+ */
+export const lagging = (d: DriverHolder): boolean => !d.unit && d.slug === null && d.since === 0;
 
 /** `another Captain is driving this repo (pid N)`, the line a refused driver prints. */
 export function drivenBy(holder: DriverHolder | null): string {

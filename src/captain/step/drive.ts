@@ -36,14 +36,16 @@ export interface DriveResult {
 /**
  * Runs steps for one mission until it has nothing left to do (`driveMissions` with that one slug). Like
  * `driveMissions`, it holds the repo's driver lock while it runs (ADR 0001), and throws
- * `another Captain is driving this repo (pid N)` when another process holds it.
+ * `another Captain is driving this repo (pid N)` when another process holds it, or when another loop runs in
+ * this one.
  */
 export async function runMission(
   store: CaptainStore,
   slug: string,
   options: MissionRunOptions,
 ): Promise<StepResult[]> {
-  const run = async () => (await driveMissions(store, () => [slug], options)).results;
+  // One loop: it calls `drive` itself, since a second `withDriverLock` inside this one would be refused.
+  const run = async () => (await drive(store, () => [slug], options)).results;
   return withDriverLock(store.repoRoot, { unit: false, slug }, run);
 }
 
@@ -60,7 +62,8 @@ export async function runMission(
  *
  * It holds the repo's driver lock while it runs (ADR 0001): it borrows the lock when this process already
  * holds it (`run`, `run --unit`), else takes it, and throws `another Captain is driving this repo (pid N)`
- * when another process holds it. `runStep` is the low-level single step and takes no lock.
+ * when another process holds it. A second loop running at the same time in this process is refused too (re-check
+ * N2), so two loops never share the lock. `runStep` is the low-level single step and takes no lock.
  *
  * With a slot pool, each mission joins the run's heartbeat just before its first step (its start sweep),
  * and one timer beats every joined mission's leases while the loop lasts. A beat's first error is
