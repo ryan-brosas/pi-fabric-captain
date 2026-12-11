@@ -79,7 +79,8 @@ describe("review S3: the wake's hc events child never outlives run", () => {
       const hc = pidHc();
       const wake = new HcEventWake({ labels: { mission: "m" }, hcBin: hc.hcBin });
       const pid = await hc.pid();
-      const code = await main(["run", repo, "m"], {
+      // This wake never fires, so each wait is the whole interval: keep it short.
+      const code = await main(["run", repo, "m", "--interval", "0.05"], {
         host: new FakeHost(),
         wake,
         envFile,
