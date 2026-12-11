@@ -16,8 +16,11 @@ export type PreflightRule =
   | "mission-finished"
   | "repo-mismatch";
 
-/** What `run` exits with. The unit restarts on any failure except `blocked`, which would only loop. */
-export const RUN_EXIT = { merged: 0, blocked: 1, error: 2 } as const;
+/**
+ * What `run` exits with. The unit restarts on any failure except `blocked` and `paused` (a mission
+ * paused at a cap, 4.3), which would only loop until a human acts.
+ */
+export const RUN_EXIT = { merged: 0, blocked: 1, error: 2, paused: 3 } as const;
 
 export interface Refusal {
   rule: PreflightRule;

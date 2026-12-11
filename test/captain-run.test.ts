@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { RUN_EXIT } from "../src/captain/service/types.js";
 import { runStep } from "../src/captain/step/runner.js";
 import type { WorkerHost } from "../src/captain/step/types.js";
 import { main } from "../src/cli.js";
@@ -106,6 +107,62 @@ describe("pi-fabric-captain run", () => {
       });
       expect(code).toBe(1);
       expect(lines).toContain("pending b: no reason recorded");
+    }),
+  );
+
+  test(
+    "a mission that pauses at a token cap mid-run exits RUN_EXIT.paused, which the unit does not restart",
+    withRepo(async (repo, store) => {
+      store.initMission({ slug: "m", goal: "Capped", caps: { tokens: 100 } });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      store.addSlice({ missionSlug: "m", id: "b", title: "B", scopeGlobs: ["b/**"], dependsOn: ["a"] });
+      const host = new FakeHost();
+      const lines: string[] = [];
+      const code = await main(["run", repo, "m"], {
+        host,
+        out: (l) => lines.push(l),
+        wait: async () => {},
+        tokenSources: [
+          { name: "ledger", read: async (ws) => new Map(ws.map((w) => [w.id, 1_000] as [string, number])) },
+        ],
+      });
+      expect(code).toBe(RUN_EXIT.paused);
+      expect(RUN_EXIT.paused).not.toBe(RUN_EXIT.error);
+      expect(store.getMission("m")?.status).toBe("paused");
+      expect(lines.at(-1)).toMatch(/^paused m: Cap reached: tokens /);
+      expect(host.started.filter((r) => r.sliceId === "b")).toEqual([]);
+    }),
+  );
+
+  test(
+    "should-fix 5: run (what start's unit execs) on a paused mission starts no worker and exits RUN_EXIT.paused",
+    withRepo(async (repo, store) => {
+      store.initMission({ slug: "m", goal: "Paused" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      expect(store.meter.pause("m", "caps", "Cap reached: tokens 1000/1000", Date.now())).toBe(true);
+      const host = new FakeHost();
+      const lines: string[] = [];
+      const code = await main(["run", repo, "m"], { host, out: (l) => lines.push(l), wait: async () => {} });
+      expect(host.started).toEqual([]);
+      expect(lines.some((l) => / startWorker /.test(l))).toBe(false);
+      expect(code).toBe(RUN_EXIT.paused);
+      expect(lines.at(-1)).toBe("paused m: Cap reached: tokens 1000/1000");
+      expect(store.listSlices("m").map((s) => s.status)).toEqual(["pending"]);
+    }),
+  );
+
+  test(
+    "a failing token source does not change a blocked run's exit code",
+    withRepo(async (repo, store) => {
+      store.initMission({ slug: "m", goal: "One bad slice" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      const code = await main(["run", repo, "m"], {
+        host: new FakeHost({ a: { builder: "failed" } }),
+        out: () => {},
+        wait: async () => {},
+        tokenSources: [{ name: "ledger", read: async () => Promise.reject(new Error("ledger down")) }],
+      });
+      expect(code).toBe(RUN_EXIT.blocked);
     }),
   );
 

@@ -50,7 +50,8 @@ const execWord = (value: string): string => quoted(value).replace(/\$/g, "$$$$")
 /**
  * The unit file text. It pins `PATH`, loads the optional env file, and runs the release snapshot,
  * never the repo checkout. It restarts after any failure (a crash exits `RUN_EXIT.error`, a kill is a
- * signal) but not after `run` exits `RUN_EXIT.blocked` on a blocked slice, which would only loop.
+ * signal) but not after `run` exits `RUN_EXIT.blocked` on a blocked slice or `RUN_EXIT.paused` on a paused
+ * mission, which would only loop.
  * An error that repeats stops for good: `START_LIMIT.burst` starts, `RESTART_SEC` apart, fit well inside
  * `START_LIMIT.intervalSec`, so systemd's start limit trips instead of restarting forever.
  */
@@ -71,7 +72,7 @@ export function renderUnit(spec: UnitSpec): string {
     `EnvironmentFile=-${plain(spec.env.envFile)}`,
     `ExecStart=${exec}`,
     "Restart=on-failure",
-    `RestartPreventExitStatus=${RUN_EXIT.blocked}`,
+    `RestartPreventExitStatus=${RUN_EXIT.blocked} ${RUN_EXIT.paused}`,
     `RestartSec=${RESTART_SEC}`,
     "",
     "[Install]",

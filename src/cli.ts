@@ -85,7 +85,8 @@ export function formatEffect(step: number, { effect, result }: AppliedEffect): s
 /**
  * `run <repo> <slug>`: steps the mission in the foreground until it has nothing left to do.
  * Returns `RUN_EXIT`: 0 when every slice merged, 1 when any slice ends blocked or unmerged, 2 on a usage
- * or run error. The unit restarts on 2 and on signals, not on 1.
+ * or run error, 3 when the mission ends paused (4.3 caps) with slices unmerged. The unit restarts on 2 and
+ * on signals, not on 1 or 3: a restart would only find the same blocked slice or paused mission.
  */
 export async function main(argv: readonly string[], deps: CliDeps = {}): Promise<number> {
   const out = deps.out ?? ((line: string) => console.log(line));
@@ -127,7 +128,10 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     out(`mission ${slug}: ${[...counts].map(([status, n]) => `${n} ${status}`).join(", ") || "no slices"}`);
     const unmerged = slices.filter((s) => s.status !== "integrated");
     for (const s of unmerged) out(`${s.status} ${s.id}: ${s.lastError ?? "no reason recorded"}`);
-    return unmerged.length > 0 ? RUN_EXIT.blocked : RUN_EXIT.merged;
+    if (unmerged.length === 0) return RUN_EXIT.merged;
+    if (store.getMission(slug)?.status !== "paused") return RUN_EXIT.blocked;
+    out(`paused ${slug}: ${store.meter.lastPause(slug)?.reason ?? "no reason recorded"}`);
+    return RUN_EXIT.paused;
   } catch (e) {
     err(`run ${slug} failed: ${e instanceof Error ? e.message : String(e)}`);
     return RUN_EXIT.error;

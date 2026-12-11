@@ -231,11 +231,14 @@ describe("the unit text", () => {
     }
   });
 
-  test("restarts on failure but not on the blocked exit code", () => {
+  test("restarts on failure but not on the blocked or paused exit code", () => {
     const env = { workingDirectory: "/r", envFile: "/e", pathEnv: "/usr/bin" };
     const text = renderUnit({ repoRoot: "/repo", slug: "m", node: "/n", releaseDir: "/r", env });
-    expect(text).toContain(`\nRestart=on-failure\nRestartPreventExitStatus=${RUN_EXIT.blocked}\n`);
-    expect(new Set(Object.values(RUN_EXIT)).size).toBe(3);
+    expect(text).toContain(
+      `\nRestart=on-failure\nRestartPreventExitStatus=${RUN_EXIT.blocked} ${RUN_EXIT.paused}\n`,
+    );
+    expect(new Set(Object.values(RUN_EXIT)).size).toBe(4);
+    expect(RUN_EXIT.paused).not.toBe(RUN_EXIT.error);
   });
 
   test("a crash exits RUN_EXIT.error, not the blocked code", () => {
