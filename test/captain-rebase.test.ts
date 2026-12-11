@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { rebaseInProgress } from "../src/captain/git-rebase.js";
+import { rebaseInProgress, rebaseSlice } from "../src/captain/git-rebase.js";
 import { prepareSliceWorktree, verifySlice } from "../src/captain/git-refinery.js";
 import { decide, followUp } from "../src/captain/step/decide.js";
 import { isRebaseConflict, REBASE_CONFLICT } from "../src/captain/step/rebase.js";
@@ -278,6 +278,30 @@ describe("Captain rebase path: against real git", () => {
       expect(lines[1]?.result.patchId).toBe(patchId);
       expect(lines[1]?.result.headSha).toBe(lines[0]?.result.headSha as string);
       expect(lines[0]?.result.headSha).not.toBe(lines[0]?.result.fromSha as string);
+    }),
+  );
+
+  test(
+    "a crash after a clean rebase, before its verify, verifies again instead of merging on the old receipt",
+    withRepo(async (repo, store) => {
+      const { mission, wt } = completedSlice(store, "r");
+      commitFile(mission.integrationDir, "other.txt", "o\n");
+      const mainSha = git(repo, ["rev-parse", "main"]);
+      const out = rebaseSlice(store, "r", "a");
+      expect(out.clean).toBe(true);
+      expect(store.getSlice("r", "a")?.verifyReceipt).toBeNull();
+      expect(store.getRebase("r", "a")?.rebasing).toBe(false);
+      const host = new FakeHost();
+      await runMission(store, "r", { host, ...fast, ...noWait });
+
+      expect(traced(mission).map((l) => `${l.effect.kind}:${l.result.ok}`)).toEqual([
+        "verify:true",
+        "merge:true",
+      ]);
+      expect(store.getSlice("r", "a")?.status).toBe("integrated");
+      expect(host.started).toEqual([]);
+      expect(git(repo, ["rev-parse", "main"])).toBe(mainSha);
+      expect(fs.existsSync(wt)).toBe(false);
     }),
   );
 

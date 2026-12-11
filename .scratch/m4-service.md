@@ -88,7 +88,7 @@ Build split (child turn cap is 40): **4.1a** step core, store table, runner, tra
 
 ## 4.4 Rebase path and mission end (AFK)
 
-- [ ] A finished slice that conflicts with the integration branch goes through `kernel.afterConflict`: clean rebase re-verifies and keeps reviews whose patch-id still matches; a conflicted rebase aborts and sends a builder once, then full verify and new reviews
+- [x] A finished slice that conflicts with the integration branch goes through `kernel.afterConflict`: clean rebase re-verifies and keeps reviews whose patch-id still matches; a conflicted rebase aborts and sends a builder once, then full verify and new reviews (4.4a: `test/captain-rebase.test.ts`; a second conflicted rebase blocks with a `lastError` starting `Rebase conflict:`, see `isRebaseConflict` for the 4.2b card phase)
 - [ ] Mission end: every slice merged or dropped-and-accepted, then a final full verify on the integration head
 - [ ] Ready-to-land card: per-slice summary, spend against caps, proof results, integration SHA, diffstat from `main`, the exact `git merge` command
 - [ ] Landed checks `git merge-base --is-ancestor <sha> main` (`kernel.mayCleanUp`), then removes the worktree and `captain/<slug>/*` branches and archives; Discard needs a second confirmation; Keep leaves everything; ending early keeps branches
