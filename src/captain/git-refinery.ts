@@ -36,29 +36,24 @@ export function refKind(
   return "other";
 }
 
+/** Raw `git diff` output with user diff config off and each rename split into a delete plus an add. */
+function gitDiff(cwd: string, args: string[]): string {
+  const flags = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
+  const res = spawnSync("git", [...flags, ...args], { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  if (res.status !== 0) throw new Error(`git diff ${args.join(" ")} failed: ${res.stderr}`);
+  return res.stdout;
+}
+
 /**
- * `git patch-id --stable` of the full diff from `base` to HEAD, or "" when the diff is empty.
- * `--binary --full-index` hash binary content in full, not by abbreviated blob IDs; the `--no-*` flags ignore user diff config.
+ * `git patch-id --verbatim` of the full diff from `base` to HEAD, or "" when the diff is empty.
+ * `--verbatim` is the stable patch-id with whitespace kept, so an indentation change needs new reviews.
+ * `--binary --full-index` hash binary content in full, not by abbreviated blob IDs.
+ * git 2.41 and later count file-mode changes in the patch-id.
  */
 function patchIdSince(cwd: string, base: string): string {
-  const args = [
-    "diff",
-    "--no-color",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--binary",
-    "--full-index",
-    base,
-    "HEAD",
-  ];
-  const diff = spawnSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    maxBuffer: 256 * 1024 * 1024,
-  });
-  if (diff.status !== 0) throw new Error(`git diff ${base} HEAD failed: ${diff.stderr}`);
-  if (!diff.stdout) return "";
-  const id = spawnSync("git", ["patch-id", "--stable"], { cwd, encoding: "utf8", input: diff.stdout });
+  const diff = gitDiff(cwd, ["--binary", "--full-index", base, "HEAD"]);
+  if (!diff) return "";
+  const id = spawnSync("git", ["patch-id", "--verbatim"], { cwd, encoding: "utf8", input: diff });
   if (id.status !== 0) throw new Error(`git patch-id failed: ${id.stderr}`);
   return id.stdout.trim().split(/\s+/)[0] ?? "";
 }
@@ -249,17 +244,15 @@ export function verifySlice(
   const headSha = git(slice.worktreePath, ["rev-parse", "HEAD"]);
 
   const { base, patchId } = slicePatch(slice.worktreePath, mission.integrationBranch);
-  const diffFilesRaw = git(slice.worktreePath, ["diff", "--name-only", base, "HEAD"]);
-  const changedFiles = diffFilesRaw ? diffFilesRaw.split(/\r?\n/).filter(Boolean) : [];
-
-  const numstatRaw = git(slice.worktreePath, ["diff", "--numstat", base, "HEAD"]);
+  const changedFiles = gitDiff(slice.worktreePath, ["--name-only", "-z", base, "HEAD"])
+    .split("\0")
+    .filter(Boolean);
   let diffLines = 0;
-  for (const line of numstatRaw.split(/\r?\n/)) {
-    const parts = line.split(/\t/);
-    const ins = Number.parseInt(parts[0] ?? "0", 10);
-    const del = Number.parseInt(parts[1] ?? "0", 10);
-    if (!Number.isNaN(ins)) diffLines += ins;
-    if (!Number.isNaN(del)) diffLines += del;
+  for (const record of gitDiff(slice.worktreePath, ["--numstat", "-z", base, "HEAD"]).split("\0")) {
+    const [ins = "", del = ""] = record.split("\t");
+    for (const n of [Number.parseInt(ins, 10), Number.parseInt(del, 10)]) {
+      if (!Number.isNaN(n)) diffLines += n;
+    }
   }
 
   const risk = classifyRisk(changedFiles, diffLines);

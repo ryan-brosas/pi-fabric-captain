@@ -27,9 +27,30 @@ export function sanitizeSlug(slug: string): string {
   const clean = slug
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  if (!clean) throw new Error(`Invalid mission slug: ${JSON.stringify(slug)}`);
+    .replace(/^[-.]+|[-.]+$/g, "");
+  if (!safeSegment(clean)) throw new Error(`Invalid mission slug: ${JSON.stringify(slug)}`);
   return clean;
+}
+
+/** A segment safe in a git ref and a path: letters, digits, `.`, `_`, `-`; no leading `.` or `-`, no `..`, no `.lock` end. */
+function safeSegment(s: string): boolean {
+  return (
+    /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(s) && !s.includes("..") && !s.endsWith(".") && !s.endsWith(".lock")
+  );
+}
+
+/** Slice ids name a branch (`captain/<slug>/slice/<id>`) and a worktree folder, so they must be one safe segment. */
+export function checkSliceId(id: string): string {
+  if (!safeSegment(id)) {
+    throw new Error(`Invalid slice id: ${JSON.stringify(id)}; use letters, digits, ".", "_" and "-"`);
+  }
+  return id;
+}
+
+/** The base branch reaches git argv, so each of its segments must be safe and none may start with `-`. */
+export function checkBaseBranch(name: string): string {
+  if (!name.split("/").every(safeSegment)) throw new Error(`Invalid base branch: ${JSON.stringify(name)}`);
+  return name;
 }
 
 function refuseSchema(dbPath: string, version: number): Error {

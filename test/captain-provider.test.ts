@@ -60,8 +60,11 @@ describe("captain FabricProvider and Pi extension wiring", () => {
       );
       for (const action of loopActions) {
         expect(names).not.toContain(action);
-        expect(await provider.describe(action)).toBeUndefined();
+        expect(await provider.describe(action, ctx)).toBeUndefined();
+        expect(provider.notPermitted(action)).toContain("only by the Captain service");
       }
+      expect(provider.notPermitted("status")).toBeUndefined();
+      expect(provider.notPermitted("no_such_action")).toBeUndefined();
 
       const init = (await provider.invoke(
         "init",

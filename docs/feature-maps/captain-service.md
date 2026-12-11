@@ -2,7 +2,7 @@
 
 Planned for v0.2 (see `.scratch/v0.2-unattended-captain.md`). Update this map as each milestone lands.
 
-Landed: the kernel (`src/captain/kernel/`, `src/captain/kernel.ts`), the law files (`laws/*.laws.ts`), and the clean break. Pi sessions can't drive a mission, and the store and merge code call the kernel for every gate decision. The service itself (step 4) is not built yet.
+Landed: the kernel (`src/captain/kernel/`, `src/captain/kernel.ts`), the law files (`laws/*.laws.ts`), and the clean break. Pi sessions can't drive a mission, and the store and merge code call the kernel for caps, review lenses, merges and ref writes. The service itself (step 4) is not built yet.
 
 Role: Runs every mission in one repo without you: slices are built and reviewed by workers, and passing slices merge into the mission's integration branch. It is the repo's only driver.
 

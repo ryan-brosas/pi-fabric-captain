@@ -4,8 +4,9 @@ import type { RiskClassification } from "./types.js";
 const SECURITY_PATH_PATTERN =
   /(?:^|\/)(?:auth|login|session|token|jwt|oauth|secret|crypto|password|key|middleware|rbac|permission|billing|stripe|payment|webhook|sql|migration|schema|security|policy|sandbox|eval|exec)/i;
 
+/** Bend and law files, Captain's own gate code (kernel wrapper, compiled kernel, proof gate, lens table), and stateful names. */
 const FORMAL_PATH_PATTERN =
-  /(?:\.bend$|\.laws\.ts$|(?:^|\/).*(?:gate-laws|quota|budget|rate[-_]?limit|ledger|state[-_]?machine))/i;
+  /(?:\.bend$|\.laws\.ts$|(?:^|\/)kernel(?:\.d)?\.m?[jt]s$|(?:^|\/)check-kernel\.ts$|(?:^|\/)captain\/risk\.ts$|(?:^|\/).*(?:quota|budget|rate[-_]?limit|ledger|state[-_]?machine))/i;
 
 const LAW_PATH_PATTERN = /(?:^|\/)(?:SPEC|LAWS)\.bend$|(?:^|\/)laws\/[^/]+\.laws\.ts$/;
 

@@ -4,7 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { meters } from "../src/captain/caps.js";
+import { scopesOverlap } from "../src/captain/scope.js";
 import { CaptainStore } from "../src/captain/store.js";
+import { refuseFencedCwd } from "../src/herdr/spawn-fence.js";
 
 function tempRepo(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "captain-store-"));
@@ -18,6 +20,66 @@ function pragma(dbPath: string, name: "user_version" | "journal_mode"): unknown 
     db.close();
   }
 }
+
+describe("CaptainStore spawn fence", () => {
+  test("fences its mission folders against herdr.* workers started from Pi", () => {
+    const repo = tempRepo();
+    try {
+      new CaptainStore(repo).close();
+      const worktree = path.join(repo, ".pi", "captains", "alpha", "worktrees", "s1");
+      fs.mkdirSync(worktree, { recursive: true });
+      expect(() => refuseFencedCwd(worktree)).toThrow("only the Captain service");
+      expect(() => refuseFencedCwd(repo)).not.toThrow();
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("CaptainStore input checks", () => {
+  test("scope leases overlap when an open glob continues a file name", () => {
+    expect(scopesOverlap("src/foo*", "src/foo.ts")).toBe(true);
+    expect(scopesOverlap("src/foo.ts", "src/foo*")).toBe(true);
+    expect(scopesOverlap("src/*.ts", "src/a.ts")).toBe(true);
+    expect(scopesOverlap("src/foo", "src/foo/bar.ts")).toBe(true);
+    expect(scopesOverlap("src/foo", "src/foobar.ts")).toBe(false);
+    expect(scopesOverlap("src/foo*", "src/fob.ts")).toBe(false);
+    expect(scopesOverlap("src/a/**", "src/b/**")).toBe(false);
+  });
+
+  test("refuses caps the kernel can't hold once scaled, and slugs with dot segments, at init", () => {
+    const repo = tempRepo();
+    const store = new CaptainStore(repo);
+    try {
+      expect(() => store.initMission({ slug: "big", goal: "g", caps: { tokens: 3e13 } })).toThrow(
+        "caps are too large for the kernel once scaled",
+      );
+      expect(() => store.initMission({ slug: "long", goal: "g", caps: { minutes: 5e12 } })).toThrow(
+        "caps are too large for the kernel once scaled",
+      );
+      for (const slug of ["..", ".", "a..b", "-.."]) {
+        expect(() => store.initMission({ slug, goal: "g" })).toThrow("Invalid mission slug");
+      }
+      for (const baseBranch of ["--exec=true", "-x", "a..b", "x.lock", "a b", "a//b"]) {
+        expect(() => store.initMission({ slug: "base", goal: "g", baseBranch })).toThrow(
+          "Invalid base branch",
+        );
+      }
+      expect(store.listMissions()).toEqual([]);
+      expect(store.initMission({ slug: ".hidden", goal: "g", baseBranch: "release/v0.2" }).slug).toBe(
+        "hidden",
+      );
+      for (const id of ["../../escape", "-x", ".x", "a..b", "x.lock", "a/b", ""]) {
+        expect(() => store.addSlice({ missionSlug: "hidden", id, title: "t" })).toThrow("Invalid slice id");
+      }
+      expect(store.listSlices("hidden")).toEqual([]);
+      expect(store.addSlice({ missionSlug: "hidden", id: "s1.a_b-2", title: "t" }).id).toBe("s1.a_b-2");
+    } finally {
+      store.close();
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("CaptainStore schema version", () => {
   test("a fresh database gets schema version 2 and opens again", () => {

@@ -15,6 +15,7 @@ import {
   readHerdrReport,
   verifyReadOnlyUnchanged,
 } from "./settlement.js";
+import { refuseFencedCwd } from "./spawn-fence.js";
 import type { HerdrClient, HerdrLocator, HerdrTemplate } from "./types.js";
 
 export interface CreateHerdrRunnerOptions {
@@ -23,16 +24,6 @@ export interface CreateHerdrRunnerOptions {
   defaultMachine?: string;
   pollFallbackMs?: number;
   idleGraceMs?: number;
-}
-
-/** Captain's mission worktrees live under `.pi/captains/`, and only the Captain service starts workers there. */
-function refuseMissionWorktree(cwd: string): void {
-  const parts = path.resolve(cwd).split(path.sep);
-  if (parts.some((part, i) => part === ".pi" && parts[i + 1] === "captains")) {
-    throw new Error(
-      `${cwd} is a Captain mission worktree: only the Captain service (pi-fabric-captain@<repo>.service) starts workers there.`,
-    );
-  }
 }
 
 function sanitizeTerminalName(runId: string, templateName: string): string {
@@ -263,7 +254,7 @@ export function createHerdrHostedRunner(
     residentModule,
 
     prepare(context: FabricHostedRunContext): HerdrLocator {
-      refuseMissionWorktree(context.cwd);
+      refuseFencedCwd(context.cwd);
       const readOnly = Boolean(template.readOnly || context.writePolicy?.readOnly);
       const reportPath = path.join(context.runDirectory, "herdr-report.json");
       return {
