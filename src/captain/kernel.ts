@@ -5,7 +5,10 @@
  */
 import raw from "./kernel/kernel.mjs";
 
-/** The largest whole number the compiled kernel accepts (2^48 - 1). */
+/**
+ * The largest whole number the kernel handles (2^48 - 1): every input, and every intermediate such as
+ * cap + grace or cap × percent. Past it a call throws a RangeError.
+ */
 export const MAX_NAT = 2 ** 48 - 1;
 
 /** Review lenses, in the kernel's order. Each maps to exactly one template. */
@@ -77,12 +80,20 @@ const NAMES = [
   "may_clean_up",
 ] as const;
 
-// Resolve every kernel function at import, so a stale kernel.mjs fails loudly and early.
+// Resolve every kernel function at import, so a stale kernel.mjs fails loudly and early. The compiled
+// kernel throws bare strings, for example on a Nat past MAX_NAT in cap + grace: rethrow them as errors.
 const k = Object.fromEntries(
   NAMES.map((name) => {
     const f = raw[name];
     if (typeof f !== "function") throw new Error(`kernel.mjs has no ${name}: run \`bun run build:kernel\``);
-    return [name, f];
+    const call: KernelFn = (...args) => {
+      try {
+        return f(...args);
+      } catch (e) {
+        throw e instanceof Error ? e : new RangeError(`kernel: ${name}: ${String(e)}`);
+      }
+    };
+    return [name, call];
   }),
 ) as Record<(typeof NAMES)[number], KernelFn>;
 

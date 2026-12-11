@@ -151,6 +151,9 @@ describe("kernel: input checks fail closed", () => {
     expect(() => mayTakeSlot(1.5, 8)).toThrow(RangeError);
     expect(() => mayTakeSlot(MAX_NAT + 1, 8)).toThrow(RangeError);
     expect(mayTakeSlot(MAX_NAT - 1, MAX_NAT)).toBe(true);
+    // Intermediates count too: cap × percent and cap + grace.
+    expect(() => graceFor(MAX_NAT, 10)).toThrow(RangeError);
+    expect(() => mustStop({ spent: 0, cap: MAX_NAT, grace: 1 }, null, null)).toThrow(RangeError);
   });
 
   test("rejects unknown lenses, refs and judge answers", () => {
