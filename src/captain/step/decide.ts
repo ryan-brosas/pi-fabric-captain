@@ -1,6 +1,6 @@
 import { requiredLenses } from "../kernel.js";
 import { LENS_TEMPLATES } from "../risk.js";
-import { doneSliceIds, findScopeConflicts } from "../scope.js";
+import { doneSliceIds, findScopeConflicts, sliceOutcomes } from "../scope.js";
 import type {
   ReviewVerdict,
   SliceRecord,
@@ -158,11 +158,21 @@ function outcomePhase(st: Step): void {
  */
 function claimPhase(st: Step, holding: readonly SliceRecord[]): Set<string> {
   const claimed = new Set<string>();
+  // A pending slice that depends on a dropped slice can never build: it blocks with its own card.
+  const outcomes = sliceOutcomes(st.s.slices);
+  for (const slice of st.s.slices) {
+    if (st.status.get(slice.id) !== "pending") continue;
+    const dropped = slice.dependsOn.filter((d) => outcomes.get(d) === "dropped");
+    if (dropped.length === 0) continue;
+    const reason = `It depends on ${dropped.map((d) => `slice ${d}`).join(", ")}, which you dropped`;
+    st.effects.push({ kind: "escalate", sliceId: slice.id, trigger: "dropped-dependency", reason });
+    st.status.set(slice.id, "blocked");
+  }
   if (!st.canStart) return claimed;
   const done = doneSliceIds(st.s.slices);
   const active: SliceRecord[] = [...st.s.slices.filter((x) => x.status === "in_progress"), ...holding];
   for (const slice of st.s.slices) {
-    if (slice.status !== "pending") continue;
+    if (st.status.get(slice.id) !== "pending") continue;
     if (!slice.dependsOn.every((d) => done.has(d))) continue;
     if (findScopeConflicts(slice.scopeGlobs, active).length > 0) continue;
     st.effects.push({ kind: "claim", sliceId: slice.id });
@@ -231,6 +241,12 @@ function reviewPhase(st: Step): string[] {
     }
     const missing = required.filter((lens) => !reviews.some((r) => r.lens === lens && r.passed));
     if (missing.length === 0) {
+      // Law edits merge only with your approval of this exact patch-id; anything else opens a law-edit card.
+      if (receipt.risk.laws && !(st.s.lawApproved?.[slice.id] ?? []).includes(current)) {
+        const reason = `Edits law files: ${receipt.risk.lawPaths.join(", ")}`;
+        st.effects.push({ kind: "escalate", sliceId: slice.id, trigger: "law-edit", reason });
+        continue;
+      }
       ready.push(slice.id);
       continue;
     }

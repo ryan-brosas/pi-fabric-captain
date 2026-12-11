@@ -2,11 +2,24 @@ import type { DatabaseSync } from "node:sqlite";
 import { secondsRun } from "./caps.js";
 import type { FailureCause, JudgeAnswer } from "./kernel.js";
 import { partScopeRefusal } from "./scope.js";
+import type { SliceBlock } from "./store-cards.js";
 import { checkSliceId, rowToSlice } from "./store-schema.js";
 import type { SliceRecord, SliceStatus, Spend } from "./types.js";
 
-/** Why a slice escalated. `failure`: the kernel's `afterFailure` said escalate. */
-export type EscalationTrigger = "failure" | "worker-blocked" | "template" | "setup" | "merge" | "revert";
+/**
+ * Why a slice escalated. `failure`: the kernel's `afterFailure` said escalate. `rebase`: the rebase path
+ * blocked it. `law-edit`: its change edits law files. `dropped-dependency`: it depends on a dropped slice.
+ */
+export type EscalationTrigger =
+  | "failure"
+  | "worker-blocked"
+  | "template"
+  | "setup"
+  | "merge"
+  | "revert"
+  | "rebase"
+  | "law-edit"
+  | "dropped-dependency";
 
 /** An escalated slice waiting for a human: what 4.2b's card phase opens an Accept Card for. */
 export interface Escalation {
@@ -46,10 +59,11 @@ export type FailureWrite<T> = { ok: true; value: T } | { ok: false; reason: stri
 type RecordEvent = (missionSlug: string, kind: string, payload: unknown, sliceId: string) => void;
 type WholeNumber = (what: string, n: unknown) => number;
 
-/** What `FailureTable` needs from `CaptainStore` to charge a judge run. */
+/** What `FailureTable` needs from `CaptainStore`: charge a judge run, open a blocked slice's card. */
 export interface FailureStore {
   transaction<T>(fn: () => T): T;
   addSpend(missionSlug: string, spend: Partial<Spend>): unknown;
+  openSliceCard(missionSlug: string, sliceId: string, block: SliceBlock, at: number): unknown;
 }
 
 const ACTIVE: readonly SliceStatus[] = ["in_progress", "completed"];
@@ -159,18 +173,56 @@ export class FailureTable {
     return { ok: true, value: ids };
   }
 
-  /** Blocks a slice (or leaves a reverted one reverted) and records why, for an Accept Card. A merged slice stays merged. */
+  /**
+   * Blocks a slice (or leaves a reverted one reverted), records why, and opens its Accept Card in the same
+   * transaction, so no crash leaves a blocked slice without one. A merged slice stays merged.
+   */
   escalate(slug: string, id: string, e: EscalationInput, at: number): FailureWrite<SliceRecord> {
     const slice = this.slice(slug, id);
     if (!slice) return { ok: false, reason: `Unknown slice: ${id}` };
     if (slice.status === "integrated") return { ok: false, reason: `Slice ${id} is already integrated` };
-    this.db
-      .prepare(
-        "UPDATE slices SET status = ?, last_error = ?, updated_at = ? WHERE mission_slug = ? AND id = ?",
-      )
-      .run(e.status, e.reason, at, slug, id);
-    this.recordEvent(slug, "slice.escalated", { ...e, at }, id);
+    this.store.transaction(() => {
+      this.db
+        .prepare(
+          "UPDATE slices SET status = ?, last_error = ?, updated_at = ? WHERE mission_slug = ? AND id = ?",
+        )
+        .run(e.status, e.reason, at, slug, id);
+      this.recordEvent(slug, "slice.escalated", { ...e, at }, id);
+      this.store.openSliceCard(slug, id, { trigger: e.trigger, reason: e.reason }, at);
+    });
     return { ok: true, value: this.slice(slug, id) as SliceRecord };
+  }
+
+  /**
+   * Applies a card's answer to a blocked or reverted slice: `retry` sends it back to pending with its retry
+   * count and rebuild count reset, so the normal retry rules apply again; `drop` drops it; `approve` sends
+   * a law-edit slice back to completed, where the merge gate reads the approval. Returns what it did.
+   */
+  answerSlice(slug: string, id: string, option: "retry" | "drop" | "approve", note: string, at: number): string {
+    const slice = this.slice(slug, id);
+    if (!slice) return `slice ${id} is gone; nothing applied`;
+    if (slice.status !== "blocked" && slice.status !== "reverted")
+      return `slice ${id} is ${slice.status}, not blocked; nothing applied`;
+    if (option === "retry") {
+      this.db
+        .prepare(
+          `UPDATE slices SET status = 'pending', retry_count = 0, verify_receipt = NULL, last_error = ?,
+           updated_at = ? WHERE mission_slug = ? AND id = ?`,
+        )
+        .run(note, at, slug, id);
+      this.db
+        .prepare("UPDATE rebases SET rebuilds = 0, conflict_onto = NULL, updated_at = ? WHERE mission_slug = ? AND slice_id = ?")
+        .run(at, slug, id);
+      this.recordEvent(slug, "slice.retried", { reason: note, retries: 0, fromCard: true }, id);
+      return `slice ${id} back to pending, retries reset`;
+    }
+    if (option === "approve" && slice.status !== "blocked") return `slice ${id} is ${slice.status}; nothing approved`;
+    const next = option === "drop" ? "dropped" : "completed";
+    this.db
+      .prepare("UPDATE slices SET status = ?, last_error = ?, updated_at = ? WHERE mission_slug = ? AND id = ?")
+      .run(next, option === "drop" ? note : null, at, slug, id);
+    this.recordEvent(slug, option === "drop" ? "slice.dropped" : "slice.law_edit_approved", { note }, id);
+    return `slice ${id} ${next}`;
   }
 
   /** The latest escalation of each slice that is still blocked or reverted. */

@@ -470,8 +470,8 @@ export function integrateSlice(
     passed: r.passed,
     sameChange: r.patchId === patchId,
   }));
-  // Law-file edits stay unapproved until step 4 wires the law-edit Accept Card.
-  const lawEditsApproved = false;
+  // Law-file edits merge only with a law-edit card approved for this slice's live patch-id (4.2b).
+  const lawEditsApproved = store.cards.lawEditApproved(slug, sliceId, patchId);
   if (!mayMerge(receipt.risk, verify, reviews, lawEditsApproved)) {
     return refuse(gateReasons(slice, receipt, liveHead, patchId).join("; "));
   }

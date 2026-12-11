@@ -16,8 +16,9 @@ import type { HerdrClient } from "../herdr/types.js";
 import { prepareBaseWorktree } from "./git-refinery.js";
 import { CONTROL_DESCRIPTORS, invokeControl, isControlAction } from "./provider-control.js";
 import type { StartDeps } from "./service/start.js";
+import type { Wake } from "./service/wake.js";
 import { CaptainStore } from "./store.js";
-import type { DecisionCard, SliceKind } from "./types.js";
+import type { SliceKind } from "./types.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const STARTER_TEMPLATES_DIR = path.resolve(MODULE_DIR, "../../templates");
@@ -27,6 +28,8 @@ export interface CaptainProviderOptions {
   templatesDir?: string;
   /** Overrides for `captain.start`; tests point every path at a temp dir and stub systemd. */
   start?: Partial<StartDeps>;
+  /** Starts the repo's service after a card answer or a resume. Default: `systemctl --user start`. */
+  wake?: Wake;
 }
 
 const DESCRIPTORS: FabricActionDescriptor[] = [
@@ -95,7 +98,7 @@ const DESCRIPTORS: FabricActionDescriptor[] = [
   {
     name: "decision_record",
     description:
-      "Create or update an Accept Card decision record mirrored to the mission snapshot for /captain TUI and herdr-app.",
+      "Record a note card from Pi (information only), shown with the mission's Accept Cards in /captain and herdr-app. status cancelled closes it. The service's own cards are answered with captain.card_answer.",
     risk: "write",
     inputSchema: {
       type: "object",
@@ -112,7 +115,7 @@ const DESCRIPTORS: FabricActionDescriptor[] = [
         proofPaths: { type: "array", items: { type: "string" } },
         terminalAddress: { type: "string" },
         fabricDecisionId: { type: "string" },
-        status: { type: "string", enum: ["open", "approved", "rejected", "expired"] },
+        status: { type: "string", enum: ["open", "cancelled"] },
         repoRoot: { type: "string" },
       },
     },
@@ -181,7 +184,7 @@ const DESCRIPTOR_MAP = new Map(DESCRIPTORS.map((d) => [d.name, d]));
 const SERVICE_ONLY = new Set(["slice_claim", "slice_update", "verify", "integrate"]);
 
 function serviceOnlyMessage(actionName: string): string {
-  return `captain.${actionName} is run only by the Captain service (pi-fabric-captain@<repo>.service), the only driver of a repo's missions. From Pi, use captain.status, captain.slice_add, captain.decision_record, captain.start, captain.pause, captain.resume and captain.set_caps.`;
+  return `captain.${actionName} is run only by the Captain service (pi-fabric-captain@<repo>.service), the only driver of a repo's missions. From Pi, use captain.status, captain.slice_add, captain.decision_record, captain.card_answer, captain.start, captain.pause, captain.resume and captain.set_caps.`;
 }
 
 /** `notPermitted` is how pi-fabric names a refused action when `describe` misses, instead of "Unknown Fabric action". */
@@ -287,7 +290,8 @@ export function createCaptainProvider(options: CaptainProviderOptions = {}): Cap
         throw new Error(serviceOnlyMessage(actionName));
       }
 
-      if (isControlAction(actionName)) return invokeControl(actionName, args, context, options.start);
+      if (isControlAction(actionName))
+        return invokeControl(actionName, args, context, options.start, options.wake);
 
       const store = openStore(repoRoot);
       try {
@@ -354,23 +358,21 @@ export function createCaptainProvider(options: CaptainProviderOptions = {}): Cap
           }
 
           case "decision_record": {
-            const slug = str(args.slug);
-            const card: DecisionCard = {
-              id: str(args.id),
-              missionSlug: slug,
-              sliceId: optStr(args.sliceId) ?? null,
-              title: str(args.title),
-              summary: str(args.summary),
-              changesSummary: optStr(args.changesSummary) ?? "",
-              checksSummary: optStr(args.checksSummary) ?? "",
-              proofPaths: strArr(args.proofPaths) ?? [],
-              terminalAddress: optStr(args.terminalAddress) ?? null,
-              fabricDecisionId: optStr(args.fabricDecisionId) ?? null,
-              status: str(args.status) as DecisionCard["status"],
-              createdAt: Date.now(),
-              updatedAt: Date.now(),
-            };
-            store.upsertDecision(card);
+            const card = store.recordNote(
+              {
+                id: str(args.id),
+                missionSlug: str(args.slug),
+                sliceId: optStr(args.sliceId) ?? null,
+                title: str(args.title),
+                summary: str(args.summary),
+                changesSummary: optStr(args.changesSummary) ?? "",
+                checksSummary: optStr(args.checksSummary) ?? "",
+                proofPaths: strArr(args.proofPaths) ?? [],
+                terminalAddress: optStr(args.terminalAddress) ?? null,
+                fabricDecisionId: optStr(args.fabricDecisionId) ?? null,
+              },
+              str(args.status) === "cancelled",
+            );
             return { ok: true, decision: card };
           }
 

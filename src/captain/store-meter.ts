@@ -53,6 +53,20 @@ export interface MissionPause {
   pausedAt: number;
 }
 
+/**
+ * `before` with a `captain.set_caps` change applied, or a RangeError: token and minute caps stay whole
+ * numbers of at least 1, the dollar cap is whole cents, and every cap must fit the kernel once scaled.
+ * Answering a cap card's `raise-caps` checks its values with this too.
+ */
+export function changedCaps(before: Caps, change: CapsChange): Caps {
+  for (const key of ["tokens", "minutes"] as const) {
+    const v = change[key];
+    if (v !== undefined && (typeof v !== "number" || v < 1))
+      throw new RangeError(`caps.${key} must stay set to a whole number of at least 1, got ${String(v)}`);
+  }
+  return resolveCaps(change, before);
+}
+
 /** What `MeterTable` needs from `CaptainStore`. */
 export interface MeterStore {
   recordEvent(missionSlug: string, kind: string, payload: unknown): void;
@@ -61,6 +75,10 @@ export interface MeterStore {
   addSpend(missionSlug: string, spend: Partial<Spend>): unknown;
   writeSnapshot(missionSlug: string): unknown;
   toWorker(row: Record<string, unknown>): WorkerRecord;
+  /** Opens the card of a pause the service set by itself; called in the pause's transaction. */
+  openPauseCard(missionSlug: string, reason: string, at: number): unknown;
+  /** Cancels an open pause card: the mission was resumed another way. */
+  cancelPauseCard(missionSlug: string, why: string, at: number): void;
 }
 
 /** The `worker_meter` and `mission_pauses` tables, reached as `store.meter`. Each write is one transaction. */
@@ -227,6 +245,8 @@ export class MeterTable {
       .run(missionSlug, cause, reason, when);
     const event = by === undefined ? { cause, reason, at: when } : { cause, by, reason, at: when };
     this.store.recordEvent(missionSlug, "mission.paused", event);
+    // Any pause the service sets by itself asks you, in the same transaction; a Pi pause does not.
+    if (cause !== "pi") this.store.openPauseCard(missionSlug, reason, when);
     return true;
   }
 
@@ -243,6 +263,7 @@ export class MeterTable {
       if (res.changes === 0) return false;
       const pausedFor = this.lastPause(missionSlug)?.cause ?? null;
       this.store.recordEvent(missionSlug, "mission.resumed", { by, reason, at: when, pausedFor });
+      this.store.cancelPauseCard(missionSlug, `resumed by ${by}`, when);
       return true;
     });
     if (resumed) this.store.writeSnapshot(missionSlug);
@@ -255,11 +276,6 @@ export class MeterTable {
    * untouched: a cap below it pauses the mission at the next step, as any cap does.
    */
   setCaps(missionSlug: string, change: CapsChange, by: string, at: number): Caps {
-    for (const key of ["tokens", "minutes"] as const) {
-      const v = change[key];
-      if (v !== undefined && (typeof v !== "number" || v < 1))
-        throw new RangeError(`caps.${key} must stay set to a whole number of at least 1, got ${String(v)}`);
-    }
     const caps = this.store.transaction(() => {
       const row = this.db.prepare("SELECT * FROM missions WHERE slug = ?").get(missionSlug) as
         | Record<string, unknown>
@@ -276,7 +292,7 @@ export class MeterTable {
         maxRetries: Number(row.max_retries),
         maxSplitDepth: Number(row.max_split_depth),
       };
-      const next = resolveCaps(change, before);
+      const next = changedCaps(before, change);
       const when = this.wholeNumber("caps.at", at);
       this.db
         .prepare(
@@ -290,6 +306,21 @@ export class MeterTable {
     });
     this.store.writeSnapshot(missionSlug);
     return caps;
+  }
+
+  /**
+   * Ends a mission early from its pause card: status `aborted`, which no start or step resumes. Its
+   * branches and worktrees stay. Returns false when it was already finished.
+   */
+  end(missionSlug: string, by: string, at: number): boolean {
+    const when = this.wholeNumber("end.at", at);
+    const res = this.db
+      .prepare(
+        "UPDATE missions SET status = 'aborted', updated_at = ? WHERE slug = ? AND status IN ('active', 'paused')",
+      )
+      .run(when, missionSlug);
+    if (res.changes > 0) this.store.recordEvent(missionSlug, "mission.ended", { early: true, by, at: when });
+    return res.changes > 0;
   }
 
   /** The mission's last pause, or null if it never paused. */

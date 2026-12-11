@@ -94,6 +94,8 @@ export interface Snapshot {
   tokenErrors?: readonly { source: string; error?: string }[];
   /** Failed token reads in a row of each worker, running or settled, by worker id (4.3). */
   tokenFailures?: Record<string, number>;
+  /** Patch-ids whose law edits you approved on a card, by slice id. Absent: none. */
+  lawApproved?: Record<string, string[]>;
 }
 
 /**
@@ -181,7 +183,15 @@ export type EffectResult =
   | { ok: true; [detail: string]: unknown }
   | { ok: false; reason: string; [detail: string]: unknown };
 
+/**
+ * What the card phase does outside `decide`'s effect list: apply an answer recorded since the last step
+ * (first thing in a step), and run the notify command for a newly opened card (last thing).
+ */
+export type CardEffect =
+  | { kind: "applyAnswer"; cardId: string; option: string; sliceId?: string }
+  | { kind: "notify"; cardId: string; sliceId?: string };
+
 export interface AppliedEffect {
-  effect: Effect;
+  effect: Effect | CardEffect;
   result: EffectResult;
 }

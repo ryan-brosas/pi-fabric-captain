@@ -5,6 +5,7 @@ import { SPAWN_FENCE_FILE } from "../herdr/spawn-fence.js";
 import { resolveCaps, startRefusal, wholeNumber } from "./caps.js";
 import { LENSES } from "./kernel.js";
 import { doneSliceIds, findScopeConflicts } from "./scope.js";
+import { CardTable } from "./store-cards.js";
 import { FailureTable } from "./store-failures.js";
 import { MeterTable } from "./store-meter.js";
 import { type RebaseEnd, RebaseTable } from "./store-rebases.js";
@@ -12,7 +13,6 @@ import {
   checkBaseBranch,
   checkSliceId,
   openCaptainDb,
-  rowToDecision,
   rowToMission,
   rowToSlice,
   rowToWorker,
@@ -73,6 +73,8 @@ export class CaptainStore {
   readonly failures: FailureTable;
   readonly meter: MeterTable; // worker metering and cap pauses (4.3)
   private readonly rebases: RebaseTable;
+  /** Accept Cards (ADR 0007). Wrap writes in `transaction`, then `writeSnapshot`. */
+  readonly cards: CardTable;
 
   constructor(repoRoot: string, dbFileName = "captain.sqlite") {
     this.repoRoot = path.resolve(repoRoot);
@@ -95,7 +97,12 @@ export class CaptainStore {
       (slug, kind, payload, sliceId) => this.recordEvent(slug, kind, payload, sliceId),
       wholeNumber,
     );
-    this.failures = new FailureTable(this.db, this.recordEvent.bind(this), wholeNumber, this);
+    this.cards = new CardTable(this.db, this.recordEvent.bind(this));
+    this.failures = new FailureTable(this.db, this.recordEvent.bind(this), wholeNumber, {
+      transaction: (fn) => this.transaction(fn),
+      addSpend: (slug, spend) => this.addSpend(slug, spend),
+      openSliceCard: (slug, id, block, at) => this.cards.openForSlice(slug, id, block, at),
+    });
     this.meter = new MeterTable(this.db, {
       recordEvent: (slug, kind, payload) => this.recordEvent(slug, kind, payload),
       wholeNumber,
@@ -103,6 +110,11 @@ export class CaptainStore {
       addSpend: (slug, spend) => this.addSpend(slug, spend),
       writeSnapshot: (slug) => this.writeSnapshot(slug),
       toWorker: rowToWorker,
+      openPauseCard: (slug, reason, at) => this.cards.openForPause(slug, reason, at),
+      cancelPauseCard: (slug, why, at) => {
+        const open = this.cards.forPause(slug);
+        if (open?.status === "open") this.cards.cancel(slug, open.id, why, at);
+      },
     });
     this.rebases = new RebaseTable(this.db, (slug, kind, payload, sliceId) =>
       this.recordEvent(slug, kind, payload, sliceId),
@@ -453,6 +465,10 @@ export class CaptainStore {
         )
         .run(nextStatus, reason, Date.now(), missionSlug, sliceId);
       this.recordEvent(missionSlug, "slice.released", { reason, nextStatus }, sliceId);
+      // A blocked slice always has an open card: opened in the same transaction, so no crash separates them.
+      if (nextStatus === "blocked" || nextStatus === "reverted") {
+        this.cards.openForSlice(missionSlug, sliceId, { trigger: "unknown", reason }, Date.now());
+      }
       return null;
     });
     if (refused) return { ok: false, reason: refused };
@@ -583,52 +599,37 @@ export class CaptainStore {
     return { ok: true };
   }
 
-  upsertDecision(card: DecisionCard): void {
-    this.db
-      .prepare(
-        `INSERT INTO decisions (
-          id, mission_slug, slice_id, title, summary, changes_summary, checks_summary,
-          proof_paths, terminal_address, fabric_decision_id, status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          title = excluded.title,
-          summary = excluded.summary,
-          changes_summary = excluded.changes_summary,
-          checks_summary = excluded.checks_summary,
-          proof_paths = excluded.proof_paths,
-          terminal_address = excluded.terminal_address,
-          fabric_decision_id = excluded.fabric_decision_id,
-          status = excluded.status,
-          updated_at = excluded.updated_at`,
-      )
-      .run(
-        card.id,
-        card.missionSlug,
-        card.sliceId,
-        card.title,
-        card.summary,
-        card.changesSummary,
-        card.checksSummary,
-        JSON.stringify(card.proofPaths),
-        card.terminalAddress,
-        card.fabricDecisionId,
-        card.status,
-        card.createdAt,
-        card.updatedAt,
-      );
-    this.recordEvent(
-      card.missionSlug,
-      "decision.upserted",
-      { id: card.id, status: card.status },
-      card.sliceId,
-    );
-    this.writeSnapshot(card.missionSlug);
+  /**
+   * Opens a `note` card from Pi (`captain.decision_record`), or updates the text of an open note. Notes are
+   * information only: the service's own cards are opened and closed by the service and answered with
+   * `answerCard`, never written here.
+   */
+  recordNote(
+    note: Pick<DecisionCard, "missionSlug" | "id" | "title" | "summary"> &
+      Partial<Pick<DecisionCard, "sliceId" | "changesSummary" | "checksSummary" | "proofPaths" | "terminalAddress" | "fabricDecisionId">>,
+    cancel = false,
+  ): DecisionCard {
+    const at = Date.now();
+    const card = this.transaction(() => {
+      const existing = this.cards.get(note.missionSlug, note.id);
+      if (existing && existing.kind !== "note") {
+        throw new Error(`Card ${note.id} is a ${existing.kind} card from the Captain service; answer it with captain.card_answer`);
+      }
+      if (!existing) return this.cards.insert({ ...note, kind: "note" }, at);
+      if (cancel) this.cards.cancel(note.missionSlug, note.id, "cancelled from Pi", at);
+      else
+        this.db
+          .prepare(
+            "UPDATE decisions SET title = ?, summary = ?, updated_at = ? WHERE mission_slug = ? AND id = ? AND status = 'open'",
+          )
+          .run(note.title, note.summary, at, note.missionSlug, note.id);
+      return this.cards.get(note.missionSlug, note.id) as DecisionCard;
+    });
+    this.writeSnapshot(note.missionSlug);
+    return card;
   }
 
   listDecisions(missionSlug: string): DecisionCard[] {
-    const rows = this.db
-      .prepare("SELECT * FROM decisions WHERE mission_slug = ? ORDER BY updated_at DESC")
-      .all(missionSlug) as Record<string, unknown>[];
-    return rows.map((r) => rowToDecision(r));
+    return this.cards.list(missionSlug);
   }
 }

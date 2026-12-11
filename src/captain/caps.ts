@@ -66,6 +66,17 @@ export function meters(mission: Pick<MissionRecord, "caps" | "spend">): Meters {
   };
 }
 
+/** Spend against caps, for example `tokens 1200/50000, minutes 3/120, dollars 0.00/off`. */
+export function formatSpend({ caps, spend }: Pick<MissionRecord, "caps" | "spend">): string {
+  const cap = (n: number | null, show: (v: number) => string = String) => (n === null ? "off" : show(n));
+  const dollars = (cents: number) => (cents / 100).toFixed(2);
+  return [
+    `tokens ${spend.tokens}/${cap(caps.tokens)}`,
+    `minutes ${Math.floor(spend.workerSeconds / 60)}/${cap(caps.minutes)}`,
+    `dollars ${dollars(spend.dollarCents)}/${cap(caps.dollarCents, dollars)}`,
+  ].join(", ");
+}
+
 /** Why the kernel refuses a new start, naming each cap reached, or null when it may start. */
 export function startRefusal(mission: Pick<MissionRecord, "caps" | "spend">): string | null {
   const m = meters(mission);

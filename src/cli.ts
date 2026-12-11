@@ -3,12 +3,15 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
+import { CARDS_USAGE, cardsCommand } from "./captain/cards-cli.js";
+import { commandNotifier, type Notifier } from "./captain/notify.js";
 import { sliceOutcomes } from "./captain/scope.js";
 import { runCommand } from "./captain/service/exec.js";
 import { defaultServicePaths } from "./captain/service/paths.js";
 import { checkEnvFile } from "./captain/service/preflight.js";
 import { type StartDeps, startMission } from "./captain/service/start.js";
 import { RUN_EXIT } from "./captain/service/types.js";
+import { systemdWake, type Wake } from "./captain/service/wake.js";
 import { HcWorkerHost } from "./captain/step/hc-host.js";
 import { type JudgeHost, PiFabricJudgeHost } from "./captain/step/judge.js";
 import { runMission } from "./captain/step/runner.js";
@@ -18,7 +21,7 @@ import { CaptainStore } from "./captain/store.js";
 import { CliHerdrClient } from "./herdr/hc-client.js";
 
 const USAGE =
-  "usage: pi-fabric-captain run [--env-file <path>] <repo> <slug> [--interval <seconds>]\n       pi-fabric-captain start <repo> <slug> [--yes]";
+  `usage: pi-fabric-captain run [--env-file <path>] <repo> <slug> [--interval <seconds>]\n       pi-fabric-captain start <repo> <slug> [--yes]\n${CARDS_USAGE}`;
 
 export interface CliDeps {
   /** Default: `hc` through `CliHerdrClient`. */
@@ -35,6 +38,15 @@ export interface CliDeps {
   start?: Partial<StartDeps>;
   /** The env file `run` re-checks at boot when no `--env-file` is given. Default: `defaultServicePaths().envFile`. */
   envFile?: string;
+  /** Runs once per new Accept Card. Default: `commandNotifier()`, but only with the default host. */
+  notify?: Notifier;
+  /** Starts the repo's service after `cards answer`. Default: `systemctl --user start` with `start`'s overrides. */
+  wake?: Wake;
+}
+
+/** Like `judgeFor`: a caller that brings its own worker host brings its own notifier, or none (tests never notify). */
+export function notifierFor(deps: Pick<CliDeps, "host" | "notify">): Notifier | undefined {
+  return deps.host ? deps.notify : (deps.notify ?? commandNotifier());
 }
 
 /**
@@ -116,7 +128,9 @@ async function start(
 
 /** One short line for an applied effect: step, kind, slice, then what happened. */
 export function formatEffect(step: number, { effect, result }: AppliedEffect): string {
-  const parts = [`step ${step}`, effect.kind, "sliceId" in effect ? effect.sliceId : "-"];
+  const parts = [`step ${step}`, effect.kind, ("sliceId" in effect ? effect.sliceId : undefined) ?? "-"];
+  if (effect.kind === "applyAnswer") parts.push(effect.cardId, effect.option);
+  if (effect.kind === "notify") parts.push(effect.cardId);
   if (effect.kind === "startWorker" || effect.kind === "settle") parts.push(effect.role);
   if (effect.kind === "recordReview") parts.push(effect.lens, effect.passed ? "pass" : "fail");
   if (effect.kind === "settle")
@@ -149,6 +163,10 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
   const err = deps.err ?? ((line: string) => console.error(line));
   const cmd = argv[0];
   if (cmd === "start") return start(argv.slice(1), deps, out, err);
+  if (cmd === "cards") {
+    const wake = deps.wake ?? systemdWake({ run: deps.start?.run, paths: deps.start?.paths });
+    return cardsCommand(argv.slice(1), { out, err, wake });
+  }
   const args = cmd === "run" ? parseRun(argv.slice(1)) : null;
   if (!args) {
     err(USAGE);
@@ -175,6 +193,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
       intervalMs,
       wait: deps.wait,
       tokenSources: deps.tokenSources,
+      notify: notifierFor(deps),
       onStep: (r) => {
         for (const e of r.tokenErrors) out(`step ${r.step} tokens - ${e.source} refused: ${e.error}`);
         for (const a of r.applied) out(formatEffect(r.step, a));
@@ -191,7 +210,13 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     }
     const unmerged = slices.filter((s) => s.status !== "split" && outcome.get(s.id) !== "done");
     for (const s of unmerged) out(`${s.status} ${s.id}: ${s.lastError ?? "no reason recorded"}`);
-    if (slices.every((s) => outcome.get(s.id) === "done")) return RUN_EXIT.merged;
+    // A slice you dropped from a card counts as accepted.
+    const accepted = (id: string) => outcome.get(id) === "done" || outcome.get(id) === "dropped";
+    if (slices.every((s) => accepted(s.id))) return RUN_EXIT.merged;
+    if (store.getMission(slug)?.status === "aborted") {
+      out(`ended ${slug} early from its card; its branches stay`);
+      return RUN_EXIT.merged;
+    }
     if (store.getMission(slug)?.status !== "paused") return RUN_EXIT.blocked;
     out(`paused ${slug}: ${store.meter.lastPause(slug)?.reason ?? "no reason recorded"}`);
     return RUN_EXIT.paused;

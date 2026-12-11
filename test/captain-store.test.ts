@@ -82,13 +82,13 @@ describe("CaptainStore input checks", () => {
 });
 
 describe("CaptainStore schema version", () => {
-  test("a fresh database gets schema version 6 and opens again", () => {
+  test("a fresh database gets schema version 7 and opens again", () => {
     const repo = tempRepo();
     try {
       const store = new CaptainStore(repo);
       store.initMission({ slug: "alpha", goal: "Ship alpha" });
       store.close();
-      expect(pragma(store.dbPath, "user_version")).toBe(6);
+      expect(pragma(store.dbPath, "user_version")).toBe(7);
       expect(pragma(store.dbPath, "journal_mode")).toBe("wal");
 
       const again = new CaptainStore(repo);
@@ -115,19 +115,24 @@ describe("CaptainStore schema version", () => {
       expect(pragma(dbPath, "journal_mode")).toBe("delete");
 
       const future = new DatabaseSync(dbPath);
-      future.exec("PRAGMA user_version = 7");
+      future.exec("PRAGMA user_version = 8");
       future.close();
-      expect(() => new CaptainStore(repo)).toThrow(`${dbPath} has schema version 7, not 6`);
+      expect(() => new CaptainStore(repo)).toThrow(`${dbPath} has schema version 8, not 7`);
+
+      const v6 = new DatabaseSync(dbPath);
+      v6.exec("PRAGMA user_version = 6");
+      v6.close();
+      expect(() => new CaptainStore(repo)).toThrow(`${dbPath} has schema version 6, not 7`);
 
       const v3 = new DatabaseSync(dbPath);
       v3.exec("PRAGMA user_version = 3");
       v3.close();
-      expect(() => new CaptainStore(repo)).toThrow(`${dbPath} has schema version 3, not 6`);
+      expect(() => new CaptainStore(repo)).toThrow(`${dbPath} has schema version 3, not 7`);
 
       const v4 = new DatabaseSync(dbPath);
       v4.exec("PRAGMA user_version = 4");
       v4.close();
-      expect(() => new CaptainStore(repo)).toThrow(`${dbPath} has schema version 4, not 6`);
+      expect(() => new CaptainStore(repo)).toThrow(`${dbPath} has schema version 4, not 7`);
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }
