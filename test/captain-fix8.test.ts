@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { prepareSliceWorktree } from "../src/captain/git-refinery.js";
 import { startMission } from "../src/captain/service/start.js";
 import { RUN_EXIT } from "../src/captain/service/types.js";
 import { renderUnit, unitSlug } from "../src/captain/service/unit.js";
@@ -171,4 +172,32 @@ describe("fix8 nit 1: an env file that exists but can't be read is env-file-unre
       }),
     );
   }
+});
+
+describe("fix8 nit 4: the unsafe-slice reason names its real cause", () => {
+  test(
+    "a stored worktree path outside the drive says the path is outside, not 'remove that symlink'",
+    withRepo(async (_repo, store) => {
+      store.initMission({ slug: "m", goal: "g" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      const drive = store.getMission("m")?.driveDir as string;
+      const away = fs.mkdtempSync(path.join(os.tmpdir(), "captain-fix8-away-"));
+      const outside = path.join(away, "a");
+      try {
+        store.setSliceWorktree("m", "a", outside, "captain/m/slice/a");
+        let reason = "";
+        try {
+          prepareSliceWorktree(store, "m", "a");
+        } catch (e) {
+          reason = e instanceof Error ? e.message : String(e);
+        }
+        expect(reason).toContain(`slice a worktree ${outside} resolves to`);
+        expect(reason).toContain(`the path itself is outside ${drive}, where Captain writes`);
+        expect(reason).not.toContain("remove that symlink");
+        expect(fs.existsSync(outside)).toBe(false);
+      } finally {
+        fs.rmSync(away, { recursive: true, force: true });
+      }
+    }),
+  );
 });

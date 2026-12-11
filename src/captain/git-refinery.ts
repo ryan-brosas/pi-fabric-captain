@@ -161,7 +161,14 @@ function runShellReceipt(cwd: string, cmd: string, logPath: string): CommandRece
  */
 function refuseUnsafe(what: string, p: string, driveDir: string): void {
   const why = unsafeBelow(p, driveDir);
-  if (why) throw new Error(`${what} ${why}; remove that symlink, then retry`);
+  if (!why) return;
+  // Written below the drive yet unsafe: a symlink on the way did it. Otherwise the path itself is outside.
+  const rel = path.relative(path.resolve(driveDir), path.resolve(p));
+  const written = rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+  const fix = written
+    ? "remove that symlink, then retry"
+    : `the path itself is outside ${driveDir}, where Captain writes; fix the stored path, then retry`;
+  throw new Error(`${what} ${why}; ${fix}`);
 }
 
 export function prepareBaseWorktree(
