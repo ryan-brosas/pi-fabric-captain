@@ -1,14 +1,17 @@
 import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { runCommand } from "../src/captain/service/exec.js";
 import { contentHash, planRelease, STAMP_FILE, writeRelease } from "../src/captain/service/release.js";
 import { startMission } from "../src/captain/service/start.js";
+import { RUN_EXIT } from "../src/captain/service/types.js";
 import { renderUnit, unitName, verifyUnit } from "../src/captain/service/unit.js";
-import { halfMade, harness, plan, stampBuild, systemctlCalls } from "./service-harness.js";
+import { halfMade, harness, override, plan, stampBuild, systemctlCalls } from "./service-harness.js";
 import { git, withRepo } from "./step-fixtures.js";
 
+const CLI_SRC = path.resolve(import.meta.dir, "..", "src", "cli.ts");
 const NODE = runCommand("sh", ["-c", "command -v node"]).stdout.trim();
 const touched = (calls: string[][]) => calls.filter((c) => c.includes("prune") || c.includes("unlock"));
 
@@ -226,3 +229,60 @@ describe("tests for surviving mutants", () => {
     }
   });
 });
+
+test("should-fix 4b: an unhandled rejection exits RUN_EXIT.error, not the blocked code", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "captain-reject-"));
+  try {
+    const script = (install: boolean) => {
+      const file = path.join(dir, `reject-${install}.ts`);
+      fs.writeFileSync(
+        file,
+        `import { installCrashExit } from ${JSON.stringify(CLI_SRC)};\n${install ? "installCrashExit();\n" : "void installCrashExit;\n"}void Promise.reject(new Error("boom"));\nsetTimeout(() => {}, 1000);\n`,
+      );
+      return spawnSync(process.execPath, [file], { encoding: "utf8", timeout: 30_000 }).status;
+    };
+    expect(script(false)).toBe(RUN_EXIT.blocked);
+    expect(script(true)).toBe(RUN_EXIT.error);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test(
+  "should-fix 4c: warns about an env file of mode 640, readable by the group",
+  withRepo(async (repo, store) => {
+    plan(store);
+    const h = harness();
+    try {
+      fs.mkdirSync(path.dirname(h.deps.paths.envFile), { recursive: true });
+      fs.writeFileSync(h.deps.paths.envFile, "KEY=placeholder\n", { mode: 0o640 });
+      fs.chmodSync(h.deps.paths.envFile, 0o640);
+      expect((await startMission(repo, "m", h.deps)).code).toBe(0);
+      expect(h.lines.some((l) => l.includes("mode 640") && l.includes("chmod 600"))).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  }),
+);
+
+test(
+  "should-fix 4d: a failed git worktree prune refuses the start",
+  withRepo(async (repo, store) => {
+    plan(store);
+    halfMade(repo);
+    const h = harness();
+    h.deps.run = override(h.deps.run, (_f, a) =>
+      a.includes("worktree") && a.includes("prune") ? "!fatal: prune exploded" : null,
+    );
+    try {
+      const r = await startMission(repo, "m", h.deps);
+      expect(r.code).toBe(1);
+      expect(r.refusals.map((x) => x.rule)).toEqual(["broken-worktree"]);
+      expect(r.refusals[0]?.reason).toContain("git worktree prune failed: fatal: prune exploded");
+      expect(r.recovered).toEqual([]);
+      expect(systemctlCalls(h).some((c) => c[2] === "enable" || c[2] === "restart")).toBe(false);
+    } finally {
+      h.cleanup();
+    }
+  }),
+);
