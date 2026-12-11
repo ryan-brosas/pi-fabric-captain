@@ -3,7 +3,9 @@ import path from "node:path";
 import { meters } from "../caps.js";
 import { parseGitVersion } from "../git-refinery.js";
 import { capsSet } from "../kernel.js";
+import { lawGrep } from "../proof-check.js";
 import type { MissionRecord, SliceRecord } from "../types.js";
+import { type CommandRunner, firstLine } from "./exec.js";
 import { isBelow, isWithin, realish, unsafeBelow } from "./paths.js";
 import type { Refusal } from "./types.js";
 import { sliceWorktreePath } from "./worktree-recovery.js";
@@ -64,6 +66,33 @@ export function checkPlan(mission: MissionRecord, slices: readonly SliceRecord[]
     });
   }
   return out;
+}
+
+/**
+ * Why the repo's verifies will run `gdp-wired check`, so the unit needs it on its pinned PATH, or null: the
+ * repo tracks a file with a law line (`lawGrep`, the rule verify plans by), or its package.json pins
+ * gdp-wired. Throws when git
+ * fails, so the check fails closed; an unreadable package.json counts as no pin.
+ */
+export function gdpWiredNeed(repoRoot: string, run: CommandRunner, git = "git"): string | null {
+  const marked: string[] = [];
+  for (const argv of lawGrep(null, ["-l"])) {
+    const r = run(git, ["-C", repoRoot, ...argv]);
+    if (r.status !== 0 && r.status !== 1) throw new Error(`git grep in ${repoRoot} failed: ${firstLine(r)}`);
+    if (r.status === 0) marked.push(...r.stdout.split("\n").filter(Boolean));
+  }
+  if (marked.length > 0) return `the repo tracks laws (${marked.slice(0, 3).join(", ")})`;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")) as Record<
+      string,
+      Record<string, string> | undefined
+    >;
+    const kinds = ["dependencies", "devDependencies", "optionalDependencies"];
+    if (kinds.some((k) => pkg[k]?.["gdp-wired"] !== undefined)) return "package.json pins gdp-wired";
+  } catch {
+    // No or unreadable package.json: no pin.
+  }
+  return null;
 }
 
 /** ADR 0005: v0.2 runs as a systemd user unit, so it starts only on Linux. */

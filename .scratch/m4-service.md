@@ -120,6 +120,8 @@ Build split (child turn cap is 40): **4.1a** step core, store table, runner, tra
 - [x] `systemd-analyze --user verify` passes on the generated unit; pre-flight refusal tests for each rule
 - [ ] HITL QA: you confirm the first-start unit prompt reads right
 
+> 4.6 note (Q46 A): when a slice touches any file in a language gdp-wired reads (added, edited, deleted or renamed), verify runs one `gdp-wired check` on every file holding a law at the verified commit, not only changed ones; a change that touches no such file plans none (`planProofs`, `test/captain-law-reach.test.ts`).
+
 ## Step 5 and step 6
 
 - Step 5 (AFK): extend `bun run test:herdr` per spec Proof 2 (transient unit, killed worker resumed, cap then grace then stop then card and notification, malformed judge answer escalates), plus `rule.compare` and `gdp-wired/trace` conformance.

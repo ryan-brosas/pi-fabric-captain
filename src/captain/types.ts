@@ -58,7 +58,30 @@ export interface RiskClassification extends Risk {
 
 export interface CommandReceipt {
   cmd: string;
+  /** Its exit code; 1 when Captain stopped it, it never started, or a signal ended it (`reason` says why). */
   exitCode: number;
+  /** Why it failed without an exit code: a timeout, too much output, a failed start, or `killed by <SIGNAL>`. Absent or null when it exited. */
+  reason?: string | null;
+  logPath: string;
+  durationMs: number;
+}
+
+/** The tools of the proof checks Captain runs itself, and the lens whose failure each one's failure is. */
+export type ProofTool = "bend" | "gdp-wired";
+export type ProofLens = Extract<Lens, "bend-prover" | "law-guard">;
+
+/** One proof check Captain ran on a slice's verified commit: `bend <PROOF.bend> --verdict` or `gdp-wired check`. */
+export interface ProofReceipt {
+  tool: ProofTool;
+  lens: ProofLens;
+  /** Relative to the worktree: the `PROOF.bend`, or every file holding a law line (`proof-check.planProofs`). */
+  files: string[];
+  /** What ran, the tool as an absolute path; null when the tool was not found. */
+  argv: string[] | null;
+  passed: boolean;
+  exitCode: number | null;
+  /** Why it failed: a missing tool, a timeout, too much output, the exit code, or no `ALL PROOFS CHECK`. */
+  reason: string | null;
   logPath: string;
   durationMs: number;
 }
@@ -70,6 +93,12 @@ export interface VerifyReceipt {
   dirty: boolean;
   risk: RiskClassification;
   commands: CommandReceipt[];
+  /**
+   * The proof checks of this commit. Absent on a receipt written before Captain ran them: the merge gate
+   * counts that as not passed.
+   */
+  proofs?: ProofReceipt[];
+  /** Clean, not empty, every command exited 0, and every proof check passed. */
   passed: boolean;
   verifiedAt: number;
 }

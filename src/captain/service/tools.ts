@@ -31,7 +31,8 @@ export function repoHasProofBend(repoRoot: string, run: CommandRunner, git = "gi
   return r.stdout.trim() !== "";
 }
 
-function executable(p: string): boolean {
+/** True when `p` is an executable regular file (a symlink to one counts). */
+export function executable(p: string): boolean {
   try {
     fs.accessSync(p, fs.constants.X_OK);
     return fs.statSync(p).isFile();
@@ -55,6 +56,21 @@ export function resolveTools(
     else missing.push(name);
   }
   return { pins, missing };
+}
+
+/** The mission repo's own gdp-wired, its devDependency's bin: the one in-repo path the unit may run. */
+export const repoGdpWired = (repoRoot: string): string =>
+  path.join(repoRoot, "node_modules", ".bin", "gdp-wired");
+
+/**
+ * The gdp-wired that verify runs and start's pre-flight probes: the mission repo's own
+ * (`repoGdpWired`) when executable, else the first on `searchPath` (absolute folders only), else null.
+ * Never a slice worktree's copy, where a builder could plant one that git ignores.
+ */
+export function gdpWiredTool(repoRoot: string, searchPath: string): string | null {
+  const own = repoGdpWired(repoRoot);
+  if (executable(own)) return own;
+  return resolveTools(["gdp-wired"], searchPath).pins[0]?.path ?? null;
 }
 
 /**

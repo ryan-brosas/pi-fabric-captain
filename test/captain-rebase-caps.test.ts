@@ -39,14 +39,14 @@ const builders = (effects: Effect[]) =>
   effects.filter((e) => e.kind === "startWorker" && e.role === "builder");
 
 /** Slice `a`, completed, verified and reviewed, whose branch conflicts with the integration branch. */
-function conflicted(store: CaptainStore, slug: string): void {
+async function conflicted(store: CaptainStore, slug: string): Promise<void> {
   const mission = store.initMission({ slug, goal: slug });
   store.addSlice({ missionSlug: slug, id: "a", title: "A", scopeGlobs: ["a/**"] });
   store.claimSlice(slug, "a");
   const wt = prepareSliceWorktree(store, slug, "a").worktreePath;
   commitFile(wt, "a/file.txt", "slice\n");
   store.markSliceCompleted(slug, "a");
-  const rc = verifySlice(store, slug, "a", { commands: ["true"] });
+  const rc = await verifySlice(store, slug, "a", { commands: ["true"] });
   for (const lens of rc.risk.lenses) {
     store.recordReview(slug, "a", {
       lens,
@@ -80,7 +80,7 @@ describe("Captain rebase path behind the caps gate (4.4a on 4.3a)", () => {
   test(
     "a conflicted merge reopens the slice for a rebuild; while the mission is paused no builder starts",
     withRepo(async (_repo, store) => {
-      conflicted(store, "r");
+      await conflicted(store, "r");
       const host = new FakeHost({ a: { hang: true } });
       await runStep(store, "r", { host, ...fast });
       expect(store.getSlice("r", "a")?.status).toBe("in_progress");

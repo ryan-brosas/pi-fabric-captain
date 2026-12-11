@@ -68,9 +68,11 @@ describe("the step loop takes the driver lock itself (N5)", () => {
       oneSlice(store);
       const line = `a step loop in this process (pid ${process.pid}) is already driving this repo`;
       let second: Promise<unknown> | undefined;
-      // The second loop starts while the first is inside its first step.
+      // The second loop starts while the first is inside its first step. Its refusal rejects at once; mark it
+      // handled now, since 4.6's verify awaits real processes and an unhandled rejection fails the test.
       const firstStep = () => {
         second ??= runMission(store, "m", { ...quiet, host: new FakeHost() });
+        second.catch(() => {});
       };
       await runMission(store, "m", { ...quiet, host: new FakeHost(), onStep: firstStep });
       await expect(second).rejects.toThrow(line);
@@ -83,6 +85,7 @@ describe("the step loop takes the driver lock itself (N5)", () => {
         let inner: Promise<unknown> | undefined;
         const look = () => {
           inner ??= driveMissions(store, () => ["m"], { ...quiet, host: new FakeHost() });
+          inner.catch(() => {});
         };
         await driveMissions(store, () => ["m"], { ...quiet, host: new FakeHost(), onStep: look });
         await expect(inner).rejects.toThrow(line);

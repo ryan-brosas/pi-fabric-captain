@@ -25,17 +25,17 @@ import {
 const noWait = { wait: async () => {} };
 
 /** One completed, verified slice `a` that adds `a/file.txt`, with a passing review per required lens. */
-function completedSlice(
+async function completedSlice(
   store: CaptainStore,
   slug: string,
-): { mission: MissionRecord; wt: string; patchId: string } {
+): Promise<{ mission: MissionRecord; wt: string; patchId: string }> {
   const mission = store.initMission({ slug, goal: slug });
   store.addSlice({ missionSlug: slug, id: "a", title: "A", scopeGlobs: ["a/**"] });
   store.claimSlice(slug, "a");
   const wt = prepareSliceWorktree(store, slug, "a").worktreePath;
   commitFile(wt, "a/file.txt", "slice\n");
   store.markSliceCompleted(slug, "a");
-  const rc = verifySlice(store, slug, "a", { commands: ["true"] });
+  const rc = await verifySlice(store, slug, "a", { commands: ["true"] });
   for (const lens of rc.risk.lenses) {
     store.recordReview(slug, "a", {
       lens,
@@ -262,7 +262,7 @@ describe("Captain rebase path: against real git", () => {
   test(
     "a clean rebase keeps reviews whose patch-id still matches: verify runs again and no reviewer starts",
     withRepo(async (repo, store) => {
-      const { mission, patchId } = completedSlice(store, "r");
+      const { mission, patchId } = await completedSlice(store, "r");
       commitFile(mission.integrationDir, "other.txt", "o\n");
       const other = git(repo, ["rev-parse", mission.integrationBranch]);
       const reviews = store.getSlice("r", "a")?.reviews.length;
@@ -286,7 +286,7 @@ describe("Captain rebase path: against real git", () => {
   test(
     "a crash after a clean rebase, before its verify, verifies again instead of merging on the old receipt",
     withRepo(async (repo, store) => {
-      const { mission, wt } = completedSlice(store, "r");
+      const { mission, wt } = await completedSlice(store, "r");
       commitFile(mission.integrationDir, "other.txt", "o\n");
       const mainSha = git(repo, ["rev-parse", "main"]);
       const out = rebaseSlice(store, "r", "a");
@@ -310,7 +310,7 @@ describe("Captain rebase path: against real git", () => {
   test(
     "a crash mid-rebase is recovered by the next step: aborted, branch back where it was, then a builder resolves",
     withRepo(async (repo, store) => {
-      const { mission, wt } = completedSlice(store, "r");
+      const { mission, wt } = await completedSlice(store, "r");
       commitFile(mission.integrationDir, "a/file.txt", "other\n");
       const other = git(repo, ["rev-parse", mission.integrationBranch]);
       const mainSha = git(repo, ["rev-parse", "main"]);
@@ -350,7 +350,7 @@ describe("Captain rebase path: against real git", () => {
   test(
     "a rebase never writes a branch outside captain/<slug>/slice/*: it blocks and the branch is untouched",
     withRepo(async (repo, store) => {
-      const { mission } = completedSlice(store, "r");
+      const { mission } = await completedSlice(store, "r");
       commitFile(mission.integrationDir, "other.txt", "o\n");
       const side = path.join(repo, ".pi", "side");
       git(repo, ["worktree", "add", "-b", "feature/x", side, "main"]);

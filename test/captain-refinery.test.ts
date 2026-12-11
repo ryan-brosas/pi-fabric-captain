@@ -154,7 +154,7 @@ describe("Captain risk classification and lens table", () => {
 });
 
 describe("Captain git Refinery on the kernel merge gate", () => {
-  test("binds verify to the SHA and reviews to the patch-id, requires each lens, auto-reverts, and merges", () => {
+  test("binds verify to the SHA and reviews to the patch-id, requires each lens, auto-reverts, and merges", async () => {
     const repo = initGitRepo();
     const store = new CaptainStore(repo);
     try {
@@ -169,20 +169,20 @@ describe("Captain git Refinery on the kernel merge gate", () => {
       const wt = prepareSliceWorktree(store, "ship", "s1");
       expect(wt.branchName).toBe("captain/ship/slice/s1");
 
-      const empty = verifySlice(store, "ship", "s1", { commands: ["true"] });
+      const empty = await verifySlice(store, "ship", "s1", { commands: ["true"] });
       expect(empty.patchId).toBe("");
       expect(empty.passed).toBe(false);
       expect(empty.commands).toEqual([]);
 
       fs.writeFileSync(path.join(wt.worktreePath, "uncommitted.txt"), "dirty\n");
-      const dirty = verifySlice(store, "ship", "s1", { commands: ["true"] });
+      const dirty = await verifySlice(store, "ship", "s1", { commands: ["true"] });
       expect(dirty.dirty).toBe(true);
       expect(dirty.passed).toBe(false);
       fs.unlinkSync(path.join(wt.worktreePath, "uncommitted.txt"));
 
       commitFile(wt.worktreePath, "src/auth/token.ts", "export const ok = true;\n", "add auth");
       commitFile(wt.worktreePath, "src/quota-gate.ts", "export const cap = 3;\n", "add quota gate");
-      const first = verifySlice(store, "ship", "s1", { commands: ["true"] });
+      const first = await verifySlice(store, "ship", "s1", { commands: ["true"] });
       expect(first.passed).toBe(true);
       expect(first.patchId).toMatch(/^[0-9a-f]{40}$/);
       expect(first.risk.lenses).toEqual(["reviewer", "security-reviewer", "law-guard"]);
@@ -219,7 +219,7 @@ describe("Captain git Refinery on the kernel merge gate", () => {
         `SHA drift detected: verified ${first.headSha}, live HEAD is ${newHead}`,
       );
 
-      const second = verifySlice(store, "ship", "s1", { commands: ["true"] });
+      const second = await verifySlice(store, "ship", "s1", { commands: ["true"] });
       expect(second.passed).toBe(true);
       expect(second.patchId).not.toBe(first.patchId);
       const stale = integrateSlice(store, "ship", "s1", { postMergeCommands: ["true"] });
@@ -252,7 +252,7 @@ describe("Captain git Refinery on the kernel merge gate", () => {
     }
   });
 
-  test("binds reviews to binary content, counts only passing reviews, needs bend-prover for .bend, and merges the verified commit into the integration branch only", () => {
+  test("binds reviews to binary content, counts only passing reviews, needs bend-prover for .bend, and merges the verified commit into the integration branch only", async () => {
     const repo = initGitRepo();
     execFileSync("git", ["config", "color.ui", "always"], { cwd: repo, stdio: "ignore" });
     const store = new CaptainStore(repo);
@@ -271,7 +271,7 @@ describe("Captain git Refinery on the kernel merge gate", () => {
 
       commitBytes(wt.worktreePath, "assets/logo.bin", Buffer.from([0, 1, 2, 3, 255, 0, 7]), "logo v1");
       commitFile(wt.worktreePath, "src/kernel/extra.bend", "def main() -> u32:\n  0\n", "bend");
-      const first = verifySlice(store, "bin", "b1", { commands: ["true"] });
+      const first = await verifySlice(store, "bin", "b1", { commands: ["true"] });
       expect(first.passed).toBe(true);
       expect(first.patchId).toMatch(/^[0-9a-f]{40}$/);
       expect(first.risk.lenses).toEqual(["reviewer", "bend-prover"]);
@@ -289,7 +289,7 @@ describe("Captain git Refinery on the kernel merge gate", () => {
       store.recordReview("bin", "b1", pass("bend-prover", first.patchId));
 
       commitBytes(wt.worktreePath, "assets/logo.bin", Buffer.from([0, 1, 2, 3, 255, 0, 8]), "logo v2");
-      const second = verifySlice(store, "bin", "b1", { commands: ["true"] });
+      const second = await verifySlice(store, "bin", "b1", { commands: ["true"] });
       expect(second.passed).toBe(true);
       expect(second.patchId).toMatch(/^[0-9a-f]{40}$/);
       expect(second.patchId).not.toBe(first.patchId);
@@ -322,7 +322,7 @@ describe("Captain git Refinery on the kernel merge gate", () => {
     }
   });
 
-  test("a whitespace-only change after review makes the review stale, and the merge takes the verified commit", () => {
+  test("a whitespace-only change after review makes the review stale, and the merge takes the verified commit", async () => {
     const repo = initGitRepo();
     const store = new CaptainStore(repo);
     try {
@@ -333,13 +333,13 @@ describe("Captain git Refinery on the kernel merge gate", () => {
       const wt = prepareSliceWorktree(store, "ws", "w1");
 
       commitFile(wt.worktreePath, "src/app.py", "if x:\n    run()\nstop()\n", "stop after the if");
-      const first = verifySlice(store, "ws", "w1", { commands: ["true"] });
+      const first = await verifySlice(store, "ws", "w1", { commands: ["true"] });
       expect(first.passed).toBe(true);
       store.markSliceCompleted("ws", "w1");
       for (const lens of first.risk.lenses) store.recordReview("ws", "w1", pass(lens, first.patchId));
 
       commitFile(wt.worktreePath, "src/app.py", "if x:\n    run()\n    stop()\n", "stop inside the if");
-      const second = verifySlice(store, "ws", "w1", { commands: ["true"] });
+      const second = await verifySlice(store, "ws", "w1", { commands: ["true"] });
       expect(second.passed).toBe(true);
       expect(second.patchId).not.toBe(first.patchId);
       const stale = integrateSlice(store, "ws", "w1", { postMergeCommands: ["true"] });
@@ -359,7 +359,7 @@ describe("Captain git Refinery on the kernel merge gate", () => {
     }
   });
 
-  test("a renamed or oddly named law file still needs the law card, and a rename counts its lines", () => {
+  test("a renamed or oddly named law file still needs the law card, and a rename counts its lines", async () => {
     const repo = initGitRepo();
     commitFile(repo, "laws/slice.laws.ts", "export const law = 1;\n".repeat(5), "law file");
     commitFile(repo, "src/auth/token.ts", "export const token = 1;\n", "auth file");
@@ -390,7 +390,7 @@ describe("Captain git Refinery on the kernel merge gate", () => {
       });
       commitFile(wt.worktreePath, "laws/\u00e4.laws.ts", "export const law = 2;\n", "odd name");
 
-      const receipt = verifySlice(store, "rn", "r1", { commands: ["true"] });
+      const receipt = await verifySlice(store, "rn", "r1", { commands: ["true"] });
       expect(receipt.passed).toBe(true);
       expect([...receipt.risk.lawPaths].sort()).toEqual(["laws/slice.laws.ts", "laws/\u00e4.laws.ts"].sort());
       expect(receipt.risk.securityPaths).toContain("src/auth/token.ts");
@@ -407,7 +407,7 @@ describe("Captain git Refinery on the kernel merge gate", () => {
     }
   });
 
-  test("refuses to verify with a git older than 2.41", () => {
+  test("refuses to verify with a git older than 2.41", async () => {
     const repo = initGitRepo();
     const store = new CaptainStore(repo);
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), "old-git-"));
@@ -426,11 +426,11 @@ describe("Captain git Refinery on the kernel merge gate", () => {
         { mode: 0o755 },
       );
       process.env.PATH = `${bin}:${oldPath}`;
-      expect(() => verifySlice(store, "og", "g1", { commands: ["true"] })).toThrow(
+      await expect(verifySlice(store, "og", "g1", { commands: ["true"] })).rejects.toThrow(
         "Captain needs git 2.41 or later",
       );
       process.env.PATH = oldPath;
-      expect(verifySlice(store, "og", "g1", { commands: ["true"] }).passed).toBe(true);
+      expect((await verifySlice(store, "og", "g1", { commands: ["true"] })).passed).toBe(true);
     } finally {
       process.env.PATH = oldPath;
       store.close();
@@ -439,7 +439,7 @@ describe("Captain git Refinery on the kernel merge gate", () => {
     }
   });
 
-  test("a mode change after review makes the review stale", () => {
+  test("a mode change after review makes the review stale", async () => {
     const repo = initGitRepo();
     const store = new CaptainStore(repo);
     try {
@@ -450,7 +450,7 @@ describe("Captain git Refinery on the kernel merge gate", () => {
       const wt = prepareSliceWorktree(store, "md", "m1");
 
       commitFile(wt.worktreePath, "bin/run.sh", "echo hi\n", "script");
-      const first = verifySlice(store, "md", "m1", { commands: ["true"] });
+      const first = await verifySlice(store, "md", "m1", { commands: ["true"] });
       expect(first.passed).toBe(true);
       store.markSliceCompleted("md", "m1");
       for (const lens of first.risk.lenses) store.recordReview("md", "m1", pass(lens, first.patchId));
@@ -460,7 +460,7 @@ describe("Captain git Refinery on the kernel merge gate", () => {
         cwd: wt.worktreePath,
         stdio: "ignore",
       });
-      const second = verifySlice(store, "md", "m1", { commands: ["true"] });
+      const second = await verifySlice(store, "md", "m1", { commands: ["true"] });
       expect(second.passed).toBe(true);
       expect(second.patchId).toMatch(/^[0-9a-f]{40}$/);
       expect(second.patchId).not.toBe(first.patchId);
@@ -473,7 +473,7 @@ describe("Captain git Refinery on the kernel merge gate", () => {
     }
   });
 
-  test("refuses an oversized diff and unapproved law-file edits, even with every lens passing", () => {
+  test("refuses an oversized diff and unapproved law-file edits, even with every lens passing", async () => {
     const repo = initGitRepo();
     const store = new CaptainStore(repo);
     try {
@@ -496,7 +496,7 @@ describe("Captain git Refinery on the kernel merge gate", () => {
         expect(store.claimSlice("gate", c.id).ok).toBe(true);
         const wt = prepareSliceWorktree(store, "gate", c.id);
         commitFile(wt.worktreePath, c.file, c.body, c.id);
-        const receipt = verifySlice(store, "gate", c.id, { commands: ["true"] });
+        const receipt = await verifySlice(store, "gate", c.id, { commands: ["true"] });
         expect(receipt.passed).toBe(true);
         store.markSliceCompleted("gate", c.id);
         for (const lens of receipt.risk.lenses) store.recordReview("gate", c.id, pass(lens, receipt.patchId));

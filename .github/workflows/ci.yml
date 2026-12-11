@@ -33,6 +33,12 @@ jobs:
         with:
           node-version: "24"
 
+      # The law tests run the real gdp-wired on a Go law, which builds with go (go.mod says 1.22).
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: false
+
       - uses: ./.github/actions/setup-bend
 
       - name: Install dependencies

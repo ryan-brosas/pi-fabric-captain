@@ -6,17 +6,18 @@ const SECURITY_PATH_PATTERN =
 
 /**
  * Code that keeps workers in bounds: the service-only actions, the spawn fence, the runners that honor it,
- * the hc client and worker host, report.json parsing, and the `run` entry point.
+ * the hc client and worker host, report.json parsing, and the `run` entry point. Also any `.gitattributes`,
+ * which changes what git shows reviewers and checks (`-diff` and `binary` hide a file's diff).
  */
 const BOUNDARY_PATH_PATTERN =
-  /(?:^|\/)(?:captain\/provider|captain\/step\/hc-host|herdr\/spawn-fence|herdr\/runner-factory|herdr\/settlement|herdr\/hc-client|herdr-runners|src\/cli)\.ts$/;
+  /(?:^|\/)(?:captain\/provider|captain\/step\/hc-host|herdr\/spawn-fence|herdr\/runner-factory|herdr\/settlement|herdr\/hc-client|herdr-runners|src\/cli)\.ts$|(?:^|\/)\.gitattributes$/;
 
 /**
  * Bend and law files, Captain's own gate code (kernel wrapper, compiled kernel, proof gate, lens table,
  * caps, scope leases, the store's claims and transitions, the merge gate, the step core), and stateful names.
  */
 const FORMAL_PATH_PATTERN =
-  /(?:\.bend$|\.laws\.ts$|(?:^|\/)kernel(?:\.d)?\.m?[jt]s$|(?:^|\/)check-kernel\.ts$|(?:^|\/)captain\/(?:risk|caps|scope|store|store-workers|git-refinery|step\/decide|step\/runner)\.ts$|(?:^|\/).*(?:quota|budget|rate[-_]?limit|ledger|state[-_]?machine))/i;
+  /(?:\.bend$|\.laws\.ts$|(?:^|\/)kernel(?:\.d)?\.m?[jt]s$|(?:^|\/)check-kernel\.ts$|(?:^|\/)captain\/(?:risk|caps|scope|store|store-workers|git-refinery|proof-check|process-group|step\/decide|step\/runner)\.ts$|(?:^|\/).*(?:quota|budget|rate[-_]?limit|ledger|state[-_]?machine))/i;
 
 const LAW_PATH_PATTERN = /(?:^|\/)(?:SPEC|LAWS)\.bend$|(?:^|\/)laws\/[^/]+\.laws\.ts$/;
 
@@ -29,15 +30,30 @@ export const LENS_TEMPLATES: Record<Lens, { template: string; runner: string }> 
   "bend-prover": { template: "bend-prover", runner: "herdr.bend-prover" },
 };
 
-/** The kernel risk facts for a diff, the paths behind each, and the lenses the kernel requires. */
-export function classifyRisk(changedFiles: string[], diffLines: number): RiskClassification {
+/**
+ * The kernel risk facts for a diff, the paths behind each, and the lenses the kernel requires.
+ * `lawEdits` are files whose law lines the diff removed or changed (`proof-check.lawEdits`): they count as
+ * law-file edits (escalate, 4.2a) and as stateful (law-guard).
+ */
+export function classifyRisk(
+  changedFiles: string[],
+  diffLines: number,
+  lawEdits: readonly string[] = [],
+): RiskClassification {
   const securityPaths = changedFiles.filter(
     (f) => SECURITY_PATH_PATTERN.test(f) || BOUNDARY_PATH_PATTERN.test(f),
   );
   const formalPaths = changedFiles.filter((f) => FORMAL_PATH_PATTERN.test(f));
   const bendPaths = formalPaths.filter((f) => f.endsWith(".bend"));
-  const statefulPaths = formalPaths.filter((f) => !f.endsWith(".bend"));
-  const lawPaths = changedFiles.filter((f) => LAW_PATH_PATTERN.test(f));
+  const join = (a: string[], b: readonly string[]) => [...new Set([...a, ...b])];
+  const statefulPaths = join(
+    formalPaths.filter((f) => !f.endsWith(".bend")),
+    lawEdits,
+  );
+  const lawPaths = join(
+    changedFiles.filter((f) => LAW_PATH_PATTERN.test(f)),
+    lawEdits,
+  );
   const risk: Risk = {
     lines: diffLines,
     security: securityPaths.length > 0,
