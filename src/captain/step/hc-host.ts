@@ -1,0 +1,119 @@
+import { evaluateSettlement, readHerdrReport } from "../../herdr/settlement.js";
+import type { HerdrClient, HerdrReportPayload, HerdrTerminalInfo } from "../../herdr/types.js";
+import type { WorkerOutcome, WorkerRecord } from "../types.js";
+import type { Observation, WorkerHost, WorkerStartRequest } from "./types.js";
+
+export interface HcWorkerHostOptions {
+  client: HerdrClient;
+  /** Runs workers on this `hc` machine. Default: the local core. */
+  machine?: string;
+}
+
+/** A unique, valid `hc` terminal name (1-32 of a-z 0-9 - _) for a human to find the worker by. */
+function terminalName(req: WorkerStartRequest): string {
+  const clean = (s: string) => s.toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
+  return `cap-${clean(req.sliceId).slice(0, 14)}-${clean(req.labels.worker).slice(-12)}`.slice(0, 32);
+}
+
+function settled(
+  workerId: string,
+  outcome: WorkerOutcome,
+  report: HerdrReportPayload | null,
+  summary: string,
+): Observation {
+  return { workerId, state: "settled", outcome, verdict: report?.verdict ?? null, summary };
+}
+
+/**
+ * Settles on `report.json` plus terminal state (`evaluateSettlement`), and fails closed: a worker
+ * settles `completed` only with a completed report, and a terminal that ends or is gone without one fails.
+ */
+function observeTerminal(
+  w: WorkerRecord,
+  terminal: HerdrTerminalInfo | null,
+  report: HerdrReportPayload | null,
+  screenTail: string,
+): Observation {
+  const decision = evaluateSettlement({ terminal, report, screenTail });
+  const summary = report?.summary ?? report?.output ?? "";
+  switch (decision.kind) {
+    case "continue":
+      return { workerId: w.id, state: "running" };
+    case "question":
+      return settled(w.id, "blocked", report, report?.blockedReason ?? (summary || decision.message));
+    case "fail":
+      return settled(w.id, "failed", report, decision.error);
+    case "finish": {
+      if (!report) return settled(w.id, "failed", null, `Exited without report.json: ${decision.output}`);
+      if (report.status !== "completed") return settled(w.id, report.status, report, summary);
+      const outcome = decision.status === "completed" ? "completed" : "failed";
+      return settled(w.id, outcome, report, summary || decision.output);
+    }
+  }
+}
+
+/** Runs builders and reviewers as `hc` template terminals, driving `HerdrClient` directly. */
+export class HcWorkerHost implements WorkerHost {
+  private readonly client: HerdrClient;
+  private readonly machine: string | undefined;
+
+  constructor(options: HcWorkerHostOptions) {
+    this.client = options.client;
+    this.machine = options.machine;
+  }
+
+  /** Starts the template in the background, kept, with the request's labels. */
+  async start(req: WorkerStartRequest): Promise<{ terminal: string }> {
+    const run = await this.client.run({
+      argv: [req.template, req.prompt],
+      name: terminalName(req),
+      cwd: req.cwd,
+      machine: this.machine,
+      labels: { ...req.labels },
+      background: true,
+      keep: true,
+      outliveParent: true,
+      noParent: true,
+      noNotify: true,
+    });
+    if (run.firstMessageSent === false) {
+      await this.stop(run.address);
+      throw new Error(
+        `${req.template} did not take its task (${run.firstMessageReason ?? "not ready"}); stopped ${run.address}`,
+      );
+    }
+    return { terminal: run.address };
+  }
+
+  async observe(workers: readonly WorkerRecord[]): Promise<Observation[]> {
+    return Promise.all(workers.map((w) => this.observeOne(w)));
+  }
+
+  private async observeOne(w: WorkerRecord): Promise<Observation> {
+    if (w.terminal === null) {
+      const [found] = await this.client.ls({ all: true, labels: { worker: w.id } });
+      if (!found) return settled(w.id, "failed", null, "No terminal with this worker's label: never started");
+      return { workerId: w.id, state: "running", terminal: found.address };
+    }
+    const terminal = await this.client.get(w.terminal);
+    const report = readHerdrReport(w.reportPath);
+    const needsScreen =
+      terminal !== null &&
+      (terminal.state !== "live" || terminal.status === "blocked" || terminal.status === "error");
+    const screenTail = needsScreen ? await this.client.read(w.terminal, 100).catch(() => "") : "";
+    return observeTerminal(w, terminal, report, screenTail);
+  }
+
+  /** Kills that terminal only. A terminal that is gone or already ended counts as stopped. */
+  async stop(terminal: string): Promise<void> {
+    const before = await this.client.get(terminal);
+    if (before === null || before.state !== "live") return;
+    try {
+      await this.client.kill(terminal);
+    } catch (err) {
+      const after = await this.client.get(terminal);
+      if (after === null || after.state !== "live") return;
+      throw err;
+    }
+  }
+}
