@@ -188,11 +188,14 @@ describe("a check that proves nothing is never excused (4.6 N3)", () => {
   );
 });
 
-/** Fake bend and lean: k1/PROOF.bend fails everywhere; k2/PROOF.bend passes only in the base checkout. */
+/**
+ * Fake bend and lean: k1/PROOF.bend fails everywhere; k2/PROOF.bend passes only in the base checkout. Both name
+ * the proof they stop at, as real bend does: a failure with no name nor place is never excused (N16).
+ */
 const BEND_K = `#!/bin/sh
 case "$1" in
   */proof-base/*/k2/*) echo "ALL PROOFS CHECK"; exit 0 ;;
-  */k1/*|*/k2/*) echo "SOME PROOFS FAIL"; exit 1 ;;
+  */k1/*|*/k2/*) printf 'SOME PROOFS FAIL\nLocation: k_ok\n'; exit 1 ;;
 esac
 echo "ALL PROOFS CHECK"; exit 0
 `;
@@ -217,8 +220,8 @@ describe("a failing bend check names the proof bend stopped at (4.6 N14)", () =>
       const base = git(repo, ["rev-parse", "HEAD"]).slice(0, 12);
       const r = await verifyAll(store, "l1/main.bend", "def main() -> u32:\n  0\n", f.options);
       expect(r.map((p) => [p.files[0], p.reason])).toEqual([
-        ["l1/PROOF.bend", "exited 1 at proof b_ok"],
-        ["l2/PROOF.bend", `exited 1 at proof c_ok; already fails at integration ${base}`],
+        ["l1/PROOF.bend", "exited 1 at b_ok"],
+        ["l2/PROOF.bend", `exited 1 at c_ok; already fails at integration ${base}`],
       ]);
     }),
     60_000,
@@ -237,8 +240,8 @@ describe("a fault is excused only by the same fault on the same files at base (4
       const r = await verifyAll(store, "k2/main.bend", "def main() -> u32:\n  0\n", f.options);
       // bend stops at a file's first failing proof, so it never says "not caused by this slice".
       expect(r.map((p) => [p.files[0], p.reason])).toEqual([
-        ["k1/PROOF.bend", `exited 1; already fails at integration ${base}`],
-        ["k2/PROOF.bend", "exited 1"],
+        ["k1/PROOF.bend", `exited 1 at k_ok; already fails at integration ${base}`],
+        ["k2/PROOF.bend", "exited 1 at k_ok"],
       ]);
     }),
     60_000,

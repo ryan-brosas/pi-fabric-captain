@@ -341,18 +341,21 @@ function verdict(
   // A fault with no report behind it is keyed by the files its plan checked, so a base run on another
   // PROOF.bend, or on another set of law files, never excuses it (4.6 MF10).
   const key = (reason: string) => `${plan.tool}:${JSON.stringify(plan.files)}:${reason}`;
-  const plain = (reason: string, inconclusive = false): Verdict => ({
+  const plain = (reason: string, flag?: "inconclusive" | "unkeyed"): Verdict => ({
     reason,
-    faults: [{ key: key(reason), text: reason, ...(inconclusive ? { inconclusive: true } : {}) }],
+    faults: [{ key: key(reason), text: reason, ...(flag ? { [flag]: true } : {}) }],
   });
   // Stopped at a limit or killed by a signal, a check says nothing about the laws (N3).
-  if (r.stopped) return plain(r.stopped, r.cut !== undefined);
-  if (r.signal) return plain(`killed by ${r.signal}`, true);
+  if (r.stopped) return plain(r.stopped, r.cut !== undefined ? "inconclusive" : undefined);
+  if (r.signal) return plain(`killed by ${r.signal}`, "inconclusive");
   if (plan.tool === "bend") {
     // bend stops at a file's first failing proof and names it, so a slice that breaks an earlier proof than
     // base's fails with another reason, which base can't excuse (N14).
-    const at = /^Location: ([\w.:-]{1,80})$/m.exec(r.output)?.[1];
-    if (r.exitCode !== 0) return plain(`exited ${r.exitCode ?? "by a signal"}${at ? ` at proof ${at}` : ""}`);
+    if (r.exitCode !== 0) {
+      const exited = `exited ${r.exitCode ?? "by a signal"}`;
+      const at = bendWhere(r.output, path.join(worktree, plan.files[0] ?? "PROOF.bend"));
+      return at ? plain(`${exited} at ${at}`) : plain(exited, "unkeyed");
+    }
     return r.output.includes(PROOF_PASS)
       ? { reason: null, faults: [] }
       : plain(`did not print ${PROOF_PASS}`);
@@ -377,6 +380,30 @@ function verdict(
 }
 
 const clipLine = (s: string): string => clip(s) || "no output";
+
+/**
+ * Where bend 2.0.41 says a failed `--verdict` failed: the definition its `Location:` line names (a proof, or a
+ * definition such as `b` with a type error, N17), else its `--> <path>:<line>:<col>` place, the path made
+ * relative to `proof`'s folder, since the worktree differs at base (a parse error or a missing import leaves
+ * `Location:` empty, N16). Null when it printed neither: such a failure is never excused.
+ */
+export function bendWhere(output: string, proof: string): string | null {
+  const name = /^Location: ([\w.:-]{1,80})$/m.exec(output)?.[1];
+  if (name) return name;
+  const place = /^--> (.+):(\d+):(\d+)[ \t]*$/m.exec(output);
+  if (!place) return null;
+  const dir = path.dirname(proof);
+  const from = (d: string) => path.relative(d, place[1] ?? "");
+  let rel = from(dir);
+  if (rel.startsWith("..")) {
+    try {
+      rel = from(fs.realpathSync(dir));
+    } catch {
+      // Keep the plain relative path.
+    }
+  }
+  return `${rel}:${place[2]}:${place[3]}`;
+}
 
 export interface ProofContext {
   worktree: string;
