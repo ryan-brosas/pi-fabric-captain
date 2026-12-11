@@ -91,12 +91,13 @@ describe("Captain caps metering, 4.3a follow-up", () => {
 
   test("S1 (Codex P1): the no-start on an unknown read is kernel.mayStart on a token meter at its cap", () => {
     const below = { spent: 10, cap: 1_000, grace: 100 };
-    expect(failClosed(below, false)).toEqual({ spent: 1_000, cap: 1_000, grace: 100 });
-    expect(failClosed({ ...below, spent: 1_050 }, false)?.spent).toBe(1_050);
-    expect(failClosed(null, false)).toBeNull();
-    expect(mayStart(failClosed(below, false), null, null)).toBe(false);
-    expect(mayStart(failClosed(null, true), null, null)).toBe(false);
-    expect(mustStop(failClosed(below, false), null, null)).toBe(false);
+    expect(failClosed(below)).toEqual({ spent: 1_000, cap: 1_000, grace: 100 });
+    expect(failClosed({ ...below, spent: 1_050 })?.spent).toBe(1_050);
+    expect(failClosed(null)).toBeNull();
+    expect(mayStart(failClosed(below), null, null)).toBe(false);
+    // SF3: with no token cap there is no cap to protect, so no blind cap of 0 refuses the start.
+    expect(mayStart(failClosed(null), null, null)).toBe(true);
+    expect(mustStop(failClosed(below), null, null)).toBe(false);
     // Same refusal as a read that failed below the cap, and running workers with a terminal keep running.
     const workers = [worker("wa", "a", "builder", null, { startedAt: 0 })];
     const s = snap(tokenCapped(1_000), {
@@ -161,7 +162,7 @@ describe("Captain caps metering, 4.3a follow-up", () => {
     "S2 (P1): runMission with a source that always fails returns only once the 5-failure pause fires",
     withRepo(async (_repo, store) => {
       const clock = { t: 1_000_000 };
-      store.initMission({ slug: "m", goal: "m" });
+      store.initMission({ slug: "m", goal: "m", caps: { tokens: 1_000_000 } });
       store.addSlice({ missionSlug: "m", id: "s0", title: "S0", scopeGlobs: ["s0/**"] });
       const host = new ClockHost(() => clock.t, 30_000);
       const steps = await run(store, failing(), clock, host);
@@ -176,7 +177,7 @@ describe("Captain caps metering, 4.3a follow-up", () => {
     "S2: runMission with a source that fails twice, then succeeds, waits for the read and charges it",
     withRepo(async (_repo, store) => {
       const clock = { t: 1_000_000 };
-      store.initMission({ slug: "m", goal: "m" });
+      store.initMission({ slug: "m", goal: "m", caps: { tokens: 1_000_000 } });
       store.addSlice({ missionSlug: "m", id: "s0", title: "S0", scopeGlobs: ["s0/**"] });
       const host = new ClockHost(() => clock.t, 30_000);
       let calls = 0;
@@ -227,7 +228,7 @@ describe("Captain caps metering, 4.3a follow-up", () => {
     const ended = worker("wz", "z", "builder", null, { startedAt: 0, endedAt: 1 });
     const error = "skipped: its previous read is still running";
     const effects = decide(
-      snap(tokenCapped(null), {
+      snap(tokenCapped(1_000), {
         pending: [ended],
         tokenErrors: [{ source: "ledger", error }],
         tokenFailures: { wz: 4 },
@@ -240,6 +241,46 @@ describe("Captain caps metering, 4.3a follow-up", () => {
         "token source ledger failed 5 times for worker wz (its last read is still running); caps can't be enforced",
     });
   });
+
+  test("SF3: with no token cap, a 5th failed read pauses nothing and blocks no start, running or settled", () => {
+    const ended = worker("wz", "z", "builder", null, { startedAt: 0, endedAt: 1 });
+    const errors = [{ source: "ledger", error: "ledger down" }];
+    for (const s of [
+      snap(tokenCapped(null), { pending: [ended], tokenErrors: errors, tokenFailures: { wz: 4 } }),
+      snap(tokenCapped(null), { tokenErrors: errors, tokenFailures: { wa: 4 } }),
+    ]) {
+      const effects = decide(s);
+      expect(effects.map((e) => e.kind)).not.toContain("pause");
+      expect(effects.map((e) => e.kind).slice(-3)).toEqual(["claim", "prepare", "startWorker"]);
+      expect(effects.find((e) => e.kind === "meter" && e.failedReads === 5)).toBeDefined();
+      expect(meterPhase(s, s.workers)).toMatchObject({ canStart: true, startRefusal: null });
+    }
+  });
+
+  test(
+    "SF3: with no token cap, runMission on a source that stays down keeps starting, keeps tokens pending, and ends",
+    withRepo(async (_repo, store) => {
+      const clock = { t: 1_000_000 };
+      store.initMission({ slug: "m", goal: "m" });
+      for (const id of ["s0", "s1"])
+        store.addSlice({ missionSlug: "m", id, title: id, scopeGlobs: [`${id}/**`] });
+      const host = new ClockHost(() => clock.t, 10 * 60_000);
+      const steps = await run(store, failing(), clock, host);
+      expect(host.started).toHaveLength(2);
+      expect(steps.at(-1)?.live).toBe(0);
+      expect(steps.length).toBeLessThan(60);
+      expect(store.getMission("m")?.status).toBe("active");
+      expect(store.meter.lastPause("m")).toBeNull();
+      expect(
+        store.meter
+          .tokensPending("m")
+          .map((w) => w.id)
+          .sort(),
+      ).toEqual([...host.started].sort());
+      expect(Math.max(...Object.values(store.meter.tokenFailures("m")))).toBeGreaterThanOrEqual(5);
+      expect(steps.filter((r) => r.tokenErrors.length > 0).length).toBeGreaterThanOrEqual(5);
+    }),
+  );
 
   test("N1 (P4): a token read timeout outside 1..2^31-1 ms is refused", async () => {
     const src: TokenSource = { name: "s", read: async () => new Map([["wa", 1]]) };

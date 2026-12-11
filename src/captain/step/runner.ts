@@ -378,8 +378,9 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
 /**
  * Runs steps until one makes no progress and no worker is live. Steps again at once after a step that
  * changed something; waits `intervalMs` after an idle step while workers run, or while an active
- * mission has settled workers whose tokens are still pending a read: until a read succeeds or
- * `TOKEN_READ_FAILURE_LIMIT` failures pause it. A step whose effects all failed is idle, so a stuck
+ * mission with a token cap has settled workers whose tokens are still pending a read: until a read
+ * succeeds or `TOKEN_READ_FAILURE_LIMIT` failures pause it. With no token cap nothing pauses on failed
+ * reads, so it does not wait for them: their tokens stay pending for a later run. A step whose effects all failed is idle, so a stuck
  * effect waits instead of spinning.
  */
 export async function runMission(
@@ -402,9 +403,13 @@ export async function runMission(
   throw new Error(`Mission ${slug} still had work after ${maxSteps} steps`);
 }
 
-/** An active mission with a token source still has settled workers whose tokens no read has charged. */
+/**
+ * An active mission with a token cap and a token source still has settled workers whose tokens no read
+ * has charged. Without a token cap a source that stays down never pauses it, so waiting could not end.
+ */
 function awaitingTokens(store: CaptainStore, slug: string, options: StepOptions): boolean {
   if ((options.tokenSources ?? []).length === 0) return false;
-  if (store.getMission(slug)?.status !== "active") return false;
+  const mission = store.getMission(slug);
+  if (mission?.status !== "active" || mission.caps.tokens === null) return false;
   return store.meter.tokensPending(slug).length > 0;
 }

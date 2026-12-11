@@ -4,11 +4,13 @@ import type { Spend, WorkerRecord } from "../types.js";
 import type { Effect, Snapshot } from "./types.js";
 
 /**
- * Failed token reads in a row of one worker, running or settled, before the mission pauses: its tokens
- * can't be charged, so the token cap can't be enforced. A good read resets the count. Captain then stops
- * reading a settled worker past the limit until the mission is resumed. The same limit bounds a source
- * that stays down while workers run: with a token cap no worker starts on a failed read (`canStart`), so
- * the mission idles until the 5th failed step pauses it, about 5 `intervalMs` under `runMission`.
+ * Failed token reads in a row of one worker, running or settled, before a mission with a token cap
+ * pauses: its tokens can't be charged, so the token cap can't be enforced. A good read resets the count.
+ * Captain then stops reading a settled worker past the limit until the mission is resumed. The same limit
+ * bounds a source that stays down while workers run: with a token cap no worker starts on a failed read
+ * (`canStart`), so the mission idles until the 5th failed step pauses it, about 5 `intervalMs` under
+ * `runMission`. With no token cap a failed read pauses nothing and blocks no start: fail-closed exists to
+ * protect a cap. The read is recorded (`meter.token_error`) and the tokens stay pending for a later read.
  */
 export const TOKEN_READ_FAILURE_LIMIT = 5;
 
@@ -28,15 +30,11 @@ export interface CapsGate {
 /**
  * The token meter for a start decision when tokens are unknown this step. Fail closed: an unknown spend
  * counts as spend at the cap, so the kernel's `mayStart` refuses the start; TypeScript decides nothing.
- * With no token cap, a worker blind past `TOKEN_READ_FAILURE_LIMIT` counts against a cap of 0. Only
- * starts use it: `mustStop` keeps the real meter, so an unknown read never stops running workers.
+ * With no token cap there is nothing to protect, so it stays `null`. Only starts use it: `mustStop`
+ * keeps the real meter, so an unknown read never stops running workers.
  */
-export const failClosed = (tokens: Meter, blind: boolean): Meter =>
-  tokens !== null
-    ? { ...tokens, spent: Math.max(tokens.spent, tokens.cap) }
-    : blind
-      ? { spent: 0, cap: 0, grace: 0 }
-      : null;
+export const failClosed = (tokens: Meter): Meter =>
+  tokens !== null ? { ...tokens, spent: Math.max(tokens.spent, tokens.cap) } : null;
 
 /**
  * Whole worker-seconds from a worker's start to `now`, rounded down. Totals run from `startedAt`, so
@@ -58,9 +56,10 @@ export const secondsRun = (w: Pick<WorkerRecord, "startedAt">, now: number): num
  * (`kernel.mayStart`); at a cap an active mission pauses with `startRefusal`'s reason; at cap plus
  * grace (`kernel.mustStop`) every live worker with a terminal stops. Spend is seen only after it
  * happens, so it may pass cap plus grace by at most one observation: what live workers spend
- * between two steps. A worker whose reads fail `TOKEN_READ_FAILURE_LIMIT` times in a row pauses an
- * active mission the same way, and with a token cap any failed read this step blocks starts (fail
- * closed: tokens are unknown). Both go through `kernel.mayStart` on a `failClosed` token meter.
+ * between two steps. With a token cap, a worker whose reads fail `TOKEN_READ_FAILURE_LIMIT` times in a
+ * row pauses an active mission the same way, and any failed read this step blocks starts (fail closed:
+ * tokens are unknown). Both go through `kernel.mayStart` on a `failClosed` token meter. With no
+ * token cap a failed read is only counted: no pause, no start block.
  */
 export function meterPhase(s: Snapshot, live: readonly WorkerRecord[]): CapsGate {
   const effects: Effect[] = [];
@@ -96,8 +95,8 @@ export function meterPhase(s: Snapshot, live: readonly WorkerRecord[]): CapsGate
   const skipped = errors.some((e) => e.error?.startsWith(TOKEN_READ_SKIPPED))
     ? " (its last read is still running)"
     : "";
-  const unknown = readFailed && (failing !== null || s.mission.caps.tokens !== null);
-  const startTokens = unknown ? failClosed(m.tokens, failing !== null) : m.tokens;
+  const unknown = readFailed && s.mission.caps.tokens !== null;
+  const startTokens = unknown ? failClosed(m.tokens) : m.tokens;
   const mayStartNow = mayStart(startTokens, m.minutes, m.dollars);
   let refusal: string | null = null;
   if (active && !underCaps) {
