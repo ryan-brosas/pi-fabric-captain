@@ -13,6 +13,7 @@ import {
   checkPlan,
   checkPlatform,
   checkUnitCode,
+  gdpWiredNeed,
 } from "./preflight.js";
 import { BuildRefusal, planRelease, type Release, writeRelease } from "./release.js";
 import { mayRun, type RollbackScope, rollback, writeUnitFile } from "./start-rollback.js";
@@ -115,6 +116,15 @@ function preflight(root: string, mission: MissionRecord, slices: SliceRecord[], 
   if (repoHasProofBend(root, deps.run, git)) {
     tools = pinTools(root, PROOF_TOOLS, deps, tools.pins);
     if (tools.refusals.length > 0) return { refusals: [...refusals, ...tools.refusals] };
+  }
+  const gdpNeed = gdpWiredNeed(root, deps.run, git);
+  if (gdpNeed) {
+    tools = pinTools(root, ["gdp-wired"], deps, tools.pins);
+    const why = (r: Refusal): Refusal =>
+      r.rule === "tool-missing"
+        ? { ...r, reason: `${r.reason}, but ${gdpNeed}, so verify runs gdp-wired check` }
+        : r;
+    if (tools.refusals.length > 0) return { refusals: [...refusals, ...tools.refusals.map(why)] };
   }
   let release: Release;
   try {

@@ -4,6 +4,7 @@ import path from "node:path";
 import { buildHerdrTaskPrompt } from "../../herdr/settlement.js";
 import { integrationHead } from "../git-rebase.js";
 import { integrateSlice, prepareSliceWorktree, verifySlice } from "../git-refinery.js";
+import type { GroupLimits } from "../process-group.js";
 import type { ProofOptions } from "../proof-check.js";
 import { LENS_TEMPLATES } from "../risk.js";
 import type { CaptainStore } from "../store.js";
@@ -29,6 +30,8 @@ export interface StepOptions {
   verifyCommands?: string[];
   /** Limits and environment of the proof checks verify runs (`proof-check.ts`). Default: `process.env`. */
   proof?: ProofOptions;
+  /** Bounds of each verify command (default 20 minutes, `VERIFY_TIMEOUT_MS`); past them it fails. */
+  verifyLimits?: Partial<GroupLimits>;
   /** Post-merge commands; default: detected from the repo or WORKFLOW.md. */
   postMergeCommands?: string[];
   /** Where worker tokens are read (4.3). Default: none, so workers count toward minutes only. */
@@ -286,6 +289,7 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
         const r = await verifySlice(store, slug, effect.sliceId, {
           commands: options.verifyCommands,
           proof: options.proof,
+          commandLimits: options.verifyLimits,
         });
         return { ok: true, passed: r.passed, headSha: r.headSha, patchId: r.patchId };
       } catch (err) {

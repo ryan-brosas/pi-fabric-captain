@@ -41,7 +41,7 @@ function verifyFailure(r: VerifyReceipt): string {
   const proofs = (r.proofs ?? []).filter((p) => !p.passed);
   return `Verify failed: ${[
     ...proofs.map((p) => `proof check ${p.tool} on ${p.files.join(", ")}: ${p.reason} (${p.logPath})`),
-    ...failed.map((c) => `${c.cmd} exited ${c.exitCode} (${c.logPath})`),
+    ...failed.map((c) => `${c.cmd} ${c.reason ?? `exited ${c.exitCode}`} (${c.logPath})`),
   ].join("; ")}`;
 }
 

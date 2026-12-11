@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { unsafeBelow } from "./fs-paths.js";
 import { LENSES, mayMerge, mayWrite, mergeTarget, type RefKind } from "./kernel.js";
-import { type ProofOptions, planProofs, runProofs } from "./proof-check.js";
+import { type GroupLimits, runInGroup } from "./process-group.js";
+import { lawEdits, type ProofOptions, planProofs, runProofs } from "./proof-check.js";
 import { classifyRisk } from "./risk.js";
 import { fileList } from "./step/rebase.js";
 import type { CaptainStore } from "./store.js";
@@ -155,6 +156,35 @@ function runShellReceipt(cwd: string, cmd: string, logPath: string): CommandRece
   return { cmd, exitCode, logPath, durationMs };
 }
 
+/** Each verify command's bound (spec: a hung verify must not hang the service). Default 20 minutes. */
+export const VERIFY_TIMEOUT_MS = 1_200_000;
+const VERIFY_LIMITS: GroupLimits = {
+  timeoutMs: VERIFY_TIMEOUT_MS,
+  killGraceMs: 5_000,
+  maxOutputBytes: 16 * 1024 * 1024,
+};
+
+/**
+ * Runs one verify command in its own process group (`runInGroup`), bounded by `limits`: past the timeout
+ * or the output cap the group is killed and the command fails with `reason`.
+ */
+async function runVerifyCommand(
+  cwd: string,
+  cmd: string,
+  logPath: string,
+  limits: GroupLimits,
+): Promise<CommandReceipt> {
+  fs.mkdirSync(path.dirname(logPath), { recursive: true });
+  const started = Date.now();
+  const r = await runInGroup({ argv: ["sh", "-c", cmd], cwd, env: process.env }, limits);
+  const durationMs = Date.now() - started;
+  const exitCode = r.stopped ? 1 : (r.exitCode ?? 1);
+  const head = [`COMMAND: ${cmd}`, `CWD: ${cwd}`, `DURATION_MS: ${durationMs}`, `EXIT_CODE: ${exitCode}`];
+  const body = [...head, `STOPPED: ${r.stopped ?? "no"}`, "--- OUTPUT ---", r.output].join("\n");
+  fs.writeFileSync(logPath, body, "utf8");
+  return { cmd, exitCode, reason: r.stopped, logPath, durationMs };
+}
+
 /**
  * Start checked the drive's paths once; the unit then runs for the whole mission. Check a worktree path
  * again right before it is used, so a symlink made since (by a worker, say) never sends a `git worktree
@@ -280,7 +310,7 @@ export async function verifySlice(
   store: CaptainStore,
   slug: string,
   sliceId: string,
-  options?: { commands?: string[]; proof?: ProofOptions },
+  options?: { commands?: string[]; proof?: ProofOptions; commandLimits?: Partial<GroupLimits> },
 ): Promise<VerifyReceipt> {
   const mission = store.getMission(slug);
   if (!mission) throw new Error(`Unknown mission: ${slug}`);
@@ -306,7 +336,8 @@ export async function verifySlice(
     }
   }
 
-  const risk = classifyRisk(changedFiles, diffLines);
+  // A removed or weakened law escapes `planProofs` (nothing left to check), so it escalates as a law edit.
+  const risk = classifyRisk(changedFiles, diffLines, lawEdits(slice.worktreePath, base));
   const commands =
     options?.commands ??
     detectRepoTestCommands(slice.worktreePath, path.join(mission.driveDir, "WORKFLOW.md"));
@@ -314,10 +345,11 @@ export async function verifySlice(
   const receipts: CommandReceipt[] = [];
   const empty = patchId === "";
   if (!dirty && !empty) {
-    commands.forEach((cmd, idx) => {
+    const limits = { ...VERIFY_LIMITS, ...options?.commandLimits };
+    for (const [idx, cmd] of commands.entries()) {
       const logPath = path.join(mission.driveDir, "artifacts", `${sliceId}-verify-${idx + 1}.log`);
-      receipts.push(runShellReceipt(slice.worktreePath as string, cmd, logPath));
-    });
+      receipts.push(await runVerifyCommand(slice.worktreePath, cmd, logPath, limits));
+    }
   }
 
   // Proofs run even when a command failed: a failed proof escalates, which a human must see.

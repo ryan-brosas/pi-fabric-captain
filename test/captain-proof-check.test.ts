@@ -1,6 +1,5 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import {
   integrateSlice,
@@ -9,69 +8,11 @@ import {
   verifySlice,
 } from "../src/captain/git-refinery.js";
 import { LENSES } from "../src/captain/kernel.js";
-import { type ProofOptions, planProofs, runProofs } from "../src/captain/proof-check.js";
+import { planProofs, runProofs } from "../src/captain/proof-check.js";
 import { runMission } from "../src/captain/step/runner.js";
 import type { CaptainStore } from "../src/captain/store.js";
+import { alive, type Fakes, fakes } from "./proof-fixtures.js";
 import { commitFile, FakeHost, FakeJudge, fast, git, withRepo } from "./step-fixtures.js";
-
-/**
- * Fake `bend`, `lean` and `gdp-wired` in a temp folder. Each reads its mode from `<bin>/<tool>.mode` and
- * appends its argv to `<bin>/<tool>.args`.
- */
-const FAKE = `#!/bin/sh
-bin=$(dirname "$0"); tool=$(basename "$0")
-echo "$@" >> "$bin/$tool.args"
-echo "telemetry=$BEND_NO_TELEMETRY" >> "$bin/$tool.args"
-mode=$(cat "$bin/$tool.mode" 2>/dev/null || echo pass)
-case "$mode" in
-  pass) echo "ALL PROOFS CHECK"; exit 0 ;;
-  fail) echo "SOME PROOFS FAIL"; exit 1 ;;
-  lie) echo "ALL PROOFS CHECK"; exit 1 ;;
-  silent) exit 0 ;;
-  hang) sleep 300 & echo $! > "$bin/grandchild.pid"; sleep 300 ;;
-  flood) head -c 200000 /dev/zero | tr '\\0' x; echo "ALL PROOFS CHECK"; exit 0 ;;
-esac
-`;
-
-interface Fakes {
-  bin: string;
-  options: ProofOptions;
-  mode(tool: string, mode: string): void;
-  args(tool: string): string;
-}
-
-const roots: string[] = [];
-afterAll(() => {
-  for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
-});
-
-function fakes(tools: readonly string[] = ["bend", "lean", "gdp-wired"]): Fakes {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "captain-proof-"));
-  roots.push(root);
-  const bin = path.join(root, "bin");
-  const home = path.join(root, "home");
-  fs.mkdirSync(bin);
-  fs.mkdirSync(home);
-  for (const t of tools) fs.writeFileSync(path.join(bin, t), FAKE, { mode: 0o755 });
-  return {
-    bin,
-    options: { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home }, timeoutMs: 20_000, killGraceMs: 200 },
-    mode: (tool, mode) => fs.writeFileSync(path.join(bin, `${tool}.mode`), mode),
-    args: (tool) => {
-      const f = path.join(bin, `${tool}.args`);
-      return fs.existsSync(f) ? fs.readFileSync(f, "utf8") : "";
-    },
-  };
-}
-
-const alive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 function proofRepo(repo: string): void {
   commitFile(repo, "k/PROOF.bend", "# proofs\n");

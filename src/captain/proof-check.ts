@@ -1,22 +1,27 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { resolveTools, toolHomeDirs } from "./service/tools.js";
+import { type GroupRun, runInGroup } from "./process-group.js";
+import { executable, resolveTools, toolHomeDirs } from "./service/tools.js";
 import type { ProofLens, ProofReceipt, ProofTool } from "./types.js";
 
 /** What `bend <PROOF.bend> --verdict` prints when every proof checks. */
 export const PROOF_PASS = "ALL PROOFS CHECK";
 
-/** The comment that states a law for `gdp-wired check` (`// gdp: law ...`, `# gdp: law ...`, annotations). */
-export const GDP_LAW_MARK = "gdp: law";
+/**
+ * The marks that state a law for `gdp-wired check`: the law comment (`// gdp<colon> law ...`,
+ * `# gdp<colon> law ...`) and the Java and Kotlin `@GdpLaw(...)` annotation. Built, not written out, so
+ * this file holds no mark and never reads as a law file itself.
+ */
+export const LAW_MARKS: readonly string[] = [["gdp", "law"].join(": "), `@${"Gdp"}Law(`];
 
 /** One check Captain runs itself on a slice's verified commit (spec, Formal proofs). */
 export interface ProofPlan {
   tool: ProofTool;
   /** The lens whose failure this check's failure is: a failed one always escalates (`kernel.afterFailure`). */
   lens: ProofLens;
-  /** Paths relative to the worktree: one `PROOF.bend`, or every changed file with a `gdp: law` comment. */
+  /** Paths relative to the worktree: one `PROOF.bend`, or every changed file with a law mark (`LAW_MARKS`). */
   files: string[];
 }
 
@@ -35,8 +40,8 @@ export const PROOF_TIMEOUT_MS = 600_000;
 export const PROOF_KILL_GRACE_MS = 5_000;
 export const PROOF_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 
-/** True when the regular file holds `mark`. Reads in chunks, so a big file never sits in memory whole. */
-function holdsMark(file: string, mark: string): boolean {
+/** True when the regular file holds one of `marks`. Reads in chunks, so a big file never sits in memory whole. */
+function holdsMark(file: string, marks: readonly string[]): boolean {
   let fd: number;
   try {
     if (!fs.lstatSync(file).isFile()) return false;
@@ -51,8 +56,8 @@ function holdsMark(file: string, mark: string): boolean {
       const n = fs.readSync(fd, chunk, 0, chunk.length, null);
       if (n <= 0) return false;
       const text = tail + chunk.subarray(0, n).toString("latin1");
-      if (text.includes(mark)) return true;
-      tail = text.slice(-(mark.length - 1));
+      if (marks.some((m) => text.includes(m))) return true;
+      tail = text.slice(-(Math.max(...marks.map((m) => m.length)) - 1));
     }
   } finally {
     fs.closeSync(fd);
@@ -71,7 +76,7 @@ export function trackedProofs(worktree: string): string[] {
 
 /**
  * The checks a change needs: `bend <PROOF.bend> --verdict` for every tracked `PROOF.bend` when it touches a
- * `.bend` file, and `gdp-wired check` on the changed files that hold a `gdp: law` comment at HEAD.
+ * `.bend` file, and `gdp-wired check` on the changed files that hold a law mark at HEAD.
  */
 export function planProofs(
   worktree: string,
@@ -83,22 +88,73 @@ export function planProofs(
     for (const file of trackedProofs(worktree))
       plans.push({ tool: "bend", lens: "bend-prover", files: [file] });
   }
-  const laws = changedFiles.filter((f) => holdsMark(path.join(worktree, f), GDP_LAW_MARK));
+  const laws = changedFiles.filter((f) => holdsMark(path.join(worktree, f), LAW_MARKS));
   if (laws.length > 0) plans.push({ tool: "gdp-wired", lens: "law-guard", files: laws });
   return plans;
 }
 
-function executable(p: string): boolean {
-  try {
-    fs.accessSync(p, fs.constants.X_OK);
-    return fs.statSync(p).isFile();
-  } catch {
-    return false;
+/**
+ * Each tracked text file's trimmed lines that hold a law mark at commit `rev`; files without one are absent.
+ * One `git grep` over the whole tree. Throws when git fails, so a verify can't skip the check.
+ */
+export function lawLines(worktree: string, rev: string): Map<string, string[]> {
+  const marks = LAW_MARKS.flatMap((m) => ["-e", m]);
+  const r = spawnSync("git", ["grep", "-I", "-z", "-F", ...marks, rev, "--"], {
+    cwd: worktree,
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  if (r.status !== 0 && r.status !== 1)
+    throw new Error(`git grep for law marks at ${rev} failed: ${(r.stderr ?? "").trim()}`);
+  // Each match is `<rev>:<path>\0<line>\n`; a path may hold a newline, a line never holds a NUL (-I).
+  const out = new Map<string, string[]>();
+  const text = r.stdout ?? "";
+  for (let at = 0; at < text.length; ) {
+    const nameEnd = text.indexOf("\0", at);
+    if (nameEnd < 0) break;
+    const lineEnd = text.indexOf("\n", nameEnd);
+    const file = text.slice(at + rev.length + 1, nameEnd);
+    const line = text.slice(nameEnd + 1, lineEnd < 0 ? text.length : lineEnd).trim();
+    const lines = out.get(file);
+    if (lines) lines.push(line);
+    else out.set(file, [line]);
+    at = lineEnd < 0 ? text.length : lineEnd + 1;
   }
+  return out;
+}
+
+/**
+ * Files whose laws a change removed or weakened: each file that held a law mark at `base` and, at HEAD, no
+ * longer has every one of those lines (a deleted mark, an edited law text, a deleted or renamed file).
+ * A law the change adds is not an edit. These escalate like a law-file edit (4.2a).
+ */
+export function lawEdits(worktree: string, base: string): string[] {
+  const before = lawLines(worktree, base);
+  const after = lawLines(worktree, "HEAD");
+  const edited: string[] = [];
+  for (const [file, lines] of before) {
+    const left = [...(after.get(file) ?? [])];
+    const lost = lines.some((line) => {
+      const i = left.indexOf(line);
+      if (i >= 0) left.splice(i, 1);
+      return i < 0;
+    });
+    if (lost) edited.push(file);
+  }
+  return edited.sort();
 }
 
 /** The argv, cwd and env of a check, or why it can't run. */
 type Command = { argv: string[]; cwd: string; env: NodeJS.ProcessEnv } | { missing: string };
+
+/** True when `file` is a regular file, not a symlink that could point outside the worktree. */
+function regularFile(file: string): boolean {
+  try {
+    return fs.lstatSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
 
 /**
  * bend and lean resolve as the unit pins them (`resolveTools` on `PATH`, then `~/.bend/bin` and
@@ -107,7 +163,11 @@ type Command = { argv: string[]; cwd: string; env: NodeJS.ProcessEnv } | { missi
  * `PATH`; never the worktree's, where a builder could plant one that git ignores.
  */
 function command(plan: ProofPlan, worktree: string, repoRoot: string, env: NodeJS.ProcessEnv): Command {
-  const searchPath = env.PATH ?? "";
+  // Only absolute folders: a relative one (`.`) would resolve inside the worktree, where a builder writes.
+  const searchPath = (env.PATH ?? "")
+    .split(path.delimiter)
+    .filter((d) => path.isAbsolute(d))
+    .join(path.delimiter);
   if (plan.tool === "bend") {
     const { pins, missing } = resolveTools(
       ["bend", "lean"],
@@ -121,6 +181,7 @@ function command(plan: ProofPlan, worktree: string, repoRoot: string, env: NodeJ
     }
     const dirs = [...new Set(pins.map((p) => path.dirname(p.path)))];
     const file = path.join(worktree, plan.files[0] ?? "PROOF.bend");
+    if (!regularFile(file)) return { missing: `${plan.files[0]} is not a regular file (a symlink?)` };
     return {
       argv: [pins[0]?.path ?? "bend", file, "--verdict"],
       cwd: path.dirname(file),
@@ -138,87 +199,8 @@ function command(plan: ProofPlan, worktree: string, repoRoot: string, env: NodeJ
   return { argv: [tool, "check", ...files, "--no-propose"], cwd: worktree, env };
 }
 
-interface Exec {
-  exitCode: number | null;
-  output: string;
-  /** Why Captain stopped it or it never ran: a timeout, too much output, or a failed start. */
-  stopped: string | null;
-}
-
-/**
- * Runs one check in its own process group, stdout and stderr together, capped. At the timeout or past the
- * cap the group gets SIGTERM, then SIGKILL after the grace; the result waits for the grace. When the
- * check exits, whatever it left in its group (Lean) gets the same.
- */
-function exec(
-  cmd: { argv: string[]; cwd: string; env: NodeJS.ProcessEnv },
-  o: Required<Omit<ProofOptions, "env">>,
-): Promise<Exec> {
-  return new Promise((resolve) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    let stopped: string | null = null;
-    let done = false;
-    const [file = "", ...args] = cmd.argv;
-    const child = spawn(file, args, {
-      cwd: cmd.cwd,
-      env: cmd.env,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const signalGroup = (signal: NodeJS.Signals): void => {
-      if (child.pid === undefined) return;
-      try {
-        process.kill(-child.pid, signal);
-      } catch {
-        // The group is already gone.
-      }
-    };
-    const finish = (exitCode: number | null): void => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve({ exitCode, output: Buffer.concat(chunks).toString("utf8"), stopped });
-    };
-    const stop = (why: string): void => {
-      if (stopped) return;
-      stopped = why;
-      signalGroup("SIGTERM");
-      setTimeout(() => {
-        signalGroup("SIGKILL");
-        finish(null);
-      }, o.killGraceMs).unref();
-    };
-    const timer = setTimeout(() => stop(`timed out after ${o.timeoutMs} ms`), o.timeoutMs);
-    const take = (chunk: Buffer): void => {
-      if (stopped) return;
-      const room = o.maxOutputBytes - size;
-      if (chunk.length > room) {
-        chunks.push(chunk.subarray(0, Math.max(0, room)));
-        size = o.maxOutputBytes;
-        stop(`gave too much output (over ${o.maxOutputBytes} bytes)`);
-        return;
-      }
-      size += chunk.length;
-      chunks.push(chunk);
-    };
-    child.stdout.on("data", take);
-    child.stderr.on("data", take);
-    child.on("error", (err: NodeJS.ErrnoException) => {
-      stopped ??= `did not start (${err.code ?? err.message})`;
-      finish(null);
-    });
-    child.on("close", (code) => {
-      if (stopped) return;
-      signalGroup("SIGTERM");
-      setTimeout(() => signalGroup("SIGKILL"), o.killGraceMs).unref();
-      finish(code);
-    });
-  });
-}
-
 /** Why a finished check failed, or null when it passed: a zero exit, and for bend `ALL PROOFS CHECK` too. */
-function failure(plan: ProofPlan, r: Exec): string | null {
+function failure(plan: ProofPlan, r: GroupRun): string | null {
   if (r.stopped) return r.stopped;
   if (r.exitCode !== 0) return `exited ${r.exitCode ?? "by a signal"}`;
   if (plan.tool === "bend" && !r.output.includes(PROOF_PASS)) return `did not print ${PROOF_PASS}`;
@@ -248,8 +230,8 @@ export async function runProofs(plans: readonly ProofPlan[], ctx: ProofContext):
     fs.mkdirSync(path.dirname(logPath), { recursive: true });
     const started = Date.now();
     const cmd = command(plan, ctx.worktree, ctx.repoRoot, o.env ?? process.env);
-    const r: Exec =
-      "missing" in cmd ? { exitCode: null, output: "", stopped: cmd.missing } : await exec(cmd, limits);
+    const r: GroupRun =
+      "missing" in cmd ? { exitCode: null, output: "", stopped: cmd.missing } : await runInGroup(cmd, limits);
     const reason = failure(plan, r);
     const argv = "missing" in cmd ? null : cmd.argv;
     const durationMs = Date.now() - started;

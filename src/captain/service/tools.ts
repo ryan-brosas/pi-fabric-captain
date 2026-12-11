@@ -30,7 +30,8 @@ export function repoHasProofBend(repoRoot: string, run: CommandRunner, git = "gi
   return r.stdout.trim() !== "";
 }
 
-function executable(p: string): boolean {
+/** True when `p` is an executable regular file (a symlink to one counts). */
+export function executable(p: string): boolean {
   try {
     fs.accessSync(p, fs.constants.X_OK);
     return fs.statSync(p).isFile();

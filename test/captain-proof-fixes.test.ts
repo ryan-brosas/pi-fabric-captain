@@ -1,0 +1,251 @@
+import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
+import { prepareBaseWorktree, prepareSliceWorktree, verifySlice } from "../src/captain/git-refinery.js";
+import { lawEdits, planProofs, runProofs } from "../src/captain/proof-check.js";
+import { runCommand } from "../src/captain/service/exec.js";
+import { gdpWiredNeed } from "../src/captain/service/preflight.js";
+import { startMission } from "../src/captain/service/start.js";
+import { REQUIRED_TOOLS } from "../src/captain/service/tools.js";
+import { runMission } from "../src/captain/step/runner.js";
+import type { CaptainStore } from "../src/captain/store.js";
+import { fakes, gone } from "./proof-fixtures.js";
+import { harness, plan, refusedWith, writeTools } from "./service-harness.js";
+import { commitFile, FakeHost, fast, git, withRepo } from "./step-fixtures.js";
+
+const LAW = "// gdp: law used never passes the limit: used <= limit\n";
+const CODE = "export const used = 1;\n";
+
+/** A mission whose one slice commits `file` with `body` (or deletes it when `body` is null). */
+function oneSlice(store: CaptainStore, file: string, body: string | null): FakeHost {
+  store.initMission({ slug: "m", goal: "Laws" });
+  store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: [`${path.dirname(file)}/**`] });
+  return new FakeHost({
+    a: {
+      onBuild: (req) => {
+        if (body !== null) return commitFile(req.cwd, file, body);
+        git(req.cwd, ["rm", "-q", file]);
+        git(req.cwd, ["commit", "-m", `drop ${file}`]);
+      },
+    },
+  });
+}
+
+async function lawEditEscalates(repo: string, store: CaptainStore, file: string, body: string | null) {
+  const f = fakes();
+  const host = oneSlice(store, file, body);
+  await runMission(store, "m", { host, ...fast, proof: f.options, wait: async () => {} });
+  expect(store.getSlice("m", "a")?.status).toBe("blocked");
+  const [e] = store.failures.escalations("m");
+  expect(e?.trigger).toBe("merge");
+  expect(e?.reason).toContain("needs an approved law-edit card");
+  expect(e?.reason).toContain(file);
+  expect(git(repo, ["rev-parse", "captain/m/integration"])).toBe(git(repo, ["rev-parse", "main"]));
+}
+
+describe("a removed or weakened law escalates as a law edit (4.6 S1)", () => {
+  test(
+    "removing the law mark escalates",
+    withRepo(async (repo, store) => {
+      commitFile(repo, "src/limiter.ts", LAW + CODE);
+      await lawEditEscalates(repo, store, "src/limiter.ts", CODE);
+    }),
+  );
+
+  test(
+    "weakening the law text escalates, even though gdp-wired passes it",
+    withRepo(async (repo, store) => {
+      commitFile(repo, "src/limiter.ts", LAW + CODE);
+      await lawEditEscalates(
+        repo,
+        store,
+        "src/limiter.ts",
+        `// gdp: law used never passes the limit: true\n${CODE}`,
+      );
+    }),
+  );
+
+  test(
+    "deleting the file and removing a @GdpLaw annotation escalate",
+    withRepo(async (repo, store) => {
+      commitFile(repo, "src/Limiter.kt", '@GdpLaw("cap: used <= limit")\nfun step() {}\n');
+      await lawEditEscalates(repo, store, "src/Limiter.kt", null);
+    }),
+  );
+
+  test(
+    "an untouched law still verifies and merges, and adding a law is not an edit",
+    withRepo(async (repo, store) => {
+      commitFile(repo, "src/limiter.ts", LAW + CODE);
+      const f = fakes();
+      const body = `${LAW}// gdp: law new: used >= 0\nexport const used = 2;\n`;
+      const host = oneSlice(store, "src/limiter.ts", body);
+      await runMission(store, "m", { host, ...fast, proof: f.options, wait: async () => {} });
+      expect(store.getSlice("m", "a")?.status).toBe("integrated");
+      expect(f.args("gdp-wired")).toContain("limiter.ts");
+      expect(store.failures.escalations("m")).toEqual([]);
+    }),
+  );
+
+  test(
+    "lawEdits compares each file's law lines at the merge-base and HEAD: a rename or a lost duplicate counts",
+    withRepo(async (repo) => {
+      commitFile(repo, "a.py", "# gdp: law x: a <= b\n# gdp: law x: a <= b\n");
+      commitFile(repo, "b.ts", LAW);
+      const base = git(repo, ["rev-parse", "HEAD"]);
+      expect(lawEdits(repo, base)).toEqual([]);
+      git(repo, ["mv", "b.ts", "c.ts"]);
+      commitFile(repo, "a.py", "# gdp: law x: a <= b\n");
+      expect(lawEdits(repo, base)).toEqual(["a.py", "b.ts"]);
+    }),
+  );
+});
+
+describe("Java and Kotlin @GdpLaw annotations are law marks (4.6 S3)", () => {
+  test(
+    "planProofs runs gdp-wired on a file holding only @GdpLaw(",
+    withRepo(async (repo) => {
+      commitFile(repo, "src/Limiter.java", '@GdpLaw("cap: used <= limit")\nclass Limiter {}\n');
+      expect(planProofs(repo, ["src/Limiter.java"], false)).toEqual([
+        { tool: "gdp-wired", lens: "law-guard", files: ["src/Limiter.java"] },
+      ]);
+    }),
+  );
+});
+
+const bendPlan = { tool: "bend" as const, lens: "bend-prover" as const, files: ["k/PROOF.bend"] };
+
+describe("process groups and tool hygiene (4.6 S2, nits)", () => {
+  test(
+    "on a normal exit, a process the check forked is killed with its group",
+    withRepo(async (repo) => {
+      commitFile(repo, "k/PROOF.bend", "# proofs\n");
+      const f = fakes();
+      f.mode("bend", "fork");
+      const logPrefix = path.join(f.bin, "..", "logs", "proof");
+      const [r] = await runProofs([bendPlan], {
+        worktree: repo,
+        repoRoot: repo,
+        logPrefix,
+        options: f.options,
+      });
+      expect(r).toMatchObject({ passed: true, exitCode: 0 });
+      const pid = Number(fs.readFileSync(path.join(f.bin, "grandchild.pid"), "utf8"));
+      const dead = await gone(pid);
+      if (!dead) process.kill(pid, "SIGKILL");
+      expect(dead).toBe(true);
+    }),
+  );
+
+  test(
+    "a PROOF.bend symlink fails the check, and a relative PATH entry never reaches bend",
+    withRepo(async (repo) => {
+      fs.mkdirSync(path.join(repo, "k"));
+      fs.writeFileSync(path.join(repo, "outside.bend"), "# elsewhere\n");
+      fs.symlinkSync("../outside.bend", path.join(repo, "k", "PROOF.bend"));
+      git(repo, ["add", "."]);
+      git(repo, ["commit", "-m", "link"]);
+      const f = fakes();
+      const ctx = { worktree: repo, repoRoot: repo, logPrefix: path.join(f.bin, "..", "logs", "p") };
+      const [linked] = await runProofs([bendPlan], { ...ctx, options: f.options });
+      expect(linked).toMatchObject({ passed: false, argv: null });
+      expect(linked?.reason).toContain("not a regular file");
+      fs.rmSync(path.join(repo, "k", "PROOF.bend"));
+      fs.writeFileSync(path.join(repo, "k", "PROOF.bend"), "# proofs\n");
+      const env = { ...f.options.env, PATH: `.:bin:${f.options.env?.PATH}` };
+      const [ok] = await runProofs([bendPlan], { ...ctx, options: { ...f.options, env } });
+      expect(ok?.passed).toBe(true);
+      const seen =
+        f
+          .args("bend")
+          .split("\n")
+          .find((l) => l.startsWith("path=")) ?? "";
+      const dirs = seen.slice("path=".length).split(":");
+      expect(dirs).toContain(f.bin);
+      expect(dirs.filter((d) => !path.isAbsolute(d))).toEqual([]);
+    }),
+  );
+});
+
+describe("verify commands are bounded (4.6 S4b)", () => {
+  test(
+    "a hung verify command times out, its group is killed, and the verify fails saying so",
+    withRepo(async (repo, store) => {
+      store.initMission({ slug: "m", goal: "Hang" });
+      prepareBaseWorktree(store, "m");
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      expect(store.claimSlice("m", "a").ok).toBe(true);
+      const wt = prepareSliceWorktree(store, "m", "a");
+      commitFile(wt.worktreePath, "a/x.txt", "x\n");
+      const pidFile = path.join(repo, "..", `${path.basename(repo)}-hang.pid`);
+      const hang = `sleep 300 >/dev/null 2>&1 & echo $! > '${pidFile}'; sleep 300`;
+      const started = Date.now();
+      const r = await verifySlice(store, "m", "a", {
+        commands: ["true", hang],
+        commandLimits: { timeoutMs: 300, killGraceMs: 100 },
+      });
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(r.passed).toBe(false);
+      expect(r.commands[0]).toMatchObject({ exitCode: 0, reason: null });
+      expect(r.commands[1]).toMatchObject({ exitCode: 1, reason: "timed out after 300 ms" });
+      const pid = Number(fs.readFileSync(pidFile, "utf8"));
+      fs.rmSync(pidFile);
+      expect(await gone(pid)).toBe(true);
+    }),
+  );
+
+  test(
+    "a timed-out verify is routed like any failed verify: failed work, reason names the timeout",
+    withRepo(async (_repo, store) => {
+      const host = oneSlice(store, "a/x.txt", "x\n");
+      await runMission(store, "m", {
+        host,
+        ...fast,
+        verifyCommands: ["sleep 300"],
+        verifyLimits: { timeoutMs: 200, killGraceMs: 50 },
+        wait: async () => {},
+      });
+      expect(store.getSlice("m", "a")?.status).toBe("blocked");
+      const [e] = store.failures.escalations("m");
+      expect(e).toMatchObject({ trigger: "failure", cause: { kind: "work" } });
+      expect(e?.reason).toContain("sleep 300 timed out after 200 ms");
+    }),
+  );
+});
+
+describe("pre-flight needs gdp-wired when the repo has laws (4.6 S4a)", () => {
+  test(
+    "gdpWiredNeed: law marks or a package.json pin; none otherwise",
+    withRepo(async (repo) => {
+      expect(gdpWiredNeed(repo, runCommand)).toBeNull();
+      commitFile(repo, "package.json", JSON.stringify({ devDependencies: { "gdp-wired": "0.66.0" } }));
+      expect(gdpWiredNeed(repo, runCommand)).toBe("package.json pins gdp-wired");
+      commitFile(repo, "src/Limiter.kt", '@GdpLaw("cap: used <= limit")\n');
+      expect(gdpWiredNeed(repo, runCommand)).toContain("src/Limiter.kt");
+    }),
+  );
+
+  test(
+    "start refuses a repo with a law mark when gdp-wired is not on PATH, and pins it when it is",
+    withRepo(async (repo, store) => {
+      plan(store);
+      commitFile(repo, "src/limiter.ts", LAW);
+      const h = harness([...REQUIRED_TOOLS]);
+      try {
+        const r = await refusedWith(h, repo, "tool-missing");
+        expect(r.refusals.map((x) => x.reason)).toEqual([
+          "gdp-wired is not on PATH, but the repo tracks law marks (src/limiter.ts), so verify runs gdp-wired check",
+        ]);
+        writeTools(h.bin, ["gdp-wired"]);
+        const ok = await startMission(repo, "m", h.deps);
+        expect(ok.code).toBe(0);
+        const probe = h.calls.find(
+          (c) => c[0] === "systemd-run" && c.includes(path.join(h.bin, "gdp-wired")),
+        );
+        expect(probe?.at(-1)).toBe("--version");
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+});
