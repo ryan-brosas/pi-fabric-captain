@@ -25,6 +25,16 @@ export interface CreateHerdrRunnerOptions {
   idleGraceMs?: number;
 }
 
+/** Captain's mission worktrees live under `.pi/captains/`, and only the Captain service starts workers there. */
+function refuseMissionWorktree(cwd: string): void {
+  const parts = path.resolve(cwd).split(path.sep);
+  if (parts.some((part, i) => part === ".pi" && parts[i + 1] === "captains")) {
+    throw new Error(
+      `${cwd} is a Captain mission worktree: only the Captain service (pi-fabric-captain@<repo>.service) starts workers there.`,
+    );
+  }
+}
+
 function sanitizeTerminalName(runId: string, templateName: string): string {
   const cleanId = runId
     .toLowerCase()
@@ -253,6 +263,7 @@ export function createHerdrHostedRunner(
     residentModule,
 
     prepare(context: FabricHostedRunContext): HerdrLocator {
+      refuseMissionWorktree(context.cwd);
       const readOnly = Boolean(template.readOnly || context.writePolicy?.readOnly);
       const reportPath = path.join(context.runDirectory, "herdr-report.json");
       return {

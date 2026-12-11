@@ -1,32 +1,25 @@
 ---
 name: captain
-description: Multi-slice delivery control plane for pi-fabric using typed captain.* actions, SQLite WAL state, proven budget/lease gates, herdr-core template hosted runners, and herdr-app Keep/Park controls.
+description: Plan Captain missions from Pi with typed captain.* actions (init, slice_add, status), record Accept Cards, and bring herdr-core workers into view. The Captain service, not Pi, drives the mission loop.
 ---
 
 # Captain (`pi-fabric-captain`)
 
-Captain turns `pi-fabric` plus your `herdr-core` templates into a code-enforced delivery engine.
+Captain runs a repo's missions in code. Workers build and review slices, and passing slices merge into the mission's integration branch, `captain/<slug>/integration`. You land that branch into `main` yourself.
 
-## Primitives exposed inside `fabric_exec`
+The Captain service is the only driver of a repo. From Pi you plan and steer; the service claims slices, starts workers, verifies and merges. Until the service ships, missions can be planned but not run.
 
-- **`captain.*` provider** (typed global backed by `.pi/captains/captain.sqlite`):
-  - `captain.init({ slug, goal, autonomy?, maxDispatches?, maxConcurrent?, maxRetries? })`
-  - `captain.status({ slug? })`
-  - `captain.slice_add({ slug, id, title, kind?, seatRunner?, scopeGlobs?, dependsOn?, parentSliceId? })`
-  - `captain.slice_claim({ slug, sliceId, seatRunner?, seatMachine? })`
-  - `captain.slice_update({ slug, sliceId, action, verdict?, reason?, headSha?, terminalAddress? })`
-  - `captain.verify({ slug, sliceId, commands? })`
-  - `captain.integrate({ slug, sliceId, postMergeCommands?, cleanup? })`
-  - `captain.decision_record({ slug, id, title, summary, status, ... })`
-  - `captain.herdr_templates({ installMissing? })`
-  - `captain.herdr_keep({ terminal, place? })` / `captain.herdr_park({ terminal })` / `captain.herdr_peek({ terminal })`
-- **`herdr.<template>` hosted runners** (registered via `pi-fabric/runners` from `~/.config/herdr-core/templates/*.md`):
-  - `herdr.builder`, `herdr.reviewer`, `herdr.agy`, `herdr.agy-reviewer`, `herdr.bend-prover`, `herdr.law-guard`, plus any custom template in `~/.config/herdr-core/templates/`.
-  - Dispatch through standard `agents.spawn({ runner: "herdr.<template>", cwd, residency: "durable", task })`.
+## Actions inside `fabric_exec`
 
-## Operating rules
+- `captain.init({ slug, goal, baseBranch? })`
+- `captain.slice_add({ slug, id, title, description?, kind?, scopeGlobs?, dependsOn?, parentSliceId? })`
+- `captain.status({ slug? })`
+- `captain.decision_record({ slug, id, title, summary, status, sliceId?, ... })` records or answers an Accept Card.
+- `captain.herdr_templates({ installMissing? })`, `captain.herdr_keep({ terminal, place? })`, `captain.herdr_park({ terminal })` and `captain.herdr_peek({ terminal })` list templates and move worker terminals in and out of view.
 
-1. Always verify slices through `captain.verify` before blind review and before `captain.integrate`.
-2. Respect risk routing: security-sensitive diffs require a passing `security` review; `.bend` or stateful-law diffs require a passing `formal` review (`herdr.bend-prover` or `herdr.law-guard`).
-3. Never run `hc send --force` on a blocked worker; let `reporter.question` / `decisions.raise` route it to the human, or pull the terminal into view with `captain.herdr_keep`.
-4. Read [references/actor-protocol.md](references/actor-protocol.md) when running as a durable Captain actor.
+Pi sessions can't call `captain.slice_claim`, `slice_update`, `verify` or `integrate`, or start a `herdr.*` worker inside a mission worktree (`.pi/captains/`). The error names the service.
+
+## Rules
+
+1. Give every slice a file scope (`scopeGlobs`), and list its dependencies in `dependsOn`.
+2. Never run `hc send --force` on a blocked worker. Answer its Accept Card, or bring the terminal into view with `captain.herdr_keep`.

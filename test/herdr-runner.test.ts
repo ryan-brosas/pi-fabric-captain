@@ -106,6 +106,27 @@ function makeRunContext(cwd: string, runDirectory: string, id = "run-123456"): F
 }
 
 describe("herdr.* FabricHostedRunner", () => {
+  test("refuses to start a worker inside a Captain mission worktree", () => {
+    const runner = createHerdrHostedRunner(
+      {
+        name: "builder",
+        runnerId: "herdr.builder",
+        filePath: "/tmp/builder.md",
+        command: "pi",
+        description: "Builder",
+        ready: "status",
+        body: "Work cleanly",
+        readOnly: false,
+      },
+      { client: new FakeHerdrClient() },
+    );
+    const worktree = path.join(os.tmpdir(), "repo", ".pi", "captains", "m1", "worktrees", "s1");
+    expect(() => runner.prepare(makeRunContext(worktree, path.join(os.tmpdir(), "run-x")))).toThrow(
+      "only the Captain service",
+    );
+    expect(() => runner.prepare(makeRunContext(os.tmpdir(), path.join(os.tmpdir(), "run-y")))).not.toThrow();
+  });
+
   test("settles on dual-condition receipt + OSC idle, handles blocked -> question, and prevents duplicate spawn on idempotencyKey", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-runner-"));
     const client = new FakeHerdrClient();

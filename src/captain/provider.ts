@@ -13,9 +13,9 @@ import {
   resolveHerdrTemplatesDir,
 } from "../herdr/templates.js";
 import type { HerdrClient } from "../herdr/types.js";
-import { integrateSlice, prepareBaseWorktree, prepareSliceWorktree, verifySlice } from "./git-refinery.js";
+import { prepareBaseWorktree } from "./git-refinery.js";
 import { CaptainStore } from "./store.js";
-import type { AutonomyMode, DecisionCard, ReviewVerdict, SliceKind } from "./types.js";
+import type { AutonomyMode, DecisionCard, SliceKind } from "./types.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const STARTER_TEMPLATES_DIR = path.resolve(MODULE_DIR, "../../templates");
@@ -83,92 +83,6 @@ const DESCRIPTORS: FabricActionDescriptor[] = [
         scopeGlobs: { type: "array", items: { type: "string" } },
         dependsOn: { type: "array", items: { type: "string" } },
         parentSliceId: { type: "string" },
-        repoRoot: { type: "string" },
-      },
-    },
-  },
-  {
-    name: "slice_claim",
-    description:
-      "Claim a ready slice under proven CaptainBudgetGate limits and exclusive file-scope leases, optionally creating its git worktree.",
-    risk: "write",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["slug", "sliceId"],
-      properties: {
-        slug: { type: "string" },
-        sliceId: { type: "string" },
-        seatRunner: { type: "string" },
-        seatMachine: { type: "string" },
-        terminalAddress: { type: "string" },
-        prepareWorktree: { type: "boolean" },
-        repoRoot: { type: "string" },
-      },
-    },
-  },
-  {
-    name: "slice_update",
-    description:
-      "Update a slice status, attach review/security/formal verdicts, or release/retry a failed slice.",
-    risk: "write",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["slug", "sliceId"],
-      properties: {
-        slug: { type: "string" },
-        sliceId: { type: "string" },
-        action: { type: "string", enum: ["complete", "retry", "release", "review", "security", "formal"] },
-        terminalAddress: { type: "string" },
-        headSha: { type: "string" },
-        reason: { type: "string" },
-        verdict: {
-          type: "object",
-          properties: {
-            reviewer: { type: "string" },
-            runner: { type: "string" },
-            passed: { type: "boolean" },
-            findings: { type: "string" },
-            artifactPath: { type: "string" },
-          },
-          required: ["reviewer", "runner", "passed", "findings"],
-        },
-        repoRoot: { type: "string" },
-      },
-    },
-  },
-  {
-    name: "verify",
-    description:
-      "Verify a slice worktree: reject dirty trees, capture HEAD SHA and diff stats, classify security/formal risk, and run repo checks with raw EXIT_CODE receipts.",
-    risk: "execute",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["slug", "sliceId"],
-      properties: {
-        slug: { type: "string" },
-        sliceId: { type: "string" },
-        commands: { type: "array", items: { type: "string" } },
-        repoRoot: { type: "string" },
-      },
-    },
-  },
-  {
-    name: "integrate",
-    description:
-      "Enforce SHA binding, required blind tribunal + security + formal receipts, --no-ff merge into the isolated integration worktree, run post-merge tests, and auto-revert HEAD~1 on failure.",
-    risk: "execute",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["slug", "sliceId"],
-      properties: {
-        slug: { type: "string" },
-        sliceId: { type: "string" },
-        postMergeCommands: { type: "array", items: { type: "string" } },
-        cleanup: { type: "boolean" },
         repoRoot: { type: "string" },
       },
     },
@@ -257,6 +171,9 @@ const DESCRIPTORS: FabricActionDescriptor[] = [
 
 const DESCRIPTOR_MAP = new Map(DESCRIPTORS.map((d) => [d.name, d]));
 
+/** Loop actions only the Captain service runs. Pi sessions plan and steer; they never drive. */
+const SERVICE_ONLY = new Set(["slice_claim", "slice_update", "verify", "integrate"]);
+
 function str(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
 }
@@ -279,7 +196,7 @@ export function createCaptainProvider(options: CaptainProviderOptions = {}): Fab
   return {
     name: "captain",
     description:
-      "Captain mission DAG, SQLite WAL state, proven budget/lease gates, repo-agnostic git Refinery, Accept Cards, and herdr-core template controls.",
+      "Plan Captain missions (init, slice_add, status), record Accept Cards, and control herdr-core workers. The Captain service drives the loop.",
 
     async list(request: FabricProviderListRequest): Promise<FabricActionDescriptor[]> {
       let items = DESCRIPTORS;
@@ -345,6 +262,12 @@ export function createCaptainProvider(options: CaptainProviderOptions = {}): Fab
         return { ok: true, terminal, output: out ?? "" };
       }
 
+      if (SERVICE_ONLY.has(actionName)) {
+        throw new Error(
+          `captain.${actionName} is run only by the Captain service (pi-fabric-captain@<repo>.service), the only driver of ${repoRoot}. From Pi, use captain.status, captain.slice_add and captain.decision_record.`,
+        );
+      }
+
       const store = openStore(repoRoot);
       try {
         switch (actionName) {
@@ -405,80 +328,6 @@ export function createCaptainProvider(options: CaptainProviderOptions = {}): Fab
               parentSliceId: optStr(args.parentSliceId),
             });
             return { slice };
-          }
-
-          case "slice_claim": {
-            const slug = str(args.slug);
-            const sliceId = str(args.sliceId);
-            context.activity?.({ type: "progress", message: `Claiming slice ${sliceId}` });
-            const claimed = store.claimSlice(slug, sliceId, {
-              seatRunner: optStr(args.seatRunner),
-              seatMachine: optStr(args.seatMachine),
-              terminalAddress: optStr(args.terminalAddress),
-            });
-            if (!claimed.ok) return claimed;
-
-            let worktree: { worktreePath: string; branchName: string; baseRef: string } | undefined;
-            if (args.prepareWorktree !== false) {
-              worktree = prepareSliceWorktree(store, slug, sliceId);
-            }
-            return {
-              ok: true,
-              slice: store.getSlice(slug, sliceId) ?? claimed.slice,
-              worktree,
-            };
-          }
-
-          case "slice_update": {
-            const slug = str(args.slug);
-            const sliceId = str(args.sliceId);
-            const action = optStr(args.action) ?? "complete";
-            if (action === "complete") {
-              const slice = store.markSliceCompleted(slug, sliceId, {
-                headSha: optStr(args.headSha),
-                terminalAddress: optStr(args.terminalAddress),
-              });
-              return { ok: true, slice };
-            }
-            if (action === "retry") {
-              return store.retrySlice(slug, sliceId, optStr(args.reason) ?? "Retry requested");
-            }
-            if (action === "release") {
-              return store.releaseSlice(slug, sliceId, optStr(args.reason) ?? "Released");
-            }
-            if (action === "review" || action === "security" || action === "formal") {
-              const rawV = (args.verdict ?? {}) as Record<string, unknown>;
-              const verdict: ReviewVerdict = {
-                reviewer: str(rawV.reviewer, "reviewer"),
-                runner: str(rawV.runner, "herdr.reviewer"),
-                passed: Boolean(rawV.passed),
-                findings: str(rawV.findings, ""),
-                artifactPath: optStr(rawV.artifactPath),
-                recordedAt: Date.now(),
-              };
-              const slice = store.recordReview(slug, sliceId, action, verdict);
-              return { ok: true, slice };
-            }
-            throw new Error(`Unsupported slice_update action: ${action}`);
-          }
-
-          case "verify": {
-            const slug = str(args.slug);
-            const sliceId = str(args.sliceId);
-            context.activity?.({ type: "progress", message: `Verifying slice ${sliceId}` });
-            return verifySlice(store, slug, sliceId, {
-              commands: strArr(args.commands),
-            });
-          }
-
-          case "integrate": {
-            const slug = str(args.slug);
-            const sliceId = str(args.sliceId);
-            context.activity?.({ type: "progress", message: `Integrating slice ${sliceId}` });
-            return integrateSlice(store, slug, sliceId, {
-              postMergeCommands: strArr(args.postMergeCommands),
-              cleanup: args.cleanup !== false,
-            });
           }
 
           case "decision_record": {
