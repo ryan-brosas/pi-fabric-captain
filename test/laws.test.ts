@@ -29,7 +29,8 @@ describe("gdp-wired laws (laws/*.laws.ts)", () => {
         checked: true,
         why: undefined,
       });
-    });
+      // The slice lifecycle proof takes about 7 s on a loaded 32-core machine, past bun's 5 s default.
+    }, 60_000);
 
     for (const m of f.mutants ?? [{ rule: f.mutant, refutedBy: null }]) {
       test(`${m.rule.name}: the mutant is refuted by a real run`, () => {
