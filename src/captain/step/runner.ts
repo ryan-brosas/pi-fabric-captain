@@ -295,8 +295,9 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
   const slices = store.listSlices(slug);
   const settled = store.listUnappliedWorkers(slug);
   const sources = options.tokenSources ?? [];
+  // Loaded even with no token source: such a step reads nothing, so it must keep every count as stored.
+  const failures = store.meter.tokenFailures(slug);
   // With no token source there is nothing to read again, so settled workers are never pending.
-  const failures = sources.length > 0 ? store.meter.tokenFailures(slug) : {};
   // Past the failure limit a worker is read again only once its mission is active: resumed by hand.
   const pending = (sources.length > 0 ? store.meter.tokensPending(slug) : []).filter(
     (w) => mission.status === "active" || (failures[w.id] ?? 0) < TOKEN_READ_FAILURE_LIMIT,

@@ -67,6 +67,8 @@ export function meterPhase(s: Snapshot, live: readonly WorkerRecord[]): CapsGate
   const readOk = s.tokensReadOk === true;
   const settledNow = new Set(s.observations.flatMap((o) => (o.state === "settled" ? [o.workerId] : [])));
   const readFailed = (s.tokenErrors?.length ?? 0) > 0;
+  // A worker counts as read only when a read happened: a step with no token source keeps its count.
+  const readNow = readOk || readFailed;
   let blind: { id: string; n: number } | null = null;
   const charge = (w: WorkerRecord, until: number, read: boolean, final: boolean) => {
     const before = s.charged?.[w.id] ?? { seconds: 0, tokens: 0 };
@@ -82,10 +84,11 @@ export function meterPhase(s: Snapshot, live: readonly WorkerRecord[]): CapsGate
     spend.workerSeconds += seconds - before.seconds;
     spend.tokens += tokens - before.tokens;
   };
-  for (const w of s.workers) charge(w, s.now, true, readOk && settledNow.has(w.id));
+  for (const w of s.workers) charge(w, s.now, readNow, readOk && settledNow.has(w.id));
   const read = new Set((s.pending ?? []).map((w) => w.id));
   const settled = new Map([...(s.pending ?? []), ...(s.unmetered ?? [])].map((w) => [w.id, w]));
-  for (const w of settled.values()) charge(w, w.endedAt ?? s.now, read.has(w.id), readOk && read.has(w.id));
+  for (const w of settled.values())
+    charge(w, w.endedAt ?? s.now, readNow && read.has(w.id), readOk && read.has(w.id));
   const m = meters({ caps: s.mission.caps, spend });
   const underCaps = mayStart(m.tokens, m.minutes, m.dollars);
   const active = s.mission.status === "active";

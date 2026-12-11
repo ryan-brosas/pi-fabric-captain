@@ -282,6 +282,35 @@ describe("Captain caps metering, 4.3a follow-up", () => {
     }),
   );
 
+  test(
+    "SF1 (probe Q1): a step with no token source keeps the failed-read count: 4 failed, 1 unread, 1 failed pauses",
+    withRepo(async (_repo, store) => {
+      let t = 1_000_000;
+      store.initMission({ slug: "m", goal: "m", caps: { tokens: 1_000_000 } });
+      store.addSlice({ missionSlug: "m", id: "s0", title: "S0", scopeGlobs: ["s0/**"] });
+      const host = new ClockHost(() => t, 60 * 60_000);
+      const withSource = { host, ...fast, now: () => t, tokenSources: [failing()] };
+      const noSource = { host, ...fast, now: () => t };
+      await runStep(store, "m", noSource);
+      const id = host.started[0] ?? "";
+      for (let i = 0; i < 4; i += 1) {
+        t += 60_000;
+        await runStep(store, "m", withSource);
+      }
+      expect(store.meter.tokenFailures("m")).toEqual({ [id]: 4 });
+      t += 60_000;
+      await runStep(store, "m", noSource);
+      expect(store.meter.tokenFailures("m")).toEqual({ [id]: 4 });
+      t += 60_000;
+      await runStep(store, "m", withSource);
+      expect(store.meter.tokenFailures("m")).toEqual({ [id]: 5 });
+      expect(store.getMission("m")?.status).toBe("paused");
+      expect(store.meter.lastPause("m")?.reason).toBe(
+        `token source ledger failed 5 times for worker ${id}; caps can't be enforced`,
+      );
+    }),
+  );
+
   test("N1 (P4): a token read timeout outside 1..2^31-1 ms is refused", async () => {
     const src: TokenSource = { name: "s", read: async () => new Map([["wa", 1]]) };
     const ws = [worker("wa", "a", "builder", null)];
