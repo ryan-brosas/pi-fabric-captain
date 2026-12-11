@@ -9,7 +9,7 @@ import { renderUnit, unitSlug } from "../src/captain/service/unit.js";
 import { runMission } from "../src/captain/step/runner.js";
 import { main } from "../src/cli.js";
 import { harness, plan, refusedWith } from "./service-harness.js";
-import { FakeHost, fast, kinds, withRepo } from "./step-fixtures.js";
+import { FakeHost, fast, git, kinds, withRepo } from "./step-fixtures.js";
 
 /** Runs `fn` with `XDG_CONFIG_HOME` set to `value`, then puts the old value back. */
 async function withXdgConfig<T>(value: string, fn: () => Promise<T>): Promise<T> {
@@ -58,6 +58,9 @@ describe("fix8 should-fix 1: the unit passes its env file to run as --env-file",
         expect(store.listSlices("m").map((s) => s.status)).toEqual(["pending"]);
         errs.length = 0;
         expect(await main(["run", "--env-file"], opts)).toBe(RUN_EXIT.error);
+        // An empty path would check nothing: a usage error, not a silent pass.
+        expect(await main(["run", "--env-file", "", repo, "m"], opts)).toBe(RUN_EXIT.error);
+        expect(host.started).toEqual([]);
         expect(errs.join("\n")).toContain("run [--env-file <path>] <repo> <slug>");
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
@@ -111,6 +114,45 @@ describe("fix8 layering: prepareBaseWorktree re-checks the integration worktree 
         expect(a?.lastError).toContain(`integration worktree ${path.join(drive, "integration")}`);
         expect(fs.readdirSync(away)).toEqual([]);
         expect(host.started.length).toBe(0);
+      } finally {
+        fs.rmSync(away, { recursive: true, force: true });
+      }
+    }),
+  );
+});
+
+describe("fix8 review should-fix 1: an unsafe integration worktree at merge time blocks the slice", () => {
+  test(
+    "a <drive>/integration symlink swapped in after prepare refuses the merge; the run does not crash",
+    withRepo(async (repo, store) => {
+      store.initMission({ slug: "m", goal: "g" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      const integration = store.getMission("m")?.integrationDir as string;
+      const away = fs.mkdtempSync(
+        path.join(path.dirname(fs.realpathSync(path.dirname(integration))), "away-"),
+      );
+      const host = new FakeHost();
+      const start = host.start.bind(host);
+      let swapped = false;
+      host.start = async (req) => {
+        // Once the builder is done, swap the integration worktree for a symlink before the merge.
+        if (req.role !== "builder" && !swapped) {
+          swapped = true;
+          fs.renameSync(integration, path.join(away, "integration"));
+          fs.symlinkSync(path.join(away, "integration"), integration);
+        }
+        return start(req);
+      };
+      try {
+        const results = await runMission(store, "m", { host, ...fast, maxSteps: 30, wait: async () => {} });
+        expect(swapped).toBe(true);
+        const a = store.getSlice("m", "a");
+        expect(a?.status).toBe("blocked");
+        expect(a?.lastError).toStartWith(`Merge refused: integration worktree ${integration} resolves to `);
+        expect(a?.lastError).toEndWith("remove that symlink, then retry");
+        const merge = results.flatMap((r) => r.applied).find((x) => x.effect.kind === "merge");
+        expect(merge?.result.ok).toBe(false);
+        expect(git(repo, ["rev-parse", "captain/m/integration"])).toBe(git(repo, ["rev-parse", "main"]));
       } finally {
         fs.rmSync(away, { recursive: true, force: true });
       }

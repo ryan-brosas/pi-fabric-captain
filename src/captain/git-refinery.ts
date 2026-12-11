@@ -159,16 +159,21 @@ function runShellReceipt(cwd: string, cmd: string, logPath: string): CommandRece
  * again right before it is used, so a symlink made since (by a worker, say) never sends a `git worktree
  * add` outside the drive.
  */
-function refuseUnsafe(what: string, p: string, driveDir: string): void {
+function unsafeReason(what: string, p: string, driveDir: string): string | null {
   const why = unsafeBelow(p, driveDir);
-  if (!why) return;
+  if (!why) return null;
   // Written below the drive yet unsafe: a symlink on the way did it. Otherwise the path itself is outside.
   const rel = path.relative(path.resolve(driveDir), path.resolve(p));
   const written = rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
   const fix = written
     ? "remove that symlink, then retry"
     : `the path itself is outside ${driveDir}, where Captain writes; fix the stored path, then retry`;
-  throw new Error(`${what} ${why}; ${fix}`);
+  return `${what} ${why}; ${fix}`;
+}
+
+function refuseUnsafe(what: string, p: string, driveDir: string): void {
+  const reason = unsafeReason(what, p, driveDir);
+  if (reason) throw new Error(reason);
 }
 
 export function prepareBaseWorktree(
@@ -471,6 +476,9 @@ export function integrateSlice(
     return refuse(gateReasons(slice, receipt, liveHead, patchId).join("; "));
   }
 
+  // Refused here, not thrown from prepareBaseWorktree: a throw would crash the run and restart the unit.
+  const unsafe = unsafeReason("integration worktree", mission.integrationDir, mission.driveDir);
+  if (unsafe) return refuse(unsafe);
   prepareBaseWorktree(store, slug);
   const checkedOut = tryGit(mission.integrationDir, ["symbolic-ref", "-q", "HEAD"]).stdout;
   if (checkedOut !== `refs/heads/${mission.integrationBranch}`) {
