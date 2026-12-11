@@ -11,14 +11,16 @@ import { repoLabel } from "../src/captain/step/wake.js";
 import type { CaptainStore } from "../src/captain/store.js";
 import { main } from "../src/cli.js";
 import { harness } from "./service-harness.js";
-import { FakeHost, withRepo } from "./step-fixtures.js";
+import { FakeHost, markStarted, withRepo } from "./step-fixtures.js";
 
 const NO_ENV_FILE = path.join(os.tmpdir(), `captain-drive-no-env-${process.pid}`, "env");
 const UNIT = "pi-fabric-captain@srv-repo.service";
 
-function mission(store: CaptainStore, slug: string, caps = { tokens: 1000, minutes: 60 }): void {
-  store.initMission({ slug, goal: slug, caps });
+/** A mission with one slice; `started` records what `start` would (`mission.started`), as most tests here assume. */
+function mission(store: CaptainStore, slug: string, started = true): void {
+  store.initMission({ slug, goal: slug, caps: { tokens: 1000, minutes: 60 } });
   store.addSlice({ missionSlug: slug, id: `${slug}1`, title: slug, scopeGlobs: [`${slug}/**`] });
+  if (started) markStarted(store, slug);
 }
 
 /** A fake systemctl; `onDisable` runs once, on the first disable. */
@@ -100,7 +102,8 @@ describe("review M1: one unit drives every mission of its repo (ADR 0001)", () =
       mission(store, "a");
       expect(store.claimSlice("a", "a1").ok).toBe(true);
       expect(store.releaseSlice("a", "a1", "stuck", "blocked").ok).toBe(true);
-      mission(store, "b");
+      // B's start record comes from startMission itself.
+      mission(store, "b", false);
       const h = harness();
       try {
         expect((await startMission(repo, "b", h.deps)).code).toBe(0);

@@ -313,6 +313,23 @@ export class MeterTable {
     };
   }
 
+  /**
+   * Records that `start` launched the mission (`mission.started`): its pre-flight passed and the unit was
+   * written. Only such missions are driven by the repo's unit; one Pi created but never started stays untouched.
+   */
+  markStarted(missionSlug: string, info: { release: string; unit: string; at: number }): void {
+    const at = this.wholeNumber("start.at", info.at);
+    this.store.recordEvent(missionSlug, "mission.started", { release: info.release, unit: info.unit, at });
+  }
+
+  /** The slugs of every mission `start` launched (`markStarted`), at any time. */
+  startedMissions(): Set<string> {
+    const rows = this.db
+      .prepare("SELECT DISTINCT mission_slug FROM events WHERE kind = 'mission.started'")
+      .all() as { mission_slug: string }[];
+    return new Set(rows.map((r) => String(r.mission_slug)));
+  }
+
   /** Records a slot pool event for the mission (the slot pool lives in its own file, outside this store). */
   slotEvent(missionSlug: string, kind: SlotEventKind, payload: Record<string, unknown>): void {
     this.store.recordEvent(missionSlug, kind, payload);

@@ -14,14 +14,17 @@ export type DisableOutcome =
 export const UNIT_NAME = /^pi-fabric-captain@[^/\s]+\.service$/;
 
 /**
- * The repo's missions the service still has to drive, by slug: active or paused, with no slice yet or
- * some slice not done (merged, or split with every part merged). A blocked slice is not done, so its
- * mission stays unfinished until a human answers its card. An empty mission is still being planned, so it
- * is unfinished too. Completed and aborted missions are finished.
+ * The repo's missions the service still has to drive, by slug: ones `start` launched (pre-flight passed,
+ * `mission.started`), active or paused, with no slice yet or some slice not done (merged, or split with
+ * every part merged). A blocked slice is not done, so its mission stays unfinished until a human answers its
+ * card. An empty mission is unfinished too. Completed and aborted missions are finished. A mission Pi
+ * created but never started is not the service's yet: it stays untouched until `start` runs for it.
  */
 export function unfinishedMissions(store: CaptainStore): string[] {
+  const started = store.meter.startedMissions();
   return store
     .listMissions()
+    .filter((m) => started.has(m.slug))
     .filter((m) => m.status === "active" || m.status === "paused")
     .filter((m) => {
       const outcomes = [...sliceOutcomes(store.listSlices(m.slug)).values()];
@@ -114,7 +117,10 @@ export async function driveRepo(store: CaptainStore, options: DriveRepoOptions):
   for (;;) {
     // driveMissions returns only once a pass has stepped every mission repoMissions names.
     await driveMissions(store, repoMissions, options);
-    const open = store.listMissions().filter((m) => m.status === "active" || m.status === "paused");
+    const started = store.meter.startedMissions();
+    const open = store
+      .listMissions()
+      .filter((m) => started.has(m.slug) && (m.status === "active" || m.status === "paused"));
     const code = combineExits(open.map((m) => missionExit(store, m.slug, out)));
     const done = disableWhenDone(store, unit, run);
     if (done.kind === "failed") {

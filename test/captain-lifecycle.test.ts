@@ -10,7 +10,7 @@ import { RUN_EXIT } from "../src/captain/service/types.js";
 import { BACKUP_INTERVAL_SEC, renderUnit } from "../src/captain/service/unit.js";
 import { type CliDeps, main as cliMain } from "../src/cli.js";
 import { harness, plan, refusedWith, systemctlCalls } from "./service-harness.js";
-import { FakeHost, withRepo } from "./step-fixtures.js";
+import { FakeHost, markStarted, withRepo } from "./step-fixtures.js";
 
 const NO_ENV_FILE = path.join(os.tmpdir(), `captain-life-no-env-${process.pid}`, "env");
 const UNIT = "pi-fabric-captain@srv-repo.service";
@@ -39,6 +39,7 @@ const main = (argv: readonly string[], deps: CliDeps) =>
 const addMission = (store: import("../src/captain/store.js").CaptainStore, slug: string) => {
   store.initMission({ slug, goal: "g" });
   store.addSlice({ missionSlug: slug, id: "a", title: "A", scopeGlobs: ["a/**"] });
+  markStarted(store, slug);
 };
 
 describe("service lifecycle: the unit disables itself when its repo has no unfinished missions", () => {
@@ -70,6 +71,10 @@ describe("service lifecycle: the unit disables itself when its repo has no unfin
     withRepo(async (repo, store) => {
       for (const slug of ["act", "pau", "blk", "com", "abo"]) addMission(store, slug);
       store.initMission({ slug: "empty", goal: "no slices left to do" });
+      markStarted(store, "empty");
+      // Created (by Pi's mission_init) but never started: not the service's until start runs for it.
+      store.initMission({ slug: "unstarted", goal: "never started" });
+      store.addSlice({ missionSlug: "unstarted", id: "a", title: "A", scopeGlobs: ["a/**"] });
       store.meter.pause("pau", "caps", "cap", 1);
       expect(store.claimSlice("blk", "a").ok).toBe(true);
       expect(store.releaseSlice("blk", "a", "stuck", "blocked").ok).toBe(true);
@@ -190,6 +195,7 @@ describe("review M2: an empty mission is never finished or merged", () => {
     "run on an empty mission exits blocked, not merged, and says why; under the unit it stays enabled",
     withRepo(async (repo, store) => {
       store.initMission({ slug: "m", goal: "g" });
+      markStarted(store, "m");
       const sys = fakeSystemctl();
       const lines: string[] = [];
       const out = (l: string) => lines.push(l);

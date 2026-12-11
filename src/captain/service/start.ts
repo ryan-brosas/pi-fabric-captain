@@ -344,6 +344,8 @@ async function startIn(run: StartRun, root: string, store: CaptainStore): Promis
   writeRelease(ready.release);
   const stuck = moveHalfMade(run, mission, store, u, leaveMoves);
   if (stuck) return stuck;
+  // Before systemctl: an active unit's next pass, or the unit this start launches, must already see it.
+  store.meter.markStarted(slug, { release: ready.release.id, unit: u.name, at: deps.now() });
   return activate(run, u);
 }
 
