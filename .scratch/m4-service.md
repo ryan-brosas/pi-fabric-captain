@@ -105,13 +105,13 @@ Build split (child turn cap is 40): **4.1a** step core, store table, runner, tra
 
 ## 4.5 systemd service, pre-flight, start from Pi (AFK, one HITL box)
 
-- [ ] `pi-fabric-captain start <repo> <slug>`, `/captain start <slug>`, `captain.start`
-- [ ] Pre-flight refuses: cyclic graph, slice without scope, token or minute cap unset, not Linux, git older than 2.41 (patch-id must count whitespace and file modes), a tool that fails inside the exact unit environment (`systemd-run --user --wait`), unit code inside the mission repo
-- [ ] Unit `pi-fabric-captain@<repo>.service`: pinned absolute tool paths in a fixed `PATH` (`bend` only when the repo has `PROOF.bend`), `EnvironmentFile=-~/.config/pi-fabric-captain/env`, runs from `~/.local/share/pi-fabric-captain/releases/<git-sha>/`
-- [ ] First start shows the unit and asks; non-interactive needs `--yes`; the unit disables itself when no missions remain
+- [ ] `pi-fabric-captain start <repo> <slug>`, `/captain start <slug>`, `captain.start` (4.5a: the CLI `start` is done in `src/captain/service/start.ts`; `/captain start` and `captain.start` are 4.5b)
+- [x] Pre-flight refuses: cyclic graph, slice without scope, token or minute cap unset, not Linux, git older than 2.41 (patch-id must count whitespace and file modes), a tool that fails inside the exact unit environment (`systemd-run --user --wait`), unit code inside the mission repo
+- [x] Unit `pi-fabric-captain@<repo>.service`: pinned absolute tool paths in a fixed `PATH` (`bend` only when the repo has `PROOF.bend`), `EnvironmentFile=-~/.config/pi-fabric-captain/env`, runs from `~/.local/share/pi-fabric-captain/releases/<git-sha>/`
+- [ ] First start shows the unit and asks; non-interactive needs `--yes`; the unit disables itself when no missions remain (4.5a: show, ask and `--yes` are done and tested; self-disable is 4.5b)
 - [ ] Step runs on start, on worker finish, and on a 60 s timer; Captain starts or keeps the pi-fabric daemon alive
 - [ ] After restart: re-read git state and `report.json` before trusting a resumed worker; a worker `hc --keep` can't resume is a failed attempt
-- [ ] `systemd-analyze --user verify` passes on the generated unit; pre-flight refusal tests for each rule
+- [x] `systemd-analyze --user verify` passes on the generated unit; pre-flight refusal tests for each rule
 - [ ] HITL QA: you confirm the first-start unit prompt reads right
 
 ## Step 5 and step 6
