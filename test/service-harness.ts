@@ -13,16 +13,31 @@ const REAL_GIT = resolveTools(["git"], process.env.PATH ?? "").pins[0]?.path ?? 
 
 /**
  * A fake tool script. `git` answers `--version` itself and hands everything else to the real git;
- * `bend` fails on `--version` like Bend 2.0.41 does; `node` prints a version that meets `engines.node`.
+ * `bend` fails on `--version` like Bend 2.0.41 does and passes `--verdict`; `node` prints a version that meets
+ * `engines.node`; `gdp-wired check` prints a `--json` report proving every law line (start's proof pre-flight).
  */
 export function fakeTool(name: string): string {
   if (name === "git")
     return `#!/bin/sh\nif [ "$1" = --version ]; then echo 'git version 2.47.1'; exit 0; fi\nexec '${REAL_GIT}' "$@"\n`;
   if (name === "bend")
-    return '#!/bin/sh\nif [ "$1" = --version ]; then echo "bend: unknown option --version" >&2; exit 1; fi\necho "Bend 2.0.41"\n';
+    return '#!/bin/sh\nif [ "$1" = --version ]; then echo "bend: unknown option --version" >&2; exit 1; fi\nif [ "$2" = --verdict ]; then echo "ALL PROOFS CHECK"; exit 0; fi\necho "Bend 2.0.41"\n';
+  if (name === "gdp-wired") return FAKE_GDP;
   if (name === "node") return "#!/bin/sh\necho v24.0.0\n";
   return `#!/bin/sh\necho '${name} 1.0'\n`;
 }
+
+/** `gdp-wired check <files> --json`: one proven law per `gdp:` line of each absolute file argument. */
+const FAKE_GDP = `#!/bin/sh
+if [ "$1" != check ]; then echo 'gdp-wired 1.0'; exit 0; fi
+printf '{\\n"rules": ['; sep=
+for f in "$@"; do
+  case "$f" in /*) ;; *) continue ;; esac
+  printf '%s{"file": "%s", "laws": [' "$sep" "$f"; sep=,
+  awk -v b="\${f##*/}" '/gdp:/ { printf "%s{\\"name\\": \\"l%d\\", \\"where\\": \\"%s:%d\\", \\"verdict\\": \\"proven\\"}", s, NR, b, NR; s = "," }' "$f"
+  printf ']}'
+done
+printf '],\\n"exit": 0\\n}\\n'
+`;
 
 export function writeTools(dir: string, tools: readonly string[]): void {
   fs.mkdirSync(dir, { recursive: true });

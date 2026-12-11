@@ -10,8 +10,17 @@ export const REQUIRED_TOOLS = ["git", "node", "bun", "hc", "pi", "pi-fabric", "a
 /** Pinned only when the repo has a `PROOF.bend`: `bend --verdict` needs Lean. */
 export const PROOF_TOOLS = ["bend", "lean"] as const;
 
-/** The argv each tool is probed with. Bend 2.0.41 has no `--version` (it exits 1), so it gets `--help`. */
-export const PROBE_ARGS: Readonly<Record<string, readonly string[]>> = { bend: ["--help"] };
+/**
+ * The argv each tool is probed with. Bend 2.0.41 has no `--version` (it exits 1), so it gets `--help`; go takes
+ * `version`, and the JDK tools and kotlinc `-version`.
+ */
+export const PROBE_ARGS: Readonly<Record<string, readonly string[]>> = {
+  bend: ["--help"],
+  go: ["version"],
+  java: ["-version"],
+  javac: ["-version"],
+  kotlinc: ["-version"],
+};
 
 export const probeArgs = (name: string): readonly string[] => PROBE_ARGS[name] ?? ["--version"];
 
