@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { admitDispatch, admitIntegrate, admitRelease, admitRetry, findScopeConflicts } from "./gate-laws.js";
+import { DEFAULT_CAPS, startRefusal } from "./caps.js";
+import { MAX_NAT } from "./kernel.js";
+import { findScopeConflicts } from "./scope.js";
 import {
-  DEFAULT_BUDGET,
-  migrateCaptainDb,
+  openCaptainDb,
   rowToDecision,
   rowToMission,
   rowToSlice,
@@ -13,9 +14,7 @@ import {
   writeMissionSnapshot,
 } from "./store-schema.js";
 import type {
-  AutonomyMode,
-  BudgetCounters,
-  BudgetPolicy,
+  Caps,
   DecisionCard,
   MissionRecord,
   MissionSnapshot,
@@ -23,6 +22,7 @@ import type {
   SliceKind,
   SliceRecord,
   SliceStatus,
+  Spend,
   VerifyReceipt,
 } from "./types.js";
 
@@ -30,9 +30,25 @@ export interface InitMissionInput {
   slug: string;
   goal: string;
   baseBranch?: string;
-  targetBranch?: string;
-  autonomy?: AutonomyMode;
-  budget?: Partial<BudgetPolicy>;
+  caps?: Partial<Caps>;
+}
+
+function wholeNumber(what: string, n: unknown): number {
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > MAX_NAT) {
+    throw new RangeError(`${what} must be a whole number from 0 to ${MAX_NAT}, got ${String(n)}`);
+  }
+  return n;
+}
+
+function resolveCaps(input: Partial<Caps> = {}): Caps {
+  const caps = { ...DEFAULT_CAPS };
+  for (const key of Object.keys(DEFAULT_CAPS) as (keyof Caps)[]) {
+    const v = input[key];
+    if (v === undefined) continue;
+    if (v === null && (key === "tokens" || key === "minutes" || key === "dollarCents")) caps[key] = null;
+    else (caps as Record<keyof Caps, number | null>)[key] = wholeNumber(`caps.${key}`, v);
+  }
+  return caps;
 }
 
 export interface AddSliceInput {
@@ -60,8 +76,14 @@ export class CaptainStore {
     fs.mkdirSync(this.captainsRoot, { recursive: true });
     this.dbPath = path.join(this.captainsRoot, dbFileName);
     this.db = new DatabaseSync(this.dbPath);
-    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-    migrateCaptainDb(this.db);
+    try {
+      this.db.exec("PRAGMA busy_timeout = 5000;");
+      openCaptainDb(this.db, this.dbPath);
+      this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+    } catch (err) {
+      this.db.close();
+      throw err;
+    }
   }
 
   close(): void {
@@ -99,37 +121,33 @@ export class CaptainStore {
 
     const now = Date.now();
     const baseBranch = input.baseBranch ?? "main";
-    const targetBranch = input.targetBranch ?? `captain/${slug}/integration`;
-    const autonomy = input.autonomy ?? "integration";
+    const integrationBranch = `captain/${slug}/integration`;
     const driveDir = path.join(this.captainsRoot, slug);
     const integrationDir = path.join(driveDir, "integration");
-    const budget: BudgetPolicy = {
-      maxDispatches: input.budget?.maxDispatches ?? DEFAULT_BUDGET.maxDispatches,
-      maxConcurrent: input.budget?.maxConcurrent ?? DEFAULT_BUDGET.maxConcurrent,
-      maxRetries: input.budget?.maxRetries ?? DEFAULT_BUDGET.maxRetries,
-      maxCostUsd: input.budget?.maxCostUsd ?? DEFAULT_BUDGET.maxCostUsd,
-    };
+    const caps = resolveCaps(input.caps);
 
     this.db
       .prepare(
         `INSERT INTO missions (
-          slug, goal, repo_root, base_branch, target_branch, autonomy, drive_dir, integration_dir,
-          max_dispatches, max_concurrent, max_retries, max_cost_usd, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          slug, goal, repo_root, base_branch, integration_branch, drive_dir, integration_dir,
+          token_cap, minute_cap, dollar_cap_cents, grace_percent, max_retries, max_split_depth,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         slug,
         input.goal,
         this.repoRoot,
         baseBranch,
-        targetBranch,
-        autonomy,
+        integrationBranch,
         driveDir,
         integrationDir,
-        budget.maxDispatches,
-        budget.maxConcurrent,
-        budget.maxRetries,
-        budget.maxCostUsd,
+        caps.tokens,
+        caps.minutes,
+        caps.dollarCents,
+        caps.gracePercent,
+        caps.maxRetries,
+        caps.maxSplitDepth,
         now,
         now,
       );
@@ -137,7 +155,7 @@ export class CaptainStore {
     const mission = this.getMission(slug);
     if (!mission) throw new Error(`Failed to persist mission ${slug}`);
     writeCapyDrive(mission);
-    this.recordEvent(slug, "mission.init", { goal: input.goal, autonomy, budget });
+    this.recordEvent(slug, "mission.init", { goal: input.goal, caps });
     this.writeSnapshot(slug);
     return mission;
   }
@@ -217,22 +235,27 @@ export class CaptainStore {
     });
   }
 
-  private updateMissionCounters(slug: string, counters: BudgetCounters): void {
-    this.db
+  /** Adds spend to a mission. Each amount must be a non-negative whole number. */
+  addSpend(slug: string, spend: Partial<Spend>): MissionRecord {
+    const add = {
+      tokens: wholeNumber("spend.tokens", spend.tokens ?? 0),
+      workerSeconds: wholeNumber("spend.workerSeconds", spend.workerSeconds ?? 0),
+      dollarCents: wholeNumber("spend.dollarCents", spend.dollarCents ?? 0),
+    };
+    const res = this.db
       .prepare(
         `UPDATE missions
-         SET dispatches = ?, active = ?, retries = ?, integrated = ?, spent_usd = ?, updated_at = ?
+         SET spent_tokens = spent_tokens + ?, worker_seconds = worker_seconds + ?,
+             spent_dollar_cents = spent_dollar_cents + ?, updated_at = ?
          WHERE slug = ?`,
       )
-      .run(
-        counters.dispatches,
-        counters.active,
-        counters.retries,
-        counters.integrated,
-        counters.spentUsd,
-        Date.now(),
-        slug,
-      );
+      .run(add.tokens, add.workerSeconds, add.dollarCents, Date.now(), slug);
+    if (res.changes === 0) throw new Error(`Unknown mission: ${slug}`);
+    this.recordEvent(slug, "mission.spend", add);
+    this.writeSnapshot(slug);
+    const mission = this.getMission(slug);
+    if (!mission) throw new Error(`Failed to reload mission ${slug}`);
+    return mission;
   }
 
   claimSlice(
@@ -275,13 +298,12 @@ export class CaptainStore {
         };
       }
 
-      const budgetDecision = admitDispatch(mission.counters, mission.budget);
-      if (!budgetDecision.ok) {
+      const refusal = startRefusal(mission);
+      if (refusal) {
         this.db.exec("ROLLBACK");
-        return { ok: false, reason: budgetDecision.reason };
+        return { ok: false, reason: refusal };
       }
 
-      this.updateMissionCounters(missionSlug, budgetDecision.next);
       this.db
         .prepare(
           `UPDATE slices
@@ -399,59 +421,18 @@ export class CaptainStore {
     return updated;
   }
 
-  retrySlice(
-    missionSlug: string,
-    sliceId: string,
-    reason: string,
-  ): { ok: true; slice: SliceRecord } | { ok: false; reason: string } {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const mission = this.getMission(missionSlug);
-      const slice = this.getSlice(missionSlug, sliceId);
-      if (!mission || !slice) {
-        this.db.exec("ROLLBACK");
-        return { ok: false, reason: "Unknown mission or slice" };
-      }
-      const decision = admitRetry(mission.counters, mission.budget);
-      if (!decision.ok) {
-        this.db.exec("ROLLBACK");
-        return { ok: false, reason: decision.reason };
-      }
-      this.updateMissionCounters(missionSlug, decision.next);
-      this.db
-        .prepare(
-          "UPDATE slices SET status = 'in_progress', retry_count = retry_count + 1, last_error = ?, updated_at = ? WHERE mission_slug = ? AND id = ?",
-        )
-        .run(reason, Date.now(), missionSlug, sliceId);
-      this.recordEvent(missionSlug, "slice.retried", { reason }, sliceId);
-      this.db.exec("COMMIT");
-      this.writeSnapshot(missionSlug);
-      const updated = this.getSlice(missionSlug, sliceId);
-      if (!updated) return { ok: false, reason: "Failed to reload slice" };
-      return { ok: true, slice: updated };
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
-  }
-
   releaseSlice(
     missionSlug: string,
     sliceId: string,
     reason: string,
-    nextStatus: SliceStatus = "failed",
+    nextStatus: SliceStatus,
   ): { ok: true; slice: SliceRecord } | { ok: false; reason: string } {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const mission = this.getMission(missionSlug);
       const slice = this.getSlice(missionSlug, sliceId);
-      if (!mission || !slice) {
+      if (!slice) {
         this.db.exec("ROLLBACK");
-        return { ok: false, reason: "Unknown mission or slice" };
-      }
-      if (mission.counters.active > 0) {
-        const decision = admitRelease(mission.counters);
-        if (decision.ok) this.updateMissionCounters(missionSlug, decision.next);
+        return { ok: false, reason: `Unknown slice: ${sliceId}` };
       }
       this.db
         .prepare(
@@ -471,29 +452,16 @@ export class CaptainStore {
   }
 
   markSliceIntegrated(missionSlug: string, sliceId: string, mergeSha: string): SliceRecord {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const mission = this.getMission(missionSlug);
-      if (!mission) throw new Error(`Unknown mission: ${missionSlug}`);
-      const decision = admitIntegrate(mission.counters);
-      if (decision.ok) {
-        this.updateMissionCounters(missionSlug, decision.next);
-      }
-      this.db
-        .prepare(
-          "UPDATE slices SET status = 'integrated', head_sha = ?, last_error = NULL, updated_at = ? WHERE mission_slug = ? AND id = ?",
-        )
-        .run(mergeSha, Date.now(), missionSlug, sliceId);
-      this.recordEvent(missionSlug, "slice.integrated", { mergeSha }, sliceId);
-      this.db.exec("COMMIT");
-      this.writeSnapshot(missionSlug);
-      const updated = this.getSlice(missionSlug, sliceId);
-      if (!updated) throw new Error(`Failed to reload slice ${sliceId}`);
-      return updated;
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
+    this.db
+      .prepare(
+        "UPDATE slices SET status = 'integrated', head_sha = ?, last_error = NULL, updated_at = ? WHERE mission_slug = ? AND id = ?",
+      )
+      .run(mergeSha, Date.now(), missionSlug, sliceId);
+    this.recordEvent(missionSlug, "slice.integrated", { mergeSha }, sliceId);
+    this.writeSnapshot(missionSlug);
+    const updated = this.getSlice(missionSlug, sliceId);
+    if (!updated) throw new Error(`Failed to reload slice ${sliceId}`);
+    return updated;
   }
 
   upsertDecision(card: DecisionCard): void {
@@ -543,27 +511,5 @@ export class CaptainStore {
       .prepare("SELECT * FROM decisions WHERE mission_slug = ? ORDER BY updated_at DESC")
       .all(missionSlug) as Record<string, unknown>[];
     return rows.map((r) => rowToDecision(r));
-  }
-
-  importLegacyIssuesJson(missionSlug: string, issuesJsonPath: string): number {
-    if (!fs.existsSync(issuesJsonPath)) return 0;
-    const raw = JSON.parse(fs.readFileSync(issuesJsonPath, "utf8")) as {
-      issues?: Array<Record<string, unknown>>;
-    };
-    let imported = 0;
-    for (const item of raw.issues ?? []) {
-      const id = String(item.id ?? "");
-      if (!id || this.getSlice(missionSlug, id)) continue;
-      this.addSlice({
-        missionSlug,
-        id,
-        title: String(item.title ?? id),
-        description: String(item.description ?? ""),
-        scopeGlobs: Array.isArray(item.scope) ? item.scope.map(String) : [],
-        dependsOn: Array.isArray(item.dependsOn) ? item.dependsOn.map(String) : [],
-      });
-      imported += 1;
-    }
-    return imported;
   }
 }

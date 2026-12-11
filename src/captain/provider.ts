@@ -15,7 +15,7 @@ import {
 import type { HerdrClient } from "../herdr/types.js";
 import { prepareBaseWorktree } from "./git-refinery.js";
 import { CaptainStore } from "./store.js";
-import type { AutonomyMode, DecisionCard, SliceKind } from "./types.js";
+import type { DecisionCard, SliceKind } from "./types.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const STARTER_TEMPLATES_DIR = path.resolve(MODULE_DIR, "../../templates");
@@ -40,18 +40,19 @@ const DESCRIPTORS: FabricActionDescriptor[] = [
         goal: { type: "string", minLength: 1 },
         repoRoot: { type: "string" },
         baseBranch: { type: "string" },
-        autonomy: { type: "string", enum: ["integration", "main", "manual"] },
-        maxDispatches: { type: "integer", minimum: 1 },
-        maxConcurrent: { type: "integer", minimum: 1 },
+        tokenCap: { type: "integer", minimum: 1 },
+        minuteCap: { type: "integer", minimum: 1 },
+        dollarCap: { type: "number", minimum: 0 },
+        gracePercent: { type: "integer", minimum: 0 },
         maxRetries: { type: "integer", minimum: 0 },
-        maxCostUsd: { type: "number", minimum: 0 },
+        maxSplitDepth: { type: "integer", minimum: 0 },
         prepareWorktree: { type: "boolean" },
       },
     },
   },
   {
     name: "status",
-    description: "Read mission state, budget counters, slices, and open Accept Card decisions.",
+    description: "Read mission state, spend against caps, slices, and open Accept Card decisions.",
     risk: "read",
     annotations: { readOnlyHint: true },
     inputSchema: {
@@ -182,6 +183,10 @@ function optStr(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+function optNum(value: unknown): number | undefined {
+  return typeof value === "number" ? value : undefined;
+}
+
 function strArr(value: unknown): string[] | undefined {
   return Array.isArray(value) ? value.map(String) : undefined;
 }
@@ -283,15 +288,17 @@ export function createCaptainProvider(options: CaptainProviderOptions = {}): Fab
               slug,
               goal: str(args.goal),
               baseBranch: optStr(args.baseBranch),
-              autonomy: optStr(args.autonomy) as AutonomyMode | undefined,
-              budget: {
-                maxDispatches: typeof args.maxDispatches === "number" ? args.maxDispatches : undefined,
-                maxConcurrent: typeof args.maxConcurrent === "number" ? args.maxConcurrent : undefined,
-                maxRetries: typeof args.maxRetries === "number" ? args.maxRetries : undefined,
-                maxCostUsd: typeof args.maxCostUsd === "number" ? args.maxCostUsd : undefined,
+              caps: {
+                tokens: optNum(args.tokenCap),
+                minutes: optNum(args.minuteCap),
+                dollarCents:
+                  typeof args.dollarCap === "number" ? Math.round(args.dollarCap * 100) : undefined,
+                gracePercent: optNum(args.gracePercent),
+                maxRetries: optNum(args.maxRetries),
+                maxSplitDepth: optNum(args.maxSplitDepth),
               },
             });
-            let worktree: { integrationDir: string; targetBranch: string } | undefined;
+            let worktree: { integrationDir: string; integrationBranch: string } | undefined;
             if (args.prepareWorktree !== false) {
               worktree = prepareBaseWorktree(store, slug);
             }

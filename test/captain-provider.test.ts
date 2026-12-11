@@ -63,7 +63,24 @@ describe("captain FabricProvider and Pi extension wiring", () => {
         expect(await provider.describe(action)).toBeUndefined();
       }
 
-      await provider.invoke("init", { slug: "m1", goal: "Build v1" }, ctx);
+      const init = (await provider.invoke(
+        "init",
+        { slug: "m1", goal: "Build v1", tokenCap: 50000, minuteCap: 120, dollarCap: 2.5, gracePercent: 5 },
+        ctx,
+      )) as {
+        mission: { integrationBranch: string; caps: Record<string, number | null> };
+        worktree: { integrationBranch: string };
+      };
+      expect(init.mission.integrationBranch).toBe("captain/m1/integration");
+      expect(init.worktree.integrationBranch).toBe("captain/m1/integration");
+      expect(init.mission.caps).toEqual({
+        tokens: 50000,
+        minutes: 120,
+        dollarCents: 250,
+        gracePercent: 5,
+        maxRetries: 2,
+        maxSplitDepth: 2,
+      });
       await provider.invoke(
         "slice_add",
         { slug: "m1", id: "s1", title: "Add file", scopeGlobs: ["foo.txt"] },

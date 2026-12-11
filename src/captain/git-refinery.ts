@@ -129,12 +129,12 @@ function runShellReceipt(cwd: string, cmd: string, logPath: string): CommandRece
 export function prepareBaseWorktree(
   store: CaptainStore,
   slug: string,
-): { integrationDir: string; targetBranch: string } {
+): { integrationDir: string; integrationBranch: string } {
   const mission = store.getMission(slug);
   if (!mission) throw new Error(`Unknown mission: ${slug}`);
 
   if (fs.existsSync(path.join(mission.integrationDir, ".git"))) {
-    return { integrationDir: mission.integrationDir, targetBranch: mission.targetBranch };
+    return { integrationDir: mission.integrationDir, integrationBranch: mission.integrationBranch };
   }
 
   fs.mkdirSync(path.dirname(mission.integrationDir), { recursive: true });
@@ -142,23 +142,23 @@ export function prepareBaseWorktree(
     "show-ref",
     "--verify",
     "--quiet",
-    `refs/heads/${mission.targetBranch}`,
+    `refs/heads/${mission.integrationBranch}`,
   ]).ok;
 
   if (branchExists) {
-    git(mission.repoRoot, ["worktree", "add", mission.integrationDir, mission.targetBranch]);
+    git(mission.repoRoot, ["worktree", "add", mission.integrationDir, mission.integrationBranch]);
   } else {
     git(mission.repoRoot, [
       "worktree",
       "add",
       "-b",
-      mission.targetBranch,
+      mission.integrationBranch,
       mission.integrationDir,
       mission.baseBranch,
     ]);
   }
 
-  return { integrationDir: mission.integrationDir, targetBranch: mission.targetBranch };
+  return { integrationDir: mission.integrationDir, integrationBranch: mission.integrationBranch };
 }
 
 export function prepareSliceWorktree(
@@ -173,7 +173,7 @@ export function prepareSliceWorktree(
 
   prepareBaseWorktree(store, slug);
 
-  let baseRef = mission.targetBranch;
+  let baseRef = mission.integrationBranch;
   if (slice.parentSliceId) {
     const parent = store.getSlice(slug, slice.parentSliceId);
     if (
@@ -228,14 +228,14 @@ export function verifySlice(
   const diffFilesRaw = tryGit(slice.worktreePath, [
     "diff",
     "--name-only",
-    `${mission.targetBranch}...HEAD`,
+    `${mission.integrationBranch}...HEAD`,
   ]).stdout;
   const changedFiles = diffFilesRaw ? diffFilesRaw.split(/\r?\n/).filter(Boolean) : [];
 
   const numstatRaw = tryGit(slice.worktreePath, [
     "diff",
     "--numstat",
-    `${mission.targetBranch}...HEAD`,
+    `${mission.integrationBranch}...HEAD`,
   ]).stdout;
   let diffLines = 0;
   for (const line of numstatRaw.split(/\r?\n/)) {

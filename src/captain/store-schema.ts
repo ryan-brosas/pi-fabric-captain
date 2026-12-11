@@ -2,8 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type {
-  AutonomyMode,
-  BudgetPolicy,
   DecisionCard,
   MissionRecord,
   MissionSnapshot,
@@ -14,12 +12,7 @@ import type {
   VerifyReceipt,
 } from "./types.js";
 
-export const DEFAULT_BUDGET: BudgetPolicy = {
-  maxDispatches: 24,
-  maxConcurrent: 3,
-  maxRetries: 6,
-  maxCostUsd: 25,
-};
+export const SCHEMA_VERSION = 2;
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== "string" || !raw) return fallback;
@@ -39,32 +32,63 @@ export function sanitizeSlug(slug: string): string {
   return clean;
 }
 
-export function migrateCaptainDb(db: DatabaseSync): void {
+function refuseSchema(dbPath: string, version: number): Error {
+  const writer =
+    version === 0 ? "was written by Captain v0.1" : `has schema version ${version}, not ${SCHEMA_VERSION}`;
+  return new Error(
+    `${dbPath} ${writer}. Captain v0.2 can't open it, and nothing migrates. Move it aside to start fresh.`,
+  );
+}
+
+/** Creates the schema on an empty database; refuses any database with another schema version. */
+export function openCaptainDb(db: DatabaseSync, dbPath: string): void {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const { user_version: version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
+    if (version === SCHEMA_VERSION) {
+      db.exec("COMMIT");
+      return;
+    }
+    const { n: tables } = db
+      .prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'")
+      .get() as {
+      n: number;
+    };
+    if (version !== 0 || tables > 0) throw refuseSchema(dbPath, version);
+    createSchema(db);
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
+function createSchema(db: DatabaseSync): void {
   db.exec(`
-    CREATE TABLE IF NOT EXISTS missions (
+    CREATE TABLE missions (
       slug TEXT PRIMARY KEY,
       goal TEXT NOT NULL,
       repo_root TEXT NOT NULL,
       base_branch TEXT NOT NULL,
-      target_branch TEXT NOT NULL,
-      autonomy TEXT NOT NULL,
+      integration_branch TEXT NOT NULL,
       drive_dir TEXT NOT NULL,
       integration_dir TEXT NOT NULL,
-      max_dispatches INTEGER NOT NULL,
-      max_concurrent INTEGER NOT NULL,
+      token_cap INTEGER,
+      minute_cap INTEGER,
+      dollar_cap_cents INTEGER,
+      grace_percent INTEGER NOT NULL,
       max_retries INTEGER NOT NULL,
-      max_cost_usd REAL NOT NULL,
-      dispatches INTEGER NOT NULL DEFAULT 0,
-      active INTEGER NOT NULL DEFAULT 0,
-      retries INTEGER NOT NULL DEFAULT 0,
-      integrated INTEGER NOT NULL DEFAULT 0,
-      spent_usd REAL NOT NULL DEFAULT 0,
+      max_split_depth INTEGER NOT NULL,
+      spent_tokens INTEGER NOT NULL DEFAULT 0,
+      worker_seconds INTEGER NOT NULL DEFAULT 0,
+      spent_dollar_cents INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'active',
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS slices (
+    CREATE TABLE slices (
       mission_slug TEXT NOT NULL REFERENCES missions(slug) ON DELETE CASCADE,
       id TEXT NOT NULL,
       title TEXT NOT NULL,
@@ -91,7 +115,7 @@ export function migrateCaptainDb(db: DatabaseSync): void {
       PRIMARY KEY (mission_slug, id)
     );
 
-    CREATE TABLE IF NOT EXISTS decisions (
+    CREATE TABLE decisions (
       id TEXT PRIMARY KEY,
       mission_slug TEXT NOT NULL REFERENCES missions(slug) ON DELETE CASCADE,
       slice_id TEXT,
@@ -107,7 +131,7 @@ export function migrateCaptainDb(db: DatabaseSync): void {
       updated_at INTEGER NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS events (
+    CREATE TABLE events (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       mission_slug TEXT NOT NULL,
       slice_id TEXT,
@@ -118,28 +142,29 @@ export function migrateCaptainDb(db: DatabaseSync): void {
   `);
 }
 
+const optNum = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
+
 export function rowToMission(row: Record<string, unknown>): MissionRecord {
   return {
     slug: String(row.slug),
     goal: String(row.goal),
     repoRoot: String(row.repo_root),
     baseBranch: String(row.base_branch),
-    targetBranch: String(row.target_branch),
-    autonomy: String(row.autonomy) as AutonomyMode,
+    integrationBranch: String(row.integration_branch),
     driveDir: String(row.drive_dir),
     integrationDir: String(row.integration_dir),
-    budget: {
-      maxDispatches: Number(row.max_dispatches),
-      maxConcurrent: Number(row.max_concurrent),
+    caps: {
+      tokens: optNum(row.token_cap),
+      minutes: optNum(row.minute_cap),
+      dollarCents: optNum(row.dollar_cap_cents),
+      gracePercent: Number(row.grace_percent),
       maxRetries: Number(row.max_retries),
-      maxCostUsd: Number(row.max_cost_usd),
+      maxSplitDepth: Number(row.max_split_depth),
     },
-    counters: {
-      dispatches: Number(row.dispatches),
-      active: Number(row.active),
-      retries: Number(row.retries),
-      integrated: Number(row.integrated),
-      spentUsd: Number(row.spent_usd),
+    spend: {
+      tokens: Number(row.spent_tokens),
+      workerSeconds: Number(row.worker_seconds),
+      dollarCents: Number(row.spent_dollar_cents),
     },
     status: String(row.status) as MissionRecord["status"],
     createdAt: Number(row.created_at),
@@ -200,7 +225,7 @@ export function writeCapyDrive(mission: MissionRecord): void {
   const files: Array<[string, string]> = [
     [
       "AGENTS.md",
-      `# Captain policy (${mission.slug})\n\nGoal: ${mission.goal}\nAutonomy: ${mission.autonomy}\nBase branch: ${mission.baseBranch}\nTarget branch: ${mission.targetBranch}\n`,
+      `# Captain policy (${mission.slug})\n\nGoal: ${mission.goal}\nBase branch: ${mission.baseBranch}\nIntegration branch: ${mission.integrationBranch}\n`,
     ],
     [
       "CREW.md",
@@ -229,7 +254,7 @@ export function writeMissionSnapshot(
   allMissions: MissionRecord[],
 ): MissionSnapshot {
   const snapshot: MissionSnapshot = {
-    version: 1,
+    version: 2,
     updatedAt: Date.now(),
     mission,
     slices,

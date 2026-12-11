@@ -11,7 +11,7 @@ The Captain service is the only driver of a repo. From Pi you plan and steer; th
 
 ## Actions inside `fabric_exec`
 
-- `captain.init({ slug, goal, baseBranch? })`
+- `captain.init({ slug, goal, baseBranch?, tokenCap?, minuteCap?, dollarCap?, gracePercent?, maxRetries?, maxSplitDepth? })` sets the caps. `dollarCap` is in dollars and off unless set; `gracePercent` defaults to 10, `maxRetries` and `maxSplitDepth` to 2.
 - `captain.slice_add({ slug, id, title, description?, kind?, scopeGlobs?, dependsOn?, parentSliceId? })`
 - `captain.status({ slug? })`
 - `captain.decision_record({ slug, id, title, summary, status, sliceId?, ... })` records or answers an Accept Card.

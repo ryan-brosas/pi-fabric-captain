@@ -21,6 +21,19 @@ const STATUS_DOT = {
   error: "x",
 };
 
+// Spend against caps, for example "tokens 1200/50000 | minutes 3/120 | dollars 0.00/off".
+function formatSpend(mission) {
+  const caps = mission.caps ?? {};
+  const spend = mission.spend ?? {};
+  const cap = (n, show = String) => (n === null || n === undefined ? "off" : show(n));
+  const dollars = (cents) => ((cents ?? 0) / 100).toFixed(2);
+  return [
+    `tokens ${spend.tokens ?? 0}/${cap(caps.tokens)}`,
+    `minutes ${Math.floor((spend.workerSeconds ?? 0) / 60)}/${cap(caps.minutes)}`,
+    `dollars ${dollars(spend.dollarCents)}/${cap(caps.dollarCents, dollars)}`,
+  ].join(" | ");
+}
+
 function activeSpaceFolder() {
   const list = spaces() ?? [];
   const active = list.find((s) => s.active) ?? list[0];
@@ -123,8 +136,6 @@ export default class CaptainPanel extends View {
     }
 
     if (mission) {
-      const c = mission.counters ?? {};
-      const b = mission.budget ?? {};
       children.push(
         v_flex()
           .gap(2)
@@ -134,9 +145,7 @@ export default class CaptainPanel extends View {
             div()
               .text_xs()
               .text_color(muted)
-              .child(
-                `Dispatches ${c.dispatches ?? 0}/${b.maxDispatches ?? 0} | Active ${c.active ?? 0}/${b.maxConcurrent ?? 0} | Integrated ${c.integrated ?? 0}`,
-              ),
+              .child(formatSpend(mission)),
           ]),
       );
     } else {
