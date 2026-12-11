@@ -1,0 +1,118 @@
+# Step 4: the Captain service (plan)
+
+Goal: ship v0.2, an unattended Captain service that is the only driver of a repo's missions (spec: `.scratch/v0.2-unattended-captain.md`, build order step 4).
+Status: plan, awaiting go. Untracked; delete when step 6 passes.
+
+## What changes
+
+A code-driven step runs each mission: it claims ready slices, starts `hc` workers, settles them, verifies, runs the required review lenses, merges into `captain/<slug>/integration` through the kernel, and opens an Accept Card whenever it stops. A systemd user unit per repo runs it unattended.
+
+## PRs in landing order
+
+```
+main
+ └─ #2 step 3 clean break (v0.2/m3-clean-break)
+     └─ 4.1 tracer: one mission end to end, foreground
+         ├─ 4.2 failures, judge, Accept Cards, notifications   (parallel)
+         ├─ 4.3 caps metering and the machine slot pool        (parallel)
+         ├─ 4.4 rebase path and mission end                    (parallel)
+         └─ 4.5 systemd service, pre-flight, start from Pi     (parallel)
+             └─ step 5 live test (needs 4.2-4.5)
+                 └─ step 6 dogfood (HITL)
+```
+
+Each PR branches from the one it waits on, builds in its own `git worktree`, gets a fresh read-only review, Codex review, and merges with a merge commit after your go.
+
+## Durable calls (hold across PRs)
+
+- The step is a pure function from a snapshot (mission, slices, live workers, receipts, reviews, spend, now) to a list of effects (claim, start worker, stop worker, verify, record review, merge, open card, release, record spend). A thin runner executes effects. Every decision inside comes from `kernel.ts`.
+- The step runs fixed phases in order: settle workers, handle failures, meter, claim, review, merge, end. Each phase is its own module, so 4.2-4.4 touch different files and one small phase list.
+- Each step appends one JSONL line per effect to `.pi/captains/<slug>/trace.jsonl`. `gdp-wired/trace` checks the law files against it (step 5).
+- Worker hosts sit behind one interface: `hc` for builders and reviewers, `pi-fabric -p --mode json` for judges. Tests use fakes.
+- Captain never writes outside `captain/<slug>/*`, never pushes, never touches `main`.
+
+## 4.1 Tracer: one mission end to end (AFK)
+
+Shape pick (two shapes sketched): **A**, a pure `decide(snapshot) -> effects` plus a thin runner, over **B**, an async step that calls the store and hosts directly. A lets `rule.compare` check the step against the law files, makes offline tests table tests, and matches the kernel (pure). B is shorter but untestable without fakes for every call.
+
+Data shapes (names may change in code; meanings hold):
+
+- `Role = "builder" | Lens`.
+- `WorkerRecord` (new `workers` table in the unreleased schema v2): `id`, `missionSlug`, `sliceId`, `role`, `terminal`, `reportPath`, `patchId` (reviewers: the change they review), `startedAt`, `endedAt`, `outcome` (`completed | failed | blocked | null`), `verdict` (`pass | fail | null`), `summary`.
+- `Observation`: per unsettled worker, either still running or settled with `outcome`, `verdict`, `summary`. Built from `report.json` plus terminal state by the existing dual-condition rule.
+- `Snapshot`: `mission`, `slices`, unsettled `workers`, their `observations`, `now`.
+- `Effect`: `settle`, `claim`, `startWorker`, `verify`, `merge`, `block`. `block` is the tracer's stand-in for failure handling; 4.2 replaces it with the judge and an Accept Card.
+- Phases inside `decide`, in order: settle, (failures: 4.2), (meter: 4.3), claim, review, merge, (end: 4.4).
+- Review receipts: `report.json` gains `verdict: "pass" | "fail"`. A reviewer passes only with `status: "completed"` and `verdict: "pass"`; anything else is a fail (fail closed).
+- Trace: one JSONL line per applied effect in `<driveDir>/trace.jsonl`: `at`, `step`, `effect`, `result`.
+
+PR #2 adds a generic spawn fence: `herdr.*` runners refuse any cwd at or below a `.herdr-spawn-fence` file, and Captain writes one in `.pi/captains/`. So 4.1b's `hc` worker host must drive `HerdrClient` directly, never through `createHerdrHostedRunner`.
+
+Build split (child turn cap is 40): **4.1a** step core, store table, runner, trace, offline tests with a fake host. **4.1b** `hc` worker host, `pi-fabric-captain run` CLI, live isolated test, speed check.
+
+
+- [ ] Prereq: #2 merged; sketch two step shapes read-only (effects list vs direct calls) and pick
+- [ ] `pi-fabric-captain run <repo> <slug>` runs steps in the foreground until the mission has nothing to do
+- [ ] Claim via `kernel.mayStart`, start the builder template with `hc run --bg --keep --label mission=<slug> --label slice=<id>`, settle on `report.json` plus terminal state (v0.1 rule)
+- [ ] Verify, start one reviewer per required lens from the lens table, record reviews with patch-id, merge via `kernel.mayMerge`
+- [ ] Trace JSONL written
+- [ ] Offline: step tests against fake `hc`; two independent slices and one dependent slice merge in order
+- [ ] Live: isolated `HC_SESSION` and `XDG_*`, toy repo, fake templates that commit and write `report.json`; two slices merged, `main` SHA unchanged
+- [ ] Speed: one step on a 20-slice mission with fake hosts spends under 50 ms in Captain's own work (store reads, deciding, trace); the full step time, including git, is printed but not checked (Q34 A: on CI, git alone took over 500 ms in some steps)
+
+## 4.2 Failures, judge, Accept Cards, notifications (AFK, one HITL box)
+
+- [ ] Judge host: `pi-fabric -p --mode json`; malformed, refused or missing answer means `escalate`; judge runs count toward caps
+- [ ] `kernel.afterFailure` with cause: retry back to pending, split up to depth 2, escalate; security and formal review failures always escalate
+- [ ] Accept Cards as pi-fabric decisions (`pi-fabric decisions list/answer --root <meshRoot>`); every blocked slice has an open card after a step
+- [ ] Law-edit card: answering it sets `lawEditsApproved` for that slice and patch-id only
+- [ ] Missing lens template escalates
+- [ ] Notify command as an argv list; default `omarchy-notification-send -u critical --sticky` with **Open** (`omarchy-launch-terminal-herdr`) and **Keep** actions, fallback `notify-send`; a failing command is logged and the step continues
+- [ ] Pi keeps pause and resume (`captain.pause`, `captain.resume`); the service reads them
+- [ ] HITL QA: you see one card notification and click Open and Keep once
+
+## 4.3 Caps metering and the machine slot pool (AFK)
+
+- [ ] Prereq: settle the deferred question with an isolated test: does `hc run` pass the caller's environment (`PI_CODING_AGENT_SESSION_DIR`) to template terminals? If not, herdr `pi` workers count toward minutes only, and the spec's Deferred note stays
+- [ ] Worker-seconds per running worker per step; tokens from Fabric's ledger (judges) and `pi` session logs; `agy` counts 0 tokens
+- [ ] At a cap no new worker starts; running workers stop at cap plus grace (`kernel.mustStop`); mission pauses with a "raise the cap or end the mission" card
+- [ ] Slot pool in `~/.local/state/pi-fabric-captain/slots.sqlite`, default 8; heartbeat leases via `kernel.mayTakeSlot` and `kernel.leaseExpired`; waiting time is not worker-minutes
+- [ ] Offline: spend never passes cap + grace + one observation across a randomized run; live workers never exceed slots
+
+## 4.4 Rebase path and mission end (AFK)
+
+- [ ] A finished slice that conflicts with the integration branch goes through `kernel.afterConflict`: clean rebase re-verifies and keeps reviews whose patch-id still matches; a conflicted rebase aborts and sends a builder once, then full verify and new reviews
+- [ ] Mission end: every slice merged or dropped-and-accepted, then a final full verify on the integration head
+- [ ] Ready-to-land card: per-slice summary, spend against caps, proof results, integration SHA, diffstat from `main`, the exact `git merge` command
+- [ ] Landed checks `git merge-base --is-ancestor <sha> main` (`kernel.mayCleanUp`), then removes the worktree and `captain/<slug>/*` branches and archives; Discard needs a second confirmation; Keep leaves everything; ending early keeps branches
+
+> 4.1b note: since `29413ef`, `CaptainStore` writes `.pi/captains/.herdr-spawn-fence`, and every `herdr.*` Fabric runner refuses a cwd at or below it. The Captain `hc` host must drive `hc` through `HerdrClient` directly, not through `getAgentRunner("herdr.*")`. Its `observe` must find a worker with no terminal by its `worker: <id>` label, or report it settled failed (contract from `b5f63a8`).
+
+> Carried from the 4.1a re-review (nits, not fixed): a post-merge revert ends `blocked` with `lastError`, not `reverted` (4.2 must tell them apart); `consume` writes the Capy Drive snapshot inside its transaction, so a rollback can leave a stale snapshot until the next write (4.2); the trace can miss a line when the process dies between apply and append, and skipped effects get `ok:false` lines (step 5 trace checker); readiness repeats part of the kernel review rule, but `integrateSlice` still gates every merge through `mayMerge`.
+
+> Carried from the 4.1b review (not fixed): kill a worker that settles while its terminal is still live (OSC `blocked` or `error`) before 4.2 retries a slice, or the old builder can still write into the worktree; an `hc` call that always fails keeps that worker `running` until 4.3 minute caps stop it; the host ignores `readOnly` (the merge gate re-checks HEAD and patch-id, so a reviewer commit blocks rather than merges); a SIGINT during `git merge` in the integration worktree is not verified (4.5, step 5); the live test runs `src/cli.ts` under bun, not `dist/cli.js` under node.
+
+> Carried from the PR #3 security review (not fixed): any worker can overwrite another worker's `report.json` (all run as one user), so a builder could forge a reviewer's `verdict: pass`; bind receipts to the reviewer before 4.2 relies on them. Check at start that `driveDir`, `integrationDir` and worktree paths sit under `.pi/captains/<slug>` (4.5 pre-flight; the integration branch is already derived from the slug). Cap `report.json` reads (a symlink to `/dev/zero` exhausts memory) and read it once per observe. Terminal names truncate to 32 characters, so two workers can collide and fail to start. Verify and post-merge commands come from worker-editable `package.json` and `WORKFLOW.md`; document it in 4.2 or 4.3.
+
+> Carried from the PR #3 code review (not fixed): a crash during `git worktree add` can leave a non-empty folder with no `.git`, or a `.git` with a half-done checkout, and the slice blocks until a human cleans it (stale registrations are now pruned); recover it in the 4.5 pre-flight. `HcWorkerHost.observe` treats any error as `running`, so a bug reads like an `hc` outage; narrow the catch to `hc` call errors. A reviewer that settles after its slice blocked or merged still records an unused review; 4.2 retries should discard it.
+
+## 4.5 systemd service, pre-flight, start from Pi (AFK, one HITL box)
+
+- [ ] `pi-fabric-captain start <repo> <slug>`, `/captain start <slug>`, `captain.start`
+- [ ] Pre-flight refuses: cyclic graph, slice without scope, token or minute cap unset, not Linux, git older than 2.41 (patch-id must count whitespace and file modes), a tool that fails inside the exact unit environment (`systemd-run --user --wait`), unit code inside the mission repo
+- [ ] Unit `pi-fabric-captain@<repo>.service`: pinned absolute tool paths in a fixed `PATH` (`bend` only when the repo has `PROOF.bend`), `EnvironmentFile=-~/.config/pi-fabric-captain/env`, runs from `~/.local/share/pi-fabric-captain/releases/<git-sha>/`
+- [ ] First start shows the unit and asks; non-interactive needs `--yes`; the unit disables itself when no missions remain
+- [ ] Step runs on start, on worker finish, and on a 60 s timer; Captain starts or keeps the pi-fabric daemon alive
+- [ ] After restart: re-read git state and `report.json` before trusting a resumed worker; a worker `hc --keep` can't resume is a failed attempt
+- [ ] `systemd-analyze --user verify` passes on the generated unit; pre-flight refusal tests for each rule
+- [ ] HITL QA: you confirm the first-start unit prompt reads right
+
+## Step 5 and step 6
+
+- Step 5 (AFK): extend `bun run test:herdr` per spec Proof 2 (transient unit, killed worker resumed, cap then grace then stop then card and notification, malformed judge answer escalates), plus `rule.compare` and `gdp-wired/trace` conformance.
+- Step 6 (HITL): the default dogfood mission in the spec, started from Pi, at least 2 hours while you're away. You review the integration branch.
+
+## Not yet proven
+
+- Token counts for herdr `pi` workers (4.3 prereq).
+- `agy` resume after reboot (assumed not; treated as a failed attempt).

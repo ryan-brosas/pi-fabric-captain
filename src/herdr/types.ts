@@ -104,4 +104,6 @@ export interface HerdrReportPayload {
   files?: string[];
   checks?: Array<{ cmd: string; exitCode: number }>;
   blockedReason?: string;
+  /** Reviewers only: the review's verdict. Anything but "pass" or "fail" reads as undefined. */
+  verdict?: "pass" | "fail";
 }

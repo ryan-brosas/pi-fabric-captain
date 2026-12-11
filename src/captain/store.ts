@@ -16,6 +16,7 @@ import {
   writeCapyDrive,
   writeMissionSnapshot,
 } from "./store-schema.js";
+import { type AddWorkerInput, type WorkerSettlement, WorkerTable } from "./store-workers.js";
 import type {
   Caps,
   DecisionCard,
@@ -27,7 +28,10 @@ import type {
   SliceStatus,
   Spend,
   VerifyReceipt,
+  WorkerRecord,
 } from "./types.js";
+
+export type { AddWorkerInput, WorkerSettlement } from "./store-workers.js";
 
 export interface InitMissionInput {
   slug: string;
@@ -80,6 +84,7 @@ export class CaptainStore {
   readonly captainsRoot: string;
   readonly dbPath: string;
   private readonly db: DatabaseSync;
+  private readonly workers: WorkerTable;
 
   constructor(repoRoot: string, dbFileName = "captain.sqlite") {
     this.repoRoot = path.resolve(repoRoot);
@@ -97,6 +102,11 @@ export class CaptainStore {
       this.db.close();
       throw err;
     }
+    this.workers = new WorkerTable(
+      this.db,
+      (slug, kind, payload, sliceId) => this.recordEvent(slug, kind, payload, sliceId),
+      wholeNumber,
+    );
   }
 
   close(): void {
@@ -427,28 +437,25 @@ export class CaptainStore {
     reason: string,
     nextStatus: SliceStatus,
   ): { ok: true; slice: SliceRecord } | { ok: false; reason: string } {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const slice = this.getSlice(missionSlug, sliceId);
-      if (!slice) {
-        this.db.exec("ROLLBACK");
-        return { ok: false, reason: `Unknown slice: ${sliceId}` };
-      }
+    const refused = this.transaction(() => {
+      const current = this.getSlice(missionSlug, sliceId);
+      if (!current) return `Unknown slice: ${sliceId}`;
+      // A stale step (two runs at once) must not undo a merge; only the refinery's revert leaves integrated.
+      if (current.status === "integrated" && nextStatus !== "reverted")
+        return `Slice ${sliceId} is already integrated`;
       this.db
         .prepare(
           "UPDATE slices SET status = ?, last_error = ?, updated_at = ? WHERE mission_slug = ? AND id = ?",
         )
         .run(nextStatus, reason, Date.now(), missionSlug, sliceId);
       this.recordEvent(missionSlug, "slice.released", { reason, nextStatus }, sliceId);
-      this.db.exec("COMMIT");
-      this.writeSnapshot(missionSlug);
-      const updated = this.getSlice(missionSlug, sliceId);
-      if (!updated) return { ok: false, reason: "Failed to reload slice" };
-      return { ok: true, slice: updated };
-    } catch (err) {
-      if (this.db.isTransaction) this.db.exec("ROLLBACK");
-      throw err;
-    }
+      return null;
+    });
+    if (refused) return { ok: false, reason: refused };
+    this.writeSnapshot(missionSlug);
+    const updated = this.getSlice(missionSlug, sliceId);
+    if (!updated) return { ok: false, reason: "Failed to reload slice" };
+    return { ok: true, slice: updated };
   }
 
   markSliceIntegrated(missionSlug: string, sliceId: string, mergeSha: string): SliceRecord {
@@ -462,6 +469,66 @@ export class CaptainStore {
     const updated = this.getSlice(missionSlug, sliceId);
     if (!updated) throw new Error(`Failed to reload slice ${sliceId}`);
     return updated;
+  }
+
+  /** Runs `fn` in one transaction, or inside the caller's transaction when one is open. */
+  transaction<T>(fn: () => T): T {
+    if (this.db.isTransaction) return fn();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const out = fn();
+      this.db.exec("COMMIT");
+      return out;
+    } catch (err) {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /** Counts one more step of a mission and returns its number. */
+  nextStep(slug: string): number {
+    const row = this.db
+      .prepare("UPDATE missions SET steps = steps + 1 WHERE slug = ? RETURNING steps")
+      .get(slug) as { steps: number } | undefined;
+    if (!row) throw new Error(`Unknown mission: ${slug}`);
+    return Number(row.steps);
+  }
+
+  /** Records a builder or reviewer, before its host starts it. It stays unsettled until `settleWorker`. */
+  addWorker(input: AddWorkerInput): WorkerRecord {
+    if (!this.getSlice(input.missionSlug, input.sliceId)) {
+      throw new Error(`Unknown slice: ${input.missionSlug}/${input.sliceId}`);
+    }
+    return this.transaction(() => this.workers.add(input));
+  }
+
+  getWorker(id: string): WorkerRecord | null {
+    return this.workers.get(id);
+  }
+
+  /** Workers of a mission that have not settled, oldest first. */
+  listUnsettledWorkers(missionSlug: string): WorkerRecord[] {
+    return this.workers.list(missionSlug, "unsettled");
+  }
+
+  /** Settled workers of a mission whose result no step has acted on yet, oldest first. */
+  listUnappliedWorkers(missionSlug: string): WorkerRecord[] {
+    return this.workers.list(missionSlug, "unapplied");
+  }
+
+  /** Records the terminal a host started a worker in. A worker gets one terminal. */
+  setWorkerTerminal(id: string, terminal: string): WorkerRecord {
+    return this.transaction(() => this.workers.setTerminal(id, terminal));
+  }
+
+  /** Settles a worker once. Settling an unknown or settled worker throws. */
+  settleWorker(id: string, settlement: WorkerSettlement): WorkerRecord {
+    return this.transaction(() => this.workers.settle(id, settlement));
+  }
+
+  /** Marks a settled worker's result as acted on. Call it in the transaction that acts on it. */
+  markWorkerApplied(id: string, at: number): WorkerRecord {
+    return this.transaction(() => this.workers.markApplied(id, at));
   }
 
   upsertDecision(card: DecisionCard): void {

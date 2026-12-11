@@ -6,6 +6,7 @@ import path from "node:path";
 import type { FabricHostedReporter, FabricHostedRunContext } from "pi-fabric/runners";
 import { getAgentRunner } from "pi-fabric/runners";
 import { createHerdrHostedRunner } from "../src/herdr/runner-factory.js";
+import { buildHerdrTaskPrompt, readHerdrReport } from "../src/herdr/settlement.js";
 import { SPAWN_FENCE_FILE } from "../src/herdr/spawn-fence.js";
 import type { HerdrClient, HerdrEvent, HerdrRunOptions, HerdrTerminalInfo } from "../src/herdr/types.js";
 import { registerHerdrTemplateRunners } from "../src/herdr-runners.js";
@@ -306,5 +307,34 @@ describe("herdr.* FabricHostedRunner", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("herdr report verdict", () => {
+  test("readHerdrReport keeps only an exact pass or fail verdict", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-verdict-"));
+    try {
+      const read = (body: unknown) => {
+        const file = path.join(dir, "report.json");
+        fs.writeFileSync(file, JSON.stringify(body));
+        return readHerdrReport(file);
+      };
+      expect(read({ status: "completed", verdict: "pass" })?.verdict).toBe("pass");
+      expect(read({ status: "completed", verdict: "fail" })?.verdict).toBe("fail");
+      for (const verdict of ["PASS", "ok", true, 1, null]) {
+        expect(read({ status: "completed", verdict })?.verdict).toBeUndefined();
+      }
+      expect(read({ status: "completed" })?.verdict).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the reviewer prompt asks for the verdict; the builder prompt does not", () => {
+    const review = buildHerdrTaskPrompt("Review it", "/tmp/r.json", { readOnly: true, review: true });
+    expect(review).toContain('"verdict":"pass"|"fail"');
+    expect(review).toContain("A receipt without a verdict counts as a fail.");
+    expect(review).toContain("Read-only enforcement is active");
+    expect(buildHerdrTaskPrompt("Build it", "/tmp/b.json")).not.toContain("verdict");
   });
 });

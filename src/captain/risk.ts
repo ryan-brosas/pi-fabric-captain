@@ -4,16 +4,19 @@ import type { RiskClassification } from "./types.js";
 const SECURITY_PATH_PATTERN =
   /(?:^|\/)(?:auth|login|session|token|jwt|oauth|secret|crypto|password|key|middleware|rbac|permission|billing|stripe|payment|webhook|sql|migration|schema|security|policy|sandbox|eval|exec)/i;
 
-/** Code that keeps workers in bounds: the service-only actions, the spawn fence and the runners that honor it. */
+/**
+ * Code that keeps workers in bounds: the service-only actions, the spawn fence, the runners that honor it,
+ * the hc client and worker host, report.json parsing, and the `run` entry point.
+ */
 const BOUNDARY_PATH_PATTERN =
-  /(?:^|\/)(?:captain\/provider|herdr\/spawn-fence|herdr\/runner-factory|herdr-runners)\.ts$/;
+  /(?:^|\/)(?:captain\/provider|captain\/step\/hc-host|herdr\/spawn-fence|herdr\/runner-factory|herdr\/settlement|herdr\/hc-client|herdr-runners|src\/cli)\.ts$/;
 
 /**
  * Bend and law files, Captain's own gate code (kernel wrapper, compiled kernel, proof gate, lens table,
- * caps, scope leases, the store's claims and transitions, the merge gate), and stateful names.
+ * caps, scope leases, the store's claims and transitions, the merge gate, the step core), and stateful names.
  */
 const FORMAL_PATH_PATTERN =
-  /(?:\.bend$|\.laws\.ts$|(?:^|\/)kernel(?:\.d)?\.m?[jt]s$|(?:^|\/)check-kernel\.ts$|(?:^|\/)captain\/(?:risk|caps|scope|store|git-refinery)\.ts$|(?:^|\/).*(?:quota|budget|rate[-_]?limit|ledger|state[-_]?machine))/i;
+  /(?:\.bend$|\.laws\.ts$|(?:^|\/)kernel(?:\.d)?\.m?[jt]s$|(?:^|\/)check-kernel\.ts$|(?:^|\/)captain\/(?:risk|caps|scope|store|store-workers|git-refinery|step\/decide|step\/runner)\.ts$|(?:^|\/).*(?:quota|budget|rate[-_]?limit|ledger|state[-_]?machine))/i;
 
 const LAW_PATH_PATTERN = /(?:^|\/)(?:SPEC|LAWS)\.bend$|(?:^|\/)laws\/[^/]+\.laws\.ts$/;
 

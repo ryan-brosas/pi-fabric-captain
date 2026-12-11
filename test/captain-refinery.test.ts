@@ -105,7 +105,10 @@ describe("Captain risk classification and lens table", () => {
       "src/captain/caps.ts",
       "src/captain/scope.ts",
       "src/captain/store.ts",
+      "src/captain/store-workers.ts",
       "src/captain/git-refinery.ts",
+      "src/captain/step/decide.ts",
+      "src/captain/step/runner.ts",
     ];
     for (const file of gateFiles) expect(classifyRisk([file], 10).lenses).toContain("law-guard");
     expect(classifyRisk(["src/app/main.ts"], 10).lenses).toEqual(["reviewer"]);
@@ -118,9 +121,13 @@ describe("Captain risk classification and lens table", () => {
       "src/herdr/spawn-fence.ts",
       "src/herdr/runner-factory.ts",
       "src/herdr-runners.ts",
+      "src/captain/step/hc-host.ts",
+      "src/cli.ts",
+      "src/herdr/settlement.ts",
+      "src/herdr/hc-client.ts",
     ];
     for (const file of boundary) expect(classifyRisk([file], 10).lenses).toContain("security-reviewer");
-    expect(classifyRisk(["src/herdr/settlement.ts"], 10).lenses).toEqual(["reviewer"]);
+    expect(classifyRisk(["src/herdr/types.ts"], 10).lenses).toEqual(["reviewer"]);
   });
 
   test("parses git versions for the 2.41 floor", () => {
@@ -139,6 +146,10 @@ describe("Captain risk classification and lens table", () => {
     expect(refKind(m, "captain/other/slice/s1")).toBe("other");
     expect(refKind(m, "captain/ship/slice/")).toBe("other");
     expect(refKind(m, "slice/ship/s1")).toBe("other");
+    // The integration branch comes from the slug, never from a stored row that may be corrupt or edited.
+    const edited = { ...m, integrationBranch: "release" };
+    expect(refKind(edited, "release")).toBe("other");
+    expect(refKind(edited, "captain/ship/integration")).toBe("integration");
   });
 });
 

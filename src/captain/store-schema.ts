@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { LENSES } from "./kernel.js";
 import type {
   DecisionCard,
   MissionRecord,
@@ -10,6 +11,7 @@ import type {
   SliceRecord,
   SliceStatus,
   VerifyReceipt,
+  WorkerRecord,
 } from "./types.js";
 
 export const SCHEMA_VERSION = 2;
@@ -86,6 +88,7 @@ export function openCaptainDb(db: DatabaseSync, dbPath: string): void {
 }
 
 function createSchema(db: DatabaseSync): void {
+  const roles = ["builder", ...LENSES].map((r) => `'${r}'`).join(", ");
   db.exec(`
     CREATE TABLE missions (
       slug TEXT PRIMARY KEY,
@@ -105,6 +108,7 @@ function createSchema(db: DatabaseSync): void {
       worker_seconds INTEGER NOT NULL DEFAULT 0,
       spent_dollar_cents INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'active',
+      steps INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
@@ -149,6 +153,26 @@ function createSchema(db: DatabaseSync): void {
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
+
+    CREATE TABLE workers (
+      id TEXT PRIMARY KEY,
+      mission_slug TEXT NOT NULL REFERENCES missions(slug) ON DELETE CASCADE,
+      slice_id TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN (${roles})),
+      terminal TEXT,
+      report_path TEXT NOT NULL,
+      patch_id TEXT,
+      started_at INTEGER NOT NULL,
+      ended_at INTEGER,
+      outcome TEXT CHECK (outcome IN ('completed', 'failed', 'blocked')),
+      verdict TEXT CHECK (verdict IN ('pass', 'fail')),
+      summary TEXT,
+      applied_at INTEGER,
+      CHECK ((ended_at IS NULL) = (outcome IS NULL)),
+      CHECK (applied_at IS NULL OR ended_at IS NOT NULL),
+      FOREIGN KEY (mission_slug, slice_id) REFERENCES slices (mission_slug, id) ON DELETE CASCADE
+    );
+    CREATE INDEX workers_open ON workers (mission_slug, ended_at, applied_at);
 
     CREATE TABLE events (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -214,6 +238,26 @@ export function rowToSlice(row: Record<string, unknown>): SliceRecord {
     lastError: typeof row.last_error === "string" ? row.last_error : null,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
+  };
+}
+
+const optStr = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
+export function rowToWorker(row: Record<string, unknown>): WorkerRecord {
+  return {
+    id: String(row.id),
+    missionSlug: String(row.mission_slug),
+    sliceId: String(row.slice_id),
+    role: String(row.role) as WorkerRecord["role"],
+    terminal: optStr(row.terminal),
+    reportPath: String(row.report_path),
+    patchId: optStr(row.patch_id),
+    startedAt: Number(row.started_at),
+    endedAt: optNum(row.ended_at),
+    outcome: optStr(row.outcome) as WorkerRecord["outcome"],
+    verdict: optStr(row.verdict) as WorkerRecord["verdict"],
+    summary: optStr(row.summary),
+    appliedAt: optNum(row.applied_at),
   };
 }
 

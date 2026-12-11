@@ -1,0 +1,302 @@
+import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { HcWorkerHost } from "../src/captain/step/hc-host.js";
+import type { WorkerStartRequest } from "../src/captain/step/types.js";
+import type { HerdrClient, HerdrRunOptions, HerdrRunResult, HerdrTerminalInfo } from "../src/herdr/types.js";
+import { worker } from "./step-fixtures.js";
+
+const unused = async (): Promise<never> => {
+  throw new Error("not used by the hc host");
+};
+
+/** An in-memory `hc`: terminals by address, label filters, and kill that throws on a gone terminal. */
+class FakeHerdrClient implements HerdrClient {
+  readonly terminals = new Map<string, HerdrTerminalInfo>();
+  readonly runs: HerdrRunOptions[] = [];
+  readonly killed: string[] = [];
+  firstMessageSent: boolean | undefined = true;
+  /** The terminal ends on its own just before `kill` reaches it. */
+  exitBeforeKill = false;
+
+  add(address: string, info: Partial<HerdrTerminalInfo> = {}): void {
+    this.terminals.set(address, {
+      address,
+      id: address,
+      state: "live",
+      status: "working",
+      labels: {},
+      ...info,
+    });
+  }
+
+  async run(options: HerdrRunOptions): Promise<HerdrRunResult> {
+    this.runs.push(options);
+    const address = `t${this.runs.length}`;
+    this.add(address, { name: options.name, labels: { ...options.labels } });
+    return { address, id: address, firstMessageSent: this.firstMessageSent, firstMessageReason: "not ready" };
+  }
+
+  async get(target: string): Promise<HerdrTerminalInfo | null> {
+    return this.terminals.get(target) ?? null;
+  }
+
+  async ls(options?: { all?: boolean; labels?: Record<string, string> }): Promise<HerdrTerminalInfo[]> {
+    const want = Object.entries(options?.labels ?? {});
+    return [...this.terminals.values()].filter((t) => want.every(([k, v]) => t.labels[k] === v));
+  }
+
+  async read(): Promise<string> {
+    return "screen tail";
+  }
+
+  async kill(target: string): Promise<void> {
+    const t = this.terminals.get(target);
+    if (this.exitBeforeKill && t) t.state = "exited";
+    if (t?.state !== "live") throw new Error(`hc kill failed: ${target} not_found`);
+    this.killed.push(target);
+    t.state = "exited";
+  }
+
+  send = unused;
+  interrupt = unused;
+  keys = unused;
+  rm = unused;
+  label = unused;
+  templates = unused;
+  machines = unused;
+  subscribeEvents(): () => void {
+    throw new Error("not used by the hc host");
+  }
+}
+
+function setup() {
+  const client = new FakeHerdrClient();
+  const host = new HcWorkerHost({ client });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "captain-hc-host-"));
+  const report = (id: string, body?: Record<string, unknown>): string => {
+    const file = path.join(dir, id, "report.json");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (body) fs.writeFileSync(file, JSON.stringify(body));
+    return file;
+  };
+  return { client, host, report };
+}
+
+const request: WorkerStartRequest = {
+  missionSlug: "m",
+  sliceId: "a",
+  role: "reviewer",
+  template: "reviewer",
+  cwd: "/repo/.pi/captains/m/worktrees/a",
+  prompt: "Review slice a",
+  reportPath: "/drive/workers/w1/report.json",
+  labels: { mission: "m", slice: "a", role: "reviewer", worker: "w1" },
+  readOnly: true,
+};
+
+describe("hc worker host", () => {
+  test("start runs the template with its task in the worktree, in the background, kept, with the worker labels", async () => {
+    const { client, host } = setup();
+    expect(await host.start(request)).toEqual({ terminal: "t1" });
+    const run = client.runs[0] as HerdrRunOptions;
+    expect(run.argv).toEqual(["reviewer", "Review slice a"]);
+    expect(run.cwd).toBe(request.cwd);
+    expect(run.labels).toEqual({ mission: "m", slice: "a", role: "reviewer", worker: "w1" });
+    expect([run.background, run.keep, run.noParent, run.outliveParent, run.noNotify]).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(run.name).toMatch(/^[a-z0-9_-]{1,32}$/);
+  });
+
+  test("a terminal that did not take its task is stopped and start throws", async () => {
+    const { client, host } = setup();
+    client.firstMessageSent = false;
+    await expect(host.start(request)).rejects.toThrow("did not take its task");
+    expect(client.killed).toEqual(["t1"]);
+  });
+
+  test("settles on report.json plus terminal state", async () => {
+    const { client, host, report } = setup();
+    const pass = { status: "completed", verdict: "pass", summary: "looks good" };
+    client.add("working", { status: "working" });
+    client.add("idle-no-report", { status: "idle" });
+    client.add("idle-pass", { status: "idle" });
+    client.add("exited-pass", { state: "exited", status: null, exitCode: 0 });
+    client.add("exited-bad-code", { state: "exited", status: null, exitCode: 2 });
+    client.add("exited-no-report", { state: "exited", status: null, exitCode: 0 });
+    client.add("asks", { status: "blocked" });
+    client.add("error", { status: "error" });
+    client.add("blocked-report", { status: "idle" });
+    const ws = [
+      worker("w1", "a", "builder", null, { terminal: "working", reportPath: report("w1", pass) }),
+      worker("w2", "a", "builder", null, { terminal: "idle-no-report", reportPath: report("w2") }),
+      worker("w3", "a", "reviewer", "p1", { terminal: "idle-pass", reportPath: report("w3", pass) }),
+      worker("w4", "a", "reviewer", "p1", { terminal: "exited-pass", reportPath: report("w4", pass) }),
+      worker("w5", "a", "reviewer", "p1", { terminal: "exited-bad-code", reportPath: report("w5", pass) }),
+      worker("w6", "a", "builder", null, { terminal: "exited-no-report", reportPath: report("w6") }),
+      worker("w7", "a", "builder", null, { terminal: "asks", reportPath: report("w7") }),
+      worker("w8", "a", "builder", null, { terminal: "error", reportPath: report("w8") }),
+      worker("w9", "a", "builder", null, {
+        terminal: "blocked-report",
+        reportPath: report("w9", { status: "blocked", summary: "needs a key" }),
+      }),
+    ];
+    const seen = (await host.observe(ws)).map((o) =>
+      o.state === "running" ? [o.workerId, "running"] : [o.workerId, o.outcome, o.verdict],
+    );
+    expect(seen).toEqual([
+      ["w1", "running"],
+      ["w2", "running"],
+      ["w3", "completed", "pass"],
+      ["w4", "completed", "pass"],
+      ["w5", "failed", "pass"],
+      ["w6", "failed", null],
+      ["w7", "blocked", null],
+      ["w8", "failed", null],
+      ["w9", "blocked", null],
+    ]);
+  });
+
+  test("a builder settles completed only when report.json says status completed", async () => {
+    const { client, host, report } = setup();
+    client.add("done", { state: "exited", status: null, exitCode: 0 });
+    const raw = (id: string, text: string): string => {
+      const file = report(id);
+      fs.writeFileSync(file, text);
+      return file;
+    };
+    const obs = await host.observe([
+      worker("w1", "a", "builder", null, { terminal: "done", reportPath: report("w1", {}) }),
+      worker("w2", "a", "builder", null, { terminal: "done", reportPath: raw("w2", "I gave up") }),
+      worker("w3", "a", "builder", null, {
+        terminal: "done",
+        reportPath: report("w3", { status: "failure" }),
+      }),
+      worker("w4", "a", "builder", null, {
+        terminal: "done",
+        reportPath: report("w4", { status: "completed" }),
+      }),
+    ]);
+    expect(obs.map((o) => (o.state === "settled" ? o.outcome : o.state))).toEqual([
+      "failed",
+      "failed",
+      "failed",
+      "completed",
+    ]);
+  });
+
+  test("a live terminal at done without report.json settles failed after the grace period", async () => {
+    const client = new FakeHerdrClient();
+    let clock = 1_000;
+    const host = new HcWorkerHost({ client, doneGraceMs: 2_500, now: () => clock });
+    const { report } = setup();
+    client.add("done", { status: "done" });
+    client.add("done-with-report", { status: "done" });
+    const ws = [
+      worker("w1", "a", "builder", null, { terminal: "done", reportPath: report("w1") }),
+      worker("w2", "a", "builder", null, {
+        terminal: "done-with-report",
+        reportPath: report("w2", { status: "completed", summary: "built" }),
+      }),
+    ];
+    const first = await host.observe(ws);
+    expect(first[0]).toEqual({ workerId: "w1", state: "running" });
+    expect(first[1]).toMatchObject({ workerId: "w2", state: "settled", outcome: "completed" });
+    clock += 2_499;
+    expect((await host.observe([ws[0] as never]))[0]).toEqual({ workerId: "w1", state: "running" });
+    clock += 1;
+    expect((await host.observe([ws[0] as never]))[0]).toMatchObject({
+      workerId: "w1",
+      state: "settled",
+      outcome: "failed",
+      summary: "Ended without report.json: screen tail",
+    });
+  });
+
+  test("a failed hc call leaves that worker running for the next step", async () => {
+    const { client, host, report } = setup();
+    client.add("ok", { state: "exited", status: null, exitCode: 0 });
+    client.get = async (target: string) => {
+      if (target === "flaky") throw new Error("hc get timed out");
+      return client.terminals.get(target) ?? null;
+    };
+    client.ls = async () => {
+      throw new Error("hc ls timed out");
+    };
+    const obs = await host.observe([
+      worker("w1", "a", "builder", null, { terminal: "flaky", reportPath: report("w1") }),
+      worker("w2", "a", "builder", null, { terminal: null, reportPath: report("w2") }),
+      worker("w3", "a", "builder", null, {
+        terminal: "ok",
+        reportPath: report("w3", { status: "completed" }),
+      }),
+    ]);
+    expect(obs).toEqual([
+      { workerId: "w1", state: "running" },
+      { workerId: "w2", state: "running" },
+      expect.objectContaining({ workerId: "w3", state: "settled", outcome: "completed" }),
+    ]);
+  });
+
+  test("a gone terminal settles failed without a report, and by its report with one", async () => {
+    const { host, report } = setup();
+    const [noReport, withReport] = await host.observe([
+      worker("w1", "a", "builder", null, { terminal: "gone", reportPath: report("w1") }),
+      worker("w2", "a", "builder", null, {
+        terminal: "gone",
+        reportPath: report("w2", { status: "completed", summary: "built" }),
+      }),
+    ]);
+    expect(noReport).toMatchObject({ workerId: "w1", state: "settled", outcome: "failed" });
+    expect(withReport).toMatchObject({
+      workerId: "w2",
+      state: "settled",
+      outcome: "completed",
+      summary: "built",
+    });
+  });
+
+  test("a worker recorded without a terminal is found by its worker label, or settles failed", async () => {
+    const { client, host, report } = setup();
+    await host.start(request);
+    client.add("other", { labels: { worker: "w9" } });
+    const obs = await host.observe([
+      worker("w1", "a", "reviewer", "p1", { terminal: null, reportPath: report("w1") }),
+      worker("w2", "a", "builder", null, { terminal: null, reportPath: report("w2") }),
+    ]);
+    expect(obs[0]).toEqual({ workerId: "w1", state: "running", terminal: "t1" });
+    expect(obs[1]).toMatchObject({ workerId: "w2", state: "settled", outcome: "failed", verdict: null });
+  });
+
+  test("stop kills that terminal only, and a gone or ended terminal stops quietly", async () => {
+    const { client, host } = setup();
+    client.add("live");
+    client.add("bystander");
+    client.add("ended", { state: "exited" });
+    await host.stop("live");
+    expect(client.killed).toEqual(["live"]);
+    await host.stop("live");
+    await host.stop("ended");
+    await host.stop("gone");
+    client.add("racing");
+    client.exitBeforeKill = true;
+    await host.stop("racing");
+    expect(client.killed).toEqual(["live"]);
+    expect(client.terminals.get("bystander")?.state).toBe("live");
+  });
+
+  test("stop throws when kill fails and the terminal is still live", async () => {
+    const { client, host } = setup();
+    client.add("stuck");
+    client.kill = async () => {
+      throw new Error("hc kill failed: timeout");
+    };
+    await expect(host.stop("stuck")).rejects.toThrow("timeout");
+  });
+});

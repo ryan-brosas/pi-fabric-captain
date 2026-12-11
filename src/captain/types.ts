@@ -76,6 +76,31 @@ export interface ReviewVerdict {
   recordedAt: number;
 }
 
+/** Who a worker is: the slice's builder, or a reviewer for one lens. */
+export type Role = "builder" | Lens;
+export type WorkerOutcome = "completed" | "failed" | "blocked";
+export type WorkerVerdict = "pass" | "fail";
+
+/** One builder or reviewer run. It is unsettled until `endedAt` is set. */
+export interface WorkerRecord {
+  id: string;
+  missionSlug: string;
+  sliceId: string;
+  role: Role;
+  /** Null from when the worker is recorded until its host reports the terminal it started. */
+  terminal: string | null;
+  reportPath: string;
+  /** Reviewers: the patch-id of the change they review. Builders: null. */
+  patchId: string | null;
+  startedAt: number;
+  endedAt: number | null;
+  outcome: WorkerOutcome | null;
+  verdict: WorkerVerdict | null;
+  summary: string | null;
+  /** When a step acted on the settled result; null until then. */
+  appliedAt: number | null;
+}
+
 export interface SliceRecord {
   missionSlug: string;
   id: string;

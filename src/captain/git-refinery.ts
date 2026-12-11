@@ -23,15 +23,15 @@ function tryGit(cwd: string, args: string[]): { ok: boolean; stdout: string; std
   };
 }
 
-/** Classifies a branch name before Captain writes it. */
-export function refKind(
-  mission: Pick<MissionRecord, "slug" | "baseBranch" | "integrationBranch">,
-  ref: string,
-): RefKind {
+/**
+ * Classifies a branch name before Captain writes it. The integration branch is derived from the slug,
+ * not read from the store, so a corrupt or edited mission row can't point a merge at another branch.
+ */
+export function refKind(mission: Pick<MissionRecord, "slug" | "baseBranch">, ref: string): RefKind {
   const name = ref.replace(/^refs\/heads\//, "");
   const slicePrefix = `captain/${mission.slug}/slice/`;
   if (name === mission.baseBranch || name === "main" || name === "master") return "main";
-  if (name === mission.integrationBranch) return "integration";
+  if (name === `captain/${mission.slug}/integration`) return "integration";
   if (name.startsWith(slicePrefix) && name.length > slicePrefix.length) return "slice";
   return "other";
 }
@@ -223,6 +223,9 @@ export function prepareSliceWorktree(
 
   if (!fs.existsSync(path.join(worktreePath, ".git"))) {
     fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
+    // A worktree folder deleted by hand or lost in a crash is still registered with git, which refuses
+    // to add it again. Drop registrations whose folder is gone.
+    tryGit(mission.repoRoot, ["worktree", "prune"]);
     const branchExists = tryGit(mission.repoRoot, [
       "show-ref",
       "--verify",
