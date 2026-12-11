@@ -2,7 +2,9 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { clip, gdpFaults, type ProofFault, readGdpReport } from "./gdp-report.js";
 import { type GroupRun, runInGroup } from "./process-group.js";
+export type { ProofFault } from "./gdp-report.js";
 import { gdpWiredTool, repoGdpWired, resolveTools, toolHomeDirs } from "./service/tools.js";
 import type { ProofLens, ProofReceipt, ProofTool } from "./types.js";
 
@@ -72,9 +74,39 @@ export const LAW_RULES: readonly LawRule[] = [
 /** Every extension gdp-wired 0.66.0 reads, as `git grep` pathspecs. */
 export const LAW_FILES: readonly string[] = LAW_RULES.flatMap((r) => r.files);
 
-const LAW_EXTS = new Set(LAW_FILES.map((f) => f.slice(1)));
-/** True when `file` has an extension gdp-wired reads (`LAW_FILES`), so it can hold or feed a law. */
-export const lawSource = (file: string): boolean => LAW_EXTS.has(path.extname(file));
+/**
+ * Extensions gdp-wired 0.66.0 reads while it checks a law but never takes as a target (`LAW_FILES`):
+ * - TS/JS: `relativeImports` (`cli.js`) reads an import by its exact path, or with `.jsx` or `.cjs` dropped.
+ * - C/C++: the reader and the harness compile the target with clang, so every `#include`d header comes with it.
+ * - Go: the reader's `build.ImportDir` and the harness's `go build` take a package's cgo files.
+ * - Ruby: `rb/reader.rb` reads the `*.gemspec` beside the code.
+ */
+export const LAW_READ_EXTS: readonly string[] = [
+  ...["cts", "cjs", "jsx"],
+  ...["hh", "hxx", "h++", "hp", "H", "inl", "inc", "ipp", "tpp", "tcc", "txx", "ixx", "def"],
+  ...["C", "c++", "cp", "CPP"],
+  ...["s", "S", "sx", "m", "mm", "f", "F", "for", "f90", "swig", "swigcxx", "syso"],
+  "gemspec",
+];
+
+/**
+ * Files gdp-wired 0.66.0, or the build it runs, reads by name while it checks a law: `configFor`'s option
+ * holders, the markers `targetsOf` and its readers find a root by, and the manifests `go`, `cargo`, Bundler
+ * and clang (`compile_commands.json`) read.
+ */
+export const LAW_READ_NAMES: readonly string[] = [
+  ...["gdp.toml", "pyproject.toml", "package.json", "setup.cfg", "foundry.toml", "compile_commands.json"],
+  ...["Cargo.toml", "Cargo.lock", "go.mod", "go.sum", "go.work", "go.work.sum", "Gemfile", "Gemfile.lock"],
+];
+
+const READ_EXTS = new Set([...LAW_FILES.map((f) => f.slice(1)), ...LAW_READ_EXTS.map((e) => `.${e}`)]);
+const READ_NAMES = new Set(LAW_READ_NAMES);
+/**
+ * True when gdp-wired can read `file` while it checks a law: a target (`LAW_FILES`), a file a target pulls in
+ * (`LAW_READ_EXTS`), or one it reads by name (`LAW_READ_NAMES`). A change to one checks every law (Q46 A).
+ */
+export const lawSource = (file: string): boolean =>
+  READ_EXTS.has(path.extname(file)) || READ_NAMES.has(path.basename(file));
 
 /**
  * The `git grep` argvs (after `git`) for law lines, one per `LAW_RULES` entry, at `rev` or, when null, in
@@ -121,6 +153,8 @@ export interface ProofOptions {
 export const PROOF_TIMEOUT_MS = 600_000;
 export const PROOF_KILL_GRACE_MS = 5_000;
 export const PROOF_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
+/** gdp-wired's `--json` report holds every law's search and assumptions, so its cap is larger. */
+export const GDP_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 
 /** Every `PROOF.bend` git tracks in the worktree. Throws when git fails, so a verify can't skip the check. */
 export function trackedProofs(worktree: string): string[] {
@@ -259,17 +293,61 @@ function command(plan: ProofPlan, worktree: string, repoRoot: string, env: NodeJ
   const tool = gdpWiredTool(repoRoot, searchPath);
   if (!tool) return { missing: `gdp-wired not found in ${path.dirname(repoGdpWired(repoRoot))} or on PATH` };
   const files = plan.files.map((f) => path.join(worktree, f));
-  return { argv: [tool, "check", ...files, "--no-propose"], cwd: worktree, env };
+  return { argv: [tool, "check", ...files, "--no-propose", "--json"], cwd: worktree, env };
 }
 
-/** Why a finished check failed, or null when it passed: a zero exit, and for bend `ALL PROOFS CHECK` too. */
-function failure(plan: ProofPlan, r: GroupRun): string | null {
-  if (r.stopped) return r.stopped;
-  if (r.signal) return `killed by ${r.signal}`;
-  if (r.exitCode !== 0) return `exited ${r.exitCode ?? "by a signal"}`;
-  if (plan.tool === "bend" && !r.output.includes(PROOF_PASS)) return `did not print ${PROOF_PASS}`;
-  return null;
+/** At most five faults, then how many more: a card names what failed, not every file checked. */
+const listFaults = (faults: readonly ProofFault[]): string =>
+  [
+    ...faults.slice(0, 5).map((f) => f.text),
+    ...(faults.length > 5 ? [`and ${faults.length - 5} more`] : []),
+  ].join("; ");
+
+/** Why a check failed (null when it passed), and what it found wrong. */
+interface Verdict {
+  reason: string | null;
+  faults: ProofFault[];
 }
+
+/**
+ * A check passes on a zero exit, for bend with `ALL PROOFS CHECK` printed, and for gdp-wired with its
+ * `--json` report read and every planned law file's laws (`want`) read and proven by it: gdp-wired exits
+ * 0 on a file it read no law from (a `working-tree-encoding` its reader can't parse, a law outside what
+ * its target reads) (4.6 MF6). Exit 2 is gdp-wired not able to check, with why.
+ */
+function verdict(plan: ProofPlan, r: GroupRun, worktree: string, want: (f: string) => number): Verdict {
+  const plain = (reason: string): Verdict => ({
+    reason,
+    faults: [{ key: `${plan.tool}:${reason}`, text: reason }],
+  });
+  if (r.stopped) return plain(r.stopped);
+  if (r.signal) return plain(`killed by ${r.signal}`);
+  if (plan.tool === "bend") {
+    if (r.exitCode !== 0) return plain(`exited ${r.exitCode ?? "by a signal"}`);
+    return r.output.includes(PROOF_PASS)
+      ? { reason: null, faults: [] }
+      : plain(`did not print ${PROOF_PASS}`);
+  }
+  const report = readGdpReport(r.output);
+  const faults = report ? gdpFaults(report, worktree, plan.files, want) : [];
+  const said = faults.length > 0 ? listFaults(faults) : null;
+  if (r.exitCode === 2) {
+    const last = r.output.trim().split("\n").at(-1) ?? "";
+    const why = said ?? (report ? "no reason given" : clipLine(last));
+    return {
+      reason: `gdp-wired could not run (exited 2): ${why}`,
+      faults: said ? faults : plain(why).faults,
+    };
+  }
+  if (r.exitCode !== 0) {
+    const base = `exited ${r.exitCode ?? "by a signal"}`;
+    return said ? { reason: `${base}: ${said}`, faults } : plain(base);
+  }
+  if (!report) return plain("exited 0 but printed no gdp-wired --json report");
+  return said ? { reason: `exited 0 but ${said}`, faults } : { reason: null, faults: [] };
+}
+
+const clipLine = (s: string): string => clip(s) || "no output";
 
 export interface ProofContext {
   worktree: string;
@@ -280,16 +358,33 @@ export interface ProofContext {
   options?: ProofOptions;
 }
 
+/** A check's receipt, and what it found wrong (empty when it passed). */
+export interface ProofRun {
+  receipt: ProofReceipt;
+  faults: ProofFault[];
+}
+
 /** Runs each planned check in turn and returns what each did. A check that can't run fails. */
 export async function runProofs(plans: readonly ProofPlan[], ctx: ProofContext): Promise<ProofReceipt[]> {
+  return (await checkProofs(plans, ctx)).map((r) => r.receipt);
+}
+
+/**
+ * `runProofs`, with each check's faults. A gdp-wired check wants each law file's law lines at HEAD
+ * (`lawLines`), at least one, read by gdp-wired.
+ */
+export async function checkProofs(plans: readonly ProofPlan[], ctx: ProofContext): Promise<ProofRun[]> {
   const o = ctx.options ?? {};
-  const limits = {
-    timeoutMs: o.timeoutMs ?? PROOF_TIMEOUT_MS,
-    killGraceMs: o.killGraceMs ?? PROOF_KILL_GRACE_MS,
-    maxOutputBytes: o.maxOutputBytes ?? PROOF_MAX_OUTPUT_BYTES,
-  };
-  const receipts: ProofReceipt[] = [];
+  const counts = plans.some((p) => p.tool === "gdp-wired") ? lawLines(ctx.worktree, "HEAD") : new Map();
+  const want = (f: string) => Math.max(1, counts.get(f)?.length ?? 0);
+  const runs: ProofRun[] = [];
   for (const [i, plan] of plans.entries()) {
+    const limits = {
+      timeoutMs: o.timeoutMs ?? PROOF_TIMEOUT_MS,
+      killGraceMs: o.killGraceMs ?? PROOF_KILL_GRACE_MS,
+      maxOutputBytes:
+        o.maxOutputBytes ?? (plan.tool === "gdp-wired" ? GDP_MAX_OUTPUT_BYTES : PROOF_MAX_OUTPUT_BYTES),
+    };
     const logPath = `${ctx.logPrefix}-${i + 1}.log`;
     fs.mkdirSync(path.dirname(logPath), { recursive: true });
     const started = Date.now();
@@ -298,7 +393,7 @@ export async function runProofs(plans: readonly ProofPlan[], ctx: ProofContext):
       "missing" in cmd
         ? { exitCode: null, signal: null, output: "", stopped: cmd.missing }
         : await runInGroup(cmd, limits);
-    const reason = failure(plan, r);
+    const { reason, faults } = verdict(plan, r, ctx.worktree, want);
     const argv = "missing" in cmd ? null : cmd.argv;
     const durationMs = Date.now() - started;
     const head = [
@@ -312,7 +407,7 @@ export async function runProofs(plans: readonly ProofPlan[], ctx: ProofContext):
       "utf8",
     );
     const { tool, lens, files } = plan;
-    receipts.push({
+    const receipt: ProofReceipt = {
       tool,
       lens,
       files,
@@ -322,7 +417,8 @@ export async function runProofs(plans: readonly ProofPlan[], ctx: ProofContext):
       reason,
       logPath,
       durationMs,
-    });
+    };
+    runs.push({ receipt, faults: reason === null ? [] : faults });
   }
-  return receipts;
+  return runs;
 }

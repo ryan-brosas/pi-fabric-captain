@@ -4,7 +4,8 @@ import path from "node:path";
 import { unsafeBelow } from "./fs-paths.js";
 import { LENSES, mayMerge, mayWrite, mergeTarget, type RefKind } from "./kernel.js";
 import { type GroupLimits, runInGroup } from "./process-group.js";
-import { lawEdits, type ProofOptions, planProofs, runProofs } from "./proof-check.js";
+import { blameIntegration } from "./proof-blame.js";
+import { checkProofs, lawEdits, type ProofOptions, planProofs } from "./proof-check.js";
 import { classifyRisk } from "./risk.js";
 import { fileList } from "./step/rebase.js";
 import type { CaptainStore } from "./store.js";
@@ -354,16 +355,30 @@ export async function verifySlice(
     }
   }
 
-  // Proofs run even when a command failed: a failed proof escalates, which a human must see.
-  const proofs =
+  // Proofs run even when a command failed: a failed proof escalates, which a human must see. A failed one
+  // runs once more at the base, so its reason says what already failed there (MF7).
+  const proof = {
+    repoRoot: mission.repoRoot,
+    logPrefix: path.join(mission.driveDir, "artifacts", `${sliceId}-proof`),
+    options: options?.proof,
+  };
+  const runs =
     dirty || empty
       ? []
-      : await runProofs(planProofs(slice.worktreePath, changedFiles, risk.bend), {
+      : await checkProofs(planProofs(slice.worktreePath, changedFiles, risk.bend), {
+          ...proof,
           worktree: slice.worktreePath,
-          repoRoot: mission.repoRoot,
-          logPrefix: path.join(mission.driveDir, "artifacts", `${sliceId}-proof`),
-          options: options?.proof,
         });
+  const baseDir = path.join(mission.driveDir, "proof-base", sliceId);
+  const bendTouched = risk.bend;
+  const proofs = await blameIntegration(runs, {
+    worktree: slice.worktreePath,
+    base,
+    baseDir,
+    changedFiles,
+    bendTouched,
+    proof,
+  });
   const passed = !dirty && !empty && receipts.every((r) => r.exitCode === 0) && proofs.every((p) => p.passed);
   const receipt: VerifyReceipt = {
     headSha,

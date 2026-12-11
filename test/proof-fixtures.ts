@@ -6,7 +6,8 @@ import type { ProofOptions } from "../src/captain/proof-check.js";
 
 /**
  * Fake `bend`, `lean` and `gdp-wired` in a temp folder. Each reads its mode from `<bin>/<tool>.mode` and
- * appends its argv to `<bin>/<tool>.args`.
+ * appends its argv to `<bin>/<tool>.args`. A passing `gdp-wired` prints a `--json` report with one proven law
+ * per line of each file that holds `gdp:` or a law annotation.
  */
 export const FAKE = `#!/bin/sh
 bin=$(dirname "$0"); tool=$(basename "$0")
@@ -14,11 +15,22 @@ echo "$@" >> "$bin/$tool.args"
 echo "telemetry=$BEND_NO_TELEMETRY" >> "$bin/$tool.args"
 echo "path=$PATH" >> "$bin/$tool.args"
 mode=$(cat "$bin/$tool.mode" 2>/dev/null || echo pass)
+if [ "$tool" = gdp-wired ] && [ "$mode" = pass ]; then
+  printf '{\n"rules": ['; sep=
+  for f in "$@"; do
+    case "$f" in /*) ;; *) continue ;; esac
+    printf '%s{"file": "%s", "laws": [' "$sep" "\${f#"$PWD"/}"; sep=,
+    awk -v b="\${f##*/}" '/gdp:|GdpLaw|gdp_law|gdp[.]law/ { printf "%s{\\"name\\": \\"l%d\\", \\"where\\": \\"%s:%d\\", \\"verdict\\": \\"proven\\"}", s, NR, b, NR; s = "," }' "$f"
+    printf ']}'
+  done
+  printf '],\n"exit": 0\n}\n'; exit 0
+fi
 case "$mode" in
   pass) echo "ALL PROOFS CHECK"; exit 0 ;;
   fail) echo "SOME PROOFS FAIL"; exit 1 ;;
   lie) echo "ALL PROOFS CHECK"; exit 1 ;;
   silent) exit 0 ;;
+  selfkill) kill -KILL $$ ;;
   hang) sleep 300 & echo $! > "$bin/grandchild.pid"; sleep 300 ;;
   fork) sleep 300 >/dev/null 2>&1 </dev/null & echo $! > "$bin/grandchild.pid"; echo "ALL PROOFS CHECK"; exit 0 ;;
   flood) head -c 200000 /dev/zero | tr '\\0' x; echo "ALL PROOFS CHECK"; exit 0 ;;

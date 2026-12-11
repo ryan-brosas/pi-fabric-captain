@@ -101,6 +101,17 @@ describe("Captain runs the proof check itself (4.6)", () => {
   );
 
   test(
+    "a check killed by a signal it was not sent by Captain fails, naming the signal",
+    withRepo(async (repo) => {
+      proofRepo(repo);
+      const f = fakes();
+      f.mode("bend", "selfkill");
+      const [r] = await runProofs([bendPlan], ctx(repo, f));
+      expect(r).toMatchObject({ passed: false, exitCode: null, reason: "killed by SIGKILL" });
+    }),
+  );
+
+  test(
     "output past the cap stops the check and fails it, even if it would print ALL PROOFS CHECK",
     withRepo(async (repo) => {
       proofRepo(repo);
@@ -127,12 +138,20 @@ describe("Captain runs the proof check itself (4.6)", () => {
         "check",
         path.join(repo, "src/limiter.ts"),
         "--no-propose",
+        "--json",
       ]);
       f.mode("gdp-wired", "fail");
       expect((await runProofs([gdpPlan], ctx(repo, f)))[0]).toMatchObject({
         passed: false,
         reason: "exited 1",
       });
+      // A zero exit with no report read is no pass (4.6 MF6).
+      f.mode("gdp-wired", "silent");
+      expect((await runProofs([gdpPlan], ctx(repo, f)))[0]).toMatchObject({
+        passed: false,
+        reason: "exited 0 but printed no gdp-wired --json report",
+      });
+      f.mode("gdp-wired", "pass");
       const own = path.join(repo, "node_modules", ".bin");
       fs.mkdirSync(own, { recursive: true });
       fs.copyFileSync(path.join(f.bin, "gdp-wired"), path.join(own, "gdp-wired"));
@@ -200,6 +219,24 @@ describe("the proof check gates the merge (4.6)", () => {
       expect(store.failures.escalations("m")).toMatchObject([
         { trigger: "failure", cause: { kind: "review", lens: "law-guard" } },
       ]);
+    }),
+  );
+
+  test(
+    "past three law files, the card says how many were checked, not each one",
+    withRepo(async (repo, store) => {
+      for (const n of ["b", "c", "d"]) commitFile(repo, `src/${n}.ts`, "// gdp: law x: used <= limit\n");
+      const f = fakes();
+      f.mode("gdp-wired", "fail");
+      const host = oneSlice(
+        store,
+        "src/limiter.ts",
+        "// gdp: law used never passes the limit: used <= limit\n",
+      );
+      await runMission(store, "m", { host, ...fast, proof: f.options, wait: async () => {} });
+      const reason = store.failures.escalations("m")[0]?.reason ?? "";
+      expect(reason).toContain("proof check gdp-wired on 4 law files: exited 1");
+      expect(reason).not.toContain("src/b.ts");
     }),
   );
 

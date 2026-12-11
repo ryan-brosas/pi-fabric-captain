@@ -34,13 +34,17 @@ function reviewFindings(o: Outcome): string {
   return o.summary;
 }
 
+/** The files a check ran on, or how many past three: its reason names the ones that failed. */
+const checked = (files: readonly string[]): string =>
+  files.length > 3 ? `${files.length} law files` : files.join(", ");
+
 function verifyFailure(r: VerifyReceipt): string {
   if (r.dirty) return "Verify failed: the worktree had uncommitted changes";
   if (r.patchId === "") return "Verify failed: the slice has no changes";
   const failed = r.commands.filter((c) => c.exitCode !== 0);
   const proofs = (r.proofs ?? []).filter((p) => !p.passed);
   return `Verify failed: ${[
-    ...proofs.map((p) => `proof check ${p.tool} on ${p.files.join(", ")}: ${p.reason} (${p.logPath})`),
+    ...proofs.map((p) => `proof check ${p.tool} on ${checked(p.files)}: ${p.reason} (${p.logPath})`),
     ...failed.map((c) => `${c.cmd} ${c.reason ?? `exited ${c.exitCode}`} (${c.logPath})`),
   ].join("; ")}`;
 }

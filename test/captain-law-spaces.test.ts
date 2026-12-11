@@ -8,6 +8,7 @@ import {
   lawLines,
   OWN_LINE_LAW,
   planProofs,
+  runProofs,
 } from "../src/captain/proof-check.js";
 import { classifyRisk } from "../src/captain/risk.js";
 import { runCommand } from "../src/captain/service/exec.js";
@@ -127,7 +128,7 @@ function installedExt(): string[] {
   const text = fs.readFileSync(cli, "utf8");
   const block = /const EXT = \{([^}]*)\}/.exec(text)?.[1];
   if (!block) throw new Error(`no EXT table in ${cli}`);
-  const exts = [...block.matchAll(/'\.([a-z0-9]+)'\s*:/g)].map((m) => m[1] as string);
+  const exts = [...block.matchAll(/['"]\.([a-z0-9+]+)['"]\s*:/g)].map((m) => m[1] as string);
   if (exts.length === 0) throw new Error(`EXT in ${cli} lists no extension`);
   return exts;
 }
@@ -178,5 +179,46 @@ describe("a law counts only in a form gdp-wired reads (4.6 re-check 2 nits)", ()
       commitAll(repo, { ...not, ...laws });
       expect([...lawLines(repo, "HEAD").keys()].sort()).toEqual(Object.keys(laws).sort());
     }),
+  );
+});
+
+const TRAIL_PY = [
+  "class Trail:\n    def __init__(self):\n        self.used = 0\n\n",
+  "    # gdp: law capped: used <= 100\n    def hit(self, cost: int) -> bool:\n",
+  "        if cost < 0 or self.used + cost > 100:\n            return False\n",
+  "        self.used += cost\n        return True\n",
+].join("");
+
+describe("gdp-wired reading fewer laws than planned fails the check (4.6 MF6)", () => {
+  test(
+    "a committed working-tree-encoding=UTF-16LE with a weakened guard gives a failed law-guard receipt naming the file",
+    withRepo(async (repo) => {
+      commitFile(repo, "trail.py", TRAIL_PY);
+      const base = git(repo, ["rev-parse", "HEAD"]);
+      const run = async () =>
+        runProofs(planProofs(repo, [".gitattributes", "trail.py"], false), {
+          worktree: repo,
+          repoRoot: path.resolve(import.meta.dir, ".."),
+          logPrefix: path.join(repo, ".git", "proof-log", "proof"),
+        });
+      expect(await run()).toMatchObject([{ lens: "law-guard", passed: true, exitCode: 0 }]);
+      fs.writeFileSync(path.join(repo, ".gitattributes"), "trail.py working-tree-encoding=UTF-16LE\n");
+      fs.writeFileSync(
+        path.join(repo, "trail.py"),
+        Buffer.from(TRAIL_PY.replace("> 100", "> 101"), "utf16le"),
+      );
+      git(repo, ["add", "-A"]);
+      git(repo, ["commit", "-m", "re-encode"]);
+      // The blob is UTF-8, so the plan and lawEdits see the law; gdp-wired reads the UTF-16LE checkout.
+      expect(git(repo, ["show", "HEAD:trail.py"])).toContain("# gdp: law capped");
+      expect(lawEdits(repo, base)).toEqual([]);
+      const [r] = await run();
+      expect(r).toMatchObject({ tool: "gdp-wired", lens: "law-guard", files: ["trail.py"], passed: false });
+      expect(r?.exitCode).toBe(0);
+      expect(r?.reason).toStartWith(
+        "exited 0 but trail.py: gdp-wired read 0 of its 1 laws (the reader read nothing: ",
+      );
+    }),
+    120_000,
   );
 });
