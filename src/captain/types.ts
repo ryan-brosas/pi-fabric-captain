@@ -125,6 +125,24 @@ export interface SliceRecord {
   updatedAt: number;
 }
 
+/**
+ * Captain's rebase state for one slice branch (spec Q25, ADR 0006). One row per slice that has had a
+ * conflict with the integration branch.
+ */
+export interface RebaseRecord {
+  missionSlug: string;
+  sliceId: string;
+  /** Set before Captain runs `git rebase` and cleared when it ends; still set after a crash mid-rebase. */
+  rebasing: boolean;
+  /** Builders sent to resolve a conflicted rebase. */
+  rebuilds: number;
+  /** The files of the last conflicted rebase. */
+  conflictFiles: string[];
+  /** The integration head the last rebase conflicted on; null when the last rebase did not end in conflict. */
+  conflictOnto: string | null;
+  updatedAt: number;
+}
+
 export interface DecisionCard {
   id: string;
   missionSlug: string;
@@ -146,6 +164,8 @@ export interface IntegrateResult {
   reverted: boolean;
   mergeSha?: string;
   reason?: string;
+  /** Set when the merge would conflict with the integration branch: the conflicted files. Nothing was merged. */
+  conflictFiles?: string[];
   postMergeReceipts: CommandReceipt[];
 }
 
