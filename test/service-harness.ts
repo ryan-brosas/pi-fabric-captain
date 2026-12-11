@@ -36,7 +36,7 @@ export interface Harness {
   tmp: string;
   /** Per-tool canned answer of `systemd-run <tool> ...`; a tool without one runs its fake directly. */
   probe: Map<string, CommandResult>;
-  /** What the stubbed `systemctl --user is-active` says. */
+  /** What the stubbed `systemctl --user is-active` says; a stubbed `stop` clears it. */
   state: { active: boolean };
   cleanup: () => void;
 }
@@ -59,6 +59,7 @@ export function harness(tools: readonly string[] = REQUIRED_TOOLS): Harness {
     }
     if (file === "systemctl") {
       if (args.includes("is-active")) return { status: state.active ? 0 : 3, stdout: "", stderr: "" };
+      if (args[1] === "stop") state.active = false;
       return { status: 0, stdout: "", stderr: "" };
     }
     return runCommand(file, args, opts);

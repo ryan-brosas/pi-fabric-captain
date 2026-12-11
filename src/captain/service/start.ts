@@ -45,8 +45,11 @@ export interface StartResult {
   refusals: Refusal[];
   recovered: Recovery[];
   unitPath?: string;
-  /** Set when start stopped an active unit and then failed: whether the old unit runs again. */
-  unitState?: "running" | "stopped";
+  /**
+   * Set when start had to roll back an active unit: `running` once the old unit started again, else
+   * what `systemctl --user is-active` said at the end (`unknown` when that could not run).
+   */
+  unitState?: "running" | "stopped" | "unknown";
 }
 
 interface Ready {
@@ -166,13 +169,30 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
   };
   const systemctl = (...args: string[]) => deps.run("systemctl", ["--user", ...args]);
   /** Set once start stops an active unit, or is about to restart it on a new unit file; a later failure must bring the old unit back. */
-  let undo: { name: string; unitPath: string; current: string | null; wrote: boolean } | null = null;
+  let undo: {
+    name: string;
+    unitPath: string;
+    current: string | null;
+    wrote: boolean;
+    /** start ran stop or restart on the unit. */
+    stopped: boolean;
+    /** A daemon-reload succeeded after the new unit file was written. */
+    loaded: boolean;
+  } | null = null;
+  /** What systemd says the unit is now: 0 is active, 3 is not running, anything else is unknown. */
+  const askState = (name: string): { state: "running" | "stopped" | "unknown"; note: string } => {
+    const r = systemctl("is-active", name);
+    if (r.status === 0) return { state: "running", note: "" };
+    if (r.status === 3) return { state: "stopped", note: "" };
+    return { state: "unknown", note: ` (systemctl --user is-active ${name} failed: ${firstLine(r)})` };
+  };
   let recovered: Recovery[] = [];
   const rollback = (line: string, refusals: Refusal[] = []): StartResult => {
     const u = undo as NonNullable<typeof undo>;
     deps.err(line);
     for (const r of refusals) deps.err(`  ${r.rule}: ${r.reason}`);
     let why: string | null = null;
+    let leftNew = false;
     if (u.wrote) {
       try {
         if (u.current === null) fs.rmSync(u.unitPath, { force: true });
@@ -181,6 +201,7 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
         if (reload.status !== 0) why = `systemctl --user daemon-reload failed: ${firstLine(reload)}`;
       } catch (e) {
         why = `could not put the old unit file back: ${e instanceof Error ? e.message : String(e)}`;
+        leftNew = true;
       }
     }
     if (why === null) {
@@ -188,13 +209,25 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
       const again = systemctl("start", u.name);
       if (again.status !== 0) why = `systemctl --user start ${u.name} failed: ${firstLine(again)}`;
     }
-    const unitState = why === null ? "running" : "stopped";
-    deps.err(
-      why === null
-        ? `${u.name} is running again on its old unit`
-        : `${u.name} is stopped: start stopped it, then failed, and could not start it again (${why})`,
-    );
-    return { code: 2, refusals, recovered, unitState };
+    if (why === null) {
+      deps.err(`${u.name} is ${u.stopped ? "running again" : "still running"} on its old unit`);
+      return { code: 2, refusals, recovered, unitState: "running" };
+    }
+    const { state, note } = askState(u.name);
+    const what = state === "unknown" ? "in an unknown state" : state;
+    const how = u.stopped
+      ? "start stopped it, then failed, and could not start it again"
+      : "start failed and could not finish putting the old unit back";
+    deps.err(`${u.name} is ${what}${note}: ${how} (${why})`);
+    if (leftNew)
+      deps.err(
+        `the new unit file is still at ${u.unitPath}${
+          u.loaded
+            ? " and systemd has loaded it, so the next start or restart runs the new unit"
+            : "; systemd loads it at the next daemon-reload"
+        }`,
+      );
+    return { code: 2, refusals, recovered, unitState: state };
   };
   if (!fs.existsSync(path.join(given, ".pi", "captains", "captain.sqlite")))
     return fail(`No Captain store in ${given}`);
@@ -251,7 +284,7 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
         // The unit restarts anyway, so stop the driver first, then move only what is still half-made.
         const stop = systemctl("stop", name);
         if (stop.status !== 0) return fail(`systemctl --user stop ${name} failed: ${firstLine(stop)}`);
-        undo = { name, unitPath, current, wrote: false };
+        undo = { name, unitPath, current, wrote: false, stopped: true, loaded: false };
         const again = planRecovery(mission, store.listSlices(slug), deps.run, git).moves;
         todo = again.filter((m) => moves.some((p) => p.sliceId === m.sliceId && p.dir === m.dir));
       }
@@ -266,7 +299,7 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     }
     // The common upgrade: restart stops the old driver, so its old unit file must come back on any failure.
     if (changed && current !== null && moves.length === 0 && isActive())
-      undo = { name, unitPath, current, wrote: false };
+      undo = { name, unitPath, current, wrote: false, stopped: false, loaded: false };
     if (changed) {
       writeUnitFile(unitPath, text);
       if (undo) undo.wrote = true;
@@ -279,7 +312,9 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
       [changed ? "restart" : "start", name],
     ];
     for (const args of steps) {
+      if (undo && args[0] === "restart") undo.stopped = true;
       const r = systemctl(...args);
+      if (undo && args[0] === "daemon-reload" && r.status === 0) undo.loaded = true;
       if (r.status === 0 || args[0] === "reset-failed") continue;
       const line = `systemctl --user ${args.join(" ")} failed: ${firstLine(r)}`;
       return undo ? rollback(line) : fail(line);

@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { CommandRunner } from "../src/captain/service/exec.js";
+import type { CommandResult, CommandRunner } from "../src/captain/service/exec.js";
 import { runCommand } from "../src/captain/service/exec.js";
 import { contentHash, STAMP_FILE } from "../src/captain/service/release.js";
 import { startMission } from "../src/captain/service/start.js";
@@ -83,7 +83,7 @@ describe("should-fix 1: a failure after stopping an active unit starts the old u
         const r = await startMission(repo, "m", h.deps);
         expect(r.code).toBe(2);
         expect(r.unitState).toBe("stopped");
-        expect(log.map((a) => a[0])).toEqual(["is-active", "stop", "reset-failed", "start"]);
+        expect(log.map((a) => a[0])).toEqual(["is-active", "stop", "reset-failed", "start", "is-active"]);
         expect(h.lines.join("\n")).toContain("is stopped: start stopped it, then failed");
       } finally {
         h.cleanup();
@@ -364,7 +364,11 @@ describe("fix4 should-fix 3: the rollback's own failures leave the unit stopped 
         await installedThenChanged(h, repo);
         h.state.active = true;
         let reloads = 0;
-        const log = systemctlLog(h, (v) => v === "restart" || (v === "daemon-reload" && ++reloads === 2));
+        // A failed restart has stopped the unit.
+        const log = systemctlLog(h, (v) => {
+          if (v === "restart") h.state.active = false;
+          return v === "restart" || (v === "daemon-reload" && ++reloads === 2);
+        });
         const r = await startMission(repo, "m", h.deps);
         expect(r.code).toBe(2);
         expect(r.unitState).toBe("stopped");
@@ -389,6 +393,7 @@ describe("fix4 should-fix 3: the rollback's own failures leave the unit stopped 
         h.state.active = true;
         const log = systemctlLog(h, (v) => {
           if (v !== "restart") return false;
+          h.state.active = false;
           fs.chmodSync(unitDir, 0o500);
           return true;
         });
@@ -497,4 +502,114 @@ describe("fix4 build refusals before any copy", () => {
       }),
     );
   }
+});
+
+/** Answers the rollback's own `is-active <unit>` (no --quiet) with `answer`; the pre-flight one still asks state. */
+function finalIsActive(h: Harness, answer: CommandResult): void {
+  const base: CommandRunner = h.deps.run;
+  h.deps.run = (file, args, opts) =>
+    file === "systemctl" && args[1] === "is-active" && !args.includes("--quiet")
+      ? answer
+      : base(file, args, opts);
+}
+
+describe("fix5 should-fix 1: when the rollback can't finish, unitState comes from systemd", () => {
+  test(
+    "P1: every daemon-reload fails, restart never runs; unitState running, no 'start stopped it'",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      try {
+        const { unitPath, old } = await installedThenChanged(h, repo);
+        h.state.active = true;
+        const log = systemctlLog(h, (v) => v === "daemon-reload");
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(2);
+        expect(r.unitState).toBe("running");
+        expect(fs.readFileSync(unitPath, "utf8")).toBe(old);
+        expect(log.map((a) => a[0])).toEqual(["is-active", "daemon-reload", "daemon-reload", "is-active"]);
+        const text = h.lines.join("\n");
+        expect(text).toContain("is running: start failed and could not finish putting the old unit back");
+        expect(text).not.toContain("start stopped it");
+        expect(text).not.toContain("new unit file is still");
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+
+  for (const [label, answer, state, says] of [
+    ["active", { status: 0, stdout: "active\n", stderr: "" }, "running", "is running:"],
+    ["inactive", { status: 3, stdout: "inactive\n", stderr: "" }, "stopped", "is stopped:"],
+    [
+      "unable to run",
+      { status: null, stdout: "", stderr: "spawnSync systemctl ETIMEDOUT" },
+      "unknown",
+      "is in an unknown state (systemctl --user is-active",
+    ],
+  ] as const) {
+    test(
+      `P2: enable fails and the restore hits EACCES; is-active says ${label}, unitState is ${state}`,
+      withRepo(async (repo, store) => {
+        plan(store);
+        const h = harness();
+        const unitDir = h.deps.paths.unitDir;
+        try {
+          const { unitPath, old } = await installedThenChanged(h, repo);
+          h.state.active = true;
+          const log = systemctlLog(h, (v) => {
+            if (v !== "enable") return false;
+            fs.chmodSync(unitDir, 0o500);
+            return true;
+          });
+          finalIsActive(h, answer);
+          const r = await startMission(repo, "m", h.deps);
+          expect(r.code).toBe(2);
+          expect(r.unitState).toBe(state);
+          expect(fs.readFileSync(unitPath, "utf8")).not.toBe(old);
+          expect(log.map((a) => a[0])).toEqual(["is-active", "daemon-reload", "enable"]);
+          const text = h.lines.join("\n");
+          expect(text).toContain(says);
+          expect(text).toContain("could not put the old unit file back: EACCES");
+          expect(text).toContain(`the new unit file is still at ${unitPath} and systemd has loaded it`);
+          expect(text).not.toContain("start stopped it");
+        } finally {
+          fs.chmodSync(unitDir, 0o700);
+          h.cleanup();
+        }
+      }),
+    );
+  }
+});
+
+describe("fix5 nit 3: nothing was stopped, so the unit is 'still running', not 'running again'", () => {
+  test(
+    "enable fails, the old file is restored; the message says still running on its old unit",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      try {
+        const { unitPath, old } = await installedThenChanged(h, repo);
+        h.state.active = true;
+        const log = systemctlLog(h, (v) => v === "enable");
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(2);
+        expect(r.unitState).toBe("running");
+        expect(fs.readFileSync(unitPath, "utf8")).toBe(old);
+        expect(log.map((a) => a[0])).toEqual([
+          "is-active",
+          "daemon-reload",
+          "enable",
+          "daemon-reload",
+          "reset-failed",
+          "start",
+        ]);
+        const text = h.lines.join("\n");
+        expect(text).toContain("is still running on its old unit");
+        expect(text).not.toContain("running again");
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
 });
