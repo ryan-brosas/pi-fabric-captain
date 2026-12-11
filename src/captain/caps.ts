@@ -1,5 +1,5 @@
 import { graceFor, type Meter, mayStart } from "./kernel.js";
-import type { Caps, MissionRecord } from "./types.js";
+import type { Caps, MissionRecord, WorkerRecord } from "./types.js";
 
 export const DEFAULT_CAPS: Caps = {
   tokens: null,
@@ -18,6 +18,15 @@ export interface Meters {
 
 const meter = (spent: number, cap: number | null, gracePercent: number): Meter =>
   cap === null ? null : { spent, cap, grace: graceFor(cap, gracePercent) };
+
+/**
+ * Whole worker-seconds from a worker's (or judge's) start to `now`, rounded down. Totals run from
+ * `startedAt`, so rounding never adds up across steps: each worker is off by under a second. A worker is
+ * recorded once it is about to start, so time spent waiting to start is not counted; a settled worker is
+ * metered up to its `endedAt`, never past it.
+ */
+export const secondsRun = (w: Pick<WorkerRecord, "startedAt">, now: number): number =>
+  Math.max(0, Math.floor((now - w.startedAt) / 1000));
 
 /** The kernel meters for a mission. Minutes compare worker-seconds against the minute cap × 60. */
 export function meters(mission: Pick<MissionRecord, "caps" | "spend">): Meters {

@@ -313,7 +313,10 @@ export function decideStep(s: Snapshot): { effects: Effect[]; gate: StartGate } 
   buildPhase(st, claimed);
   st.rebasing = rebasePhase(s, st.effects);
   mergePhase(st, reviewPhase(st), awaitingRebuild(s));
-  return { effects: st.effects, gate: { canStart: gate.canStart, startRefusal: gate.startRefusal } };
+  return {
+    effects: st.effects,
+    gate: { canStart: gate.canStart, startRefusal: gate.startRefusal, spend: gate.spend },
+  };
 }
 
 /**

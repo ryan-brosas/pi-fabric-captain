@@ -1,6 +1,6 @@
 import { afterFailure, type FailureFacts, type JudgeAnswer } from "../kernel.js";
 import type { CaptainStore } from "../store.js";
-import type { MissionRecord, SliceRecord, SliceStatus } from "../types.js";
+import type { MissionRecord, SliceRecord, SliceStatus, Spend } from "../types.js";
 import { JUDGE_FORMAT, type JudgeHost, type JudgeReply } from "./judge.js";
 import { type StartGate, startGate } from "./meter.js";
 import type { Effect, EffectResult } from "./types.js";
@@ -66,12 +66,21 @@ export interface FailureCtx {
 }
 
 /**
- * Whether a judge may start: the step's gate (caps on this step's spend, failed token reads, a paused
- * mission), then the same gate again on the mission as stored now, which counts judge runs earlier in this step.
+ * Whether a judge may start: the step's gate (caps on this step's metered spend, failed token reads, a
+ * paused mission), then the same gate on that spend plus what the store gained since the step's snapshot:
+ * judge runs earlier in this step. A meter effect applied before this one counts twice, which only
+ * refuses sooner.
  */
 function judgeGate(ctx: FailureCtx, mission: MissionRecord): StartGate {
   if (ctx.gate && !ctx.gate.canStart) return ctx.gate;
-  return startGate(mission, mission.spend);
+  const base = ctx.gate?.spend ?? ctx.mission.spend;
+  const since = (k: keyof Spend): number => Math.max(0, mission.spend[k] - ctx.mission.spend[k]);
+  const spend: Spend = {
+    tokens: base.tokens + since("tokens"),
+    workerSeconds: base.workerSeconds + since("workerSeconds"),
+    dollarCents: base.dollarCents + since("dollarCents"),
+  };
+  return startGate(mission, spend);
 }
 
 async function askJudge(ctx: FailureCtx, slice: SliceRecord, prompt: string): Promise<JudgeReply> {

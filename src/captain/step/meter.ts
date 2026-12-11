@@ -1,4 +1,4 @@
-import { meters, startRefusal } from "../caps.js";
+import { meters, secondsRun, startRefusal } from "../caps.js";
 import { blindPause, mayStart, mayStartRead, mustStop } from "../kernel.js";
 import type { MissionRecord, Spend, WorkerRecord } from "../types.js";
 import { TOKEN_READ_SKIPPED } from "./token-skip.js";
@@ -20,6 +20,8 @@ export interface StartGate {
   canStart: boolean;
   /** Why nothing may start, when `canStart` is false for an active mission. */
   startRefusal: string | null;
+  /** The spend the gate was asked on: for the meter phase, the mission's spend plus this step's charges. */
+  spend?: Spend;
 }
 
 /**
@@ -69,16 +71,9 @@ export interface CapsGate {
   startRefusal: string | null;
   /** The live workers left once the phase's stops apply. */
   live: WorkerRecord[];
+  /** The mission's spend plus this step's charges, which the gate was asked on. */
+  spend: Spend;
 }
-
-/**
- * Whole worker-seconds from a worker's start to `now`, rounded down. Totals run from `startedAt`, so
- * rounding never adds up across steps: each worker is off by under a second. A worker is recorded once it is
- * about to start, so time spent waiting to start is not counted; a settled worker is metered up to its
- * `endedAt`, never past it.
- */
-export const secondsRun = (w: Pick<WorkerRecord, "startedAt">, now: number): number =>
-  Math.max(0, Math.floor((now - w.startedAt) / 1000));
 
 /**
  * The meter phase. Charges every worker that was unsettled at the start of the step, up to `now`:
@@ -143,7 +138,7 @@ export function meterPhase(s: Snapshot, live: readonly WorkerRecord[]): CapsGate
   const { canStart, startRefusal: refusal } = gate;
   if (gate.pause && refusal !== null) effects.push({ kind: "pause", cause: "caps", reason: refusal });
   if (!mustStop(m.tokens, m.minutes, m.dollars))
-    return { effects, canStart, startRefusal: refusal, live: [...live] };
+    return { effects, canStart, startRefusal: refusal, live: [...live], spend };
 
   const found = new Map(
     s.observations.flatMap((o) => (o.state === "running" && o.terminal ? [[o.workerId, o.terminal]] : [])),
@@ -158,5 +153,5 @@ export function meterPhase(s: Snapshot, live: readonly WorkerRecord[]): CapsGate
     const reason = "cap plus grace reached";
     effects.push({ kind: "stopWorker", sliceId: w.sliceId, workerId: w.id, terminal, reason });
   }
-  return { effects, canStart, startRefusal: refusal, live: still };
+  return { effects, canStart, startRefusal: refusal, live: still, spend };
 }

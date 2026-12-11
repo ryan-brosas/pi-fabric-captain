@@ -108,8 +108,8 @@ const count = (n: unknown): number => (typeof n === "number" && Number.isInteger
  * Reads `pi-fabric -p --mode json` NDJSON. pi-fabric prints `session`, `view_init` and `view_delta`
  * lines and ends with one `submission_settled` event carrying the run's `status`, final `text` and
  * `usage`; it prints no `message_end`. The last `submission_settled` is the answer; a status other than
- * `done` is an error. Tokens are that event's total: `totalTokens` if present, else input + output +
- * cacheRead + cacheWrite.
+ * `done` is an error. Tokens are input + output + cacheRead + cacheWrite, as Fabric's ledger charges;
+ * `totalTokens` is ignored.
  */
 export function parsePiJsonOutput(stdout: string): {
   text: string | null;

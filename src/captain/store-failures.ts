@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
+import { secondsRun } from "./caps.js";
 import type { FailureCause, JudgeAnswer } from "./kernel.js";
 import { partScopeRefusal } from "./scope.js";
-import { secondsRun } from "./step/meter.js";
 import { checkSliceId, rowToSlice } from "./store-schema.js";
 import type { SliceRecord, SliceStatus, Spend } from "./types.js";
 

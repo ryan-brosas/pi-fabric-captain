@@ -250,6 +250,31 @@ describe("a judge starts only through the meter phase's start gate", () => {
   );
 });
 
+describe("a judge's cap check counts this step's metered spend and earlier judge runs together", () => {
+  test(
+    "40 s metered this step plus a 30 s judge run reach the 1-minute cap: the second failure starts no judge",
+    withRepo(async (_repo, store) => {
+      const clock = { t: 1_000_000 };
+      store.initMission({ slug: "m", goal: "Both", caps: { minutes: 1 } });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      store.addSlice({ missionSlug: "m", id: "b", title: "B", scopeGlobs: ["b/**"] });
+      const judge = new TimedJudge(clock, 30_000, { answer: "escalate" });
+      const host = new FakeHost({ a: { builder: "failed" }, b: { builder: "failed" } });
+      const opts: StepOptions = { host, judge, ...fast, now: () => clock.t };
+      await runStep(store, "m", opts);
+      await runStep(store, "m", opts);
+      // Each builder ran 20 s: 40 s metered this step, under the 60 s cap; neither that nor the first
+      // judge's 30 s alone reaches it.
+      clock.t += 20_000;
+      const step = await runStep(store, "m", opts);
+      expect(kinds(step).filter((k) => k === "fail").length).toBe(2);
+      expect(judge.asked.length).toBe(1);
+      const errors = store.listSlices("m").map((s) => s.lastError ?? "");
+      expect(errors.filter((e) => e.endsWith("(no judge: Cap reached: minutes 1/1)")).length).toBe(1);
+    }),
+  );
+});
+
 describe("run builds the service's judge", () => {
   test("judgeFor: the default host gets PiFabricJudgeHost; a caller's own host brings its own judge or none", () => {
     const fake = new FakeJudge([]);
