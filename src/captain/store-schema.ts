@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { LENSES } from "./kernel.js";
+import { METER_SCHEMA } from "./store-meter.js";
 import type {
   DecisionCard,
   MissionRecord,
@@ -174,6 +175,7 @@ function createSchema(db: DatabaseSync): void {
     );
     CREATE INDEX workers_open ON workers (mission_slug, ended_at, applied_at);
 
+    ${METER_SCHEMA}
     CREATE TABLE events (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       mission_slug TEXT NOT NULL,

@@ -1,5 +1,4 @@
-import { meters } from "../caps.js";
-import { mayStart, requiredLenses } from "../kernel.js";
+import { requiredLenses } from "../kernel.js";
 import { findScopeConflicts } from "../scope.js";
 import type {
   ReviewVerdict,
@@ -10,6 +9,7 @@ import type {
   WorkerRecord,
   WorkerVerdict,
 } from "../types.js";
+import { meterPhase } from "./meter.js";
 import type { Effect, EffectResult, Snapshot } from "./types.js";
 
 type ReviewFact = Pick<ReviewVerdict, "lens" | "passed" | "patchId" | "findings">;
@@ -222,13 +222,12 @@ function toOutcome(worker: WorkerRecord): Outcome[] {
 
 /**
  * The step's decisions: a pure function from a snapshot to the effects to apply, in order.
- * Phases: settle, outcomes, claim, build, review, merge. Results come from the store's settled but
+ * Phases: settle, outcomes, meter, claim, build, review, merge. Results come from the store's settled but
  * unapplied workers as well as this step's observations, so a crash between settling a worker and
  * acting on its result loses nothing. Starts go through `kernel.mayStart`, lenses through
  * `kernel.requiredLenses`; the merge effect goes through the refinery's `kernel.mayMerge`.
  */
 export function decide(s: Snapshot): Effect[] {
-  const m = meters(s.mission);
   const st: Step = {
     s,
     effects: [],
@@ -237,10 +236,14 @@ export function decide(s: Snapshot): Effect[] {
     outcomes: s.settled.flatMap(toOutcome),
     live: [],
     newReviews: new Map(),
-    canStart: mayStart(m.tokens, m.minutes, m.dollars),
+    canStart: false,
   };
   settlePhase(st);
   outcomePhase(st);
+  const gate = meterPhase(s, st.live);
+  st.effects.push(...gate.effects);
+  st.canStart = gate.canStart;
+  st.live = gate.live;
   const claimed = claimPhase(st);
   buildPhase(st, claimed);
   mergePhase(st, reviewPhase(st));

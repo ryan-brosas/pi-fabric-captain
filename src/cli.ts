@@ -20,13 +20,13 @@ export interface CliDeps {
 
 /** One short line for an applied effect: step, kind, slice, then what happened. */
 export function formatEffect(step: number, { effect, result }: AppliedEffect): string {
-  const parts = [`step ${step}`, effect.kind, effect.sliceId];
+  const parts = [`step ${step}`, effect.kind, "sliceId" in effect ? effect.sliceId : "-"];
   if (effect.kind === "startWorker" || effect.kind === "settle") parts.push(effect.role);
   if (effect.kind === "recordReview") parts.push(effect.lens, effect.passed ? "pass" : "fail");
   if (effect.kind === "settle")
     parts.push(effect.verdict ? `${effect.outcome}/${effect.verdict}` : effect.outcome);
   if ("workerId" in effect && effect.workerId) parts.push(effect.workerId.slice(0, 8));
-  if (effect.kind === "block") parts.push(`(${effect.reason})`);
+  if (effect.kind === "block" || effect.kind === "pause") parts.push(`(${effect.reason})`);
   parts.push(result.ok ? "ok" : `refused: ${result.reason}`);
   return parts.join(" ");
 }
