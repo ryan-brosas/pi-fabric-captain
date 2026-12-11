@@ -108,7 +108,8 @@ const count = (n: unknown): number => (typeof n === "number" && Number.isInteger
  * Reads `pi-fabric -p --mode json` NDJSON. pi-fabric prints `session`, `view_init` and `view_delta`
  * lines and ends with one `submission_settled` event carrying the run's `status`, final `text` and
  * `usage`; it prints no `message_end`. The last `submission_settled` is the answer; a status other than
- * `done` is an error. Tokens are that event's input plus output.
+ * `done` is an error. Tokens are that event's total: `totalTokens` if present, else input + output +
+ * cacheRead + cacheWrite.
  */
 export function parsePiJsonOutput(stdout: string): {
   text: string | null;
@@ -133,8 +134,12 @@ export function parsePiJsonOutput(stdout: string): {
       last = event as Record<string, unknown>;
   }
   if (!last) return { text: null, tokens: 0, error: "The judge gave no answer" };
-  const usage = (last.usage ?? {}) as { input?: unknown; output?: unknown };
-  const tokens = count(usage.input) + count(usage.output);
+  const usage = (last.usage ?? {}) as Record<string, unknown>;
+  // Caps count what Fabric's ledger charges, input + output + cacheRead + cacheWrite (pi's totalTokens is that sum).
+  const tokens =
+    usage.totalTokens !== undefined
+      ? count(usage.totalTokens)
+      : count(usage.input) + count(usage.output) + count(usage.cacheRead) + count(usage.cacheWrite);
   if (last.status !== "done") {
     const detail = [last.error, last.reason].find((s): s is string => typeof s === "string" && s !== "");
     const why = `${String(last.status)}${detail ? `: ${detail}` : ""}`;

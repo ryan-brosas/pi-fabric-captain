@@ -76,7 +76,7 @@ describe("judge answers", () => {
     expect(performance.now() - started).toBeLessThan(5_000);
   });
 
-  test("pi-fabric json output: the last submission_settled is the answer with its input plus output tokens; a status other than done is an error", () => {
+  test("pi-fabric json output: the last submission_settled is the answer with its total tokens; a status other than done is an error", () => {
     const out = ["not json", settled("looking", 100, 7), settled('{"next":"retry"}', 50, 3)].join("\n");
     expect(parsePiJsonOutput(out)).toEqual({ text: '{"next":"retry"}', tokens: 53, error: null });
     expect(parsePiJsonOutput(settled("", 5, 1, { status: "error", error: "refused" }))).toEqual({
@@ -100,6 +100,20 @@ describe("judge answers", () => {
       error: "The judge gave no answer",
     });
     expect(parsePiJsonOutput("")).toMatchObject({ text: null, error: "The judge gave no answer" });
+  });
+
+  test("judge tokens count cache tokens the way Fabric's ledger does: totalTokens if present, else input + output + cacheRead + cacheWrite", () => {
+    const line = (usage: Record<string, unknown>) =>
+      JSON.stringify({ kind: "submission_settled", status: "done", text: "x", usage });
+    expect(
+      parsePiJsonOutput(line({ input: 5, output: 100, cacheRead: 90_000, cacheWrite: 4_000 })).tokens,
+    ).toBe(94_105);
+    expect(
+      parsePiJsonOutput(
+        line({ input: 5, output: 100, cacheRead: 90_000, cacheWrite: 4_000, totalTokens: 94_105 }),
+      ).tokens,
+    ).toBe(94_105);
+    expect(parsePiJsonOutput(line({ input: 5, output: 1, cacheRead: 7, totalTokens: 20 })).tokens).toBe(20);
   });
 
   test("a recorded live pi-fabric -p --mode json run parses to its answer and a token count above 0", () => {
