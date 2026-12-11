@@ -5,7 +5,14 @@ import { CaptainStore } from "../store.js";
 import type { MissionRecord, SliceRecord } from "../types.js";
 import { type CommandRunner, firstLine } from "./exec.js";
 import { realish } from "./paths.js";
-import { checkDrivePaths, checkGit, checkPlan, checkPlatform, checkUnitCode } from "./preflight.js";
+import {
+  checkDrivePaths,
+  checkEnvFile,
+  checkGit,
+  checkPlan,
+  checkPlatform,
+  checkUnitCode,
+} from "./preflight.js";
 import { BuildRefusal, planRelease, type Release, writeRelease } from "./release.js";
 import {
   fixedPath,
@@ -99,6 +106,7 @@ function pinTools(root: string, names: readonly string[], deps: StartDeps, extra
 function preflight(root: string, mission: MissionRecord, slices: SliceRecord[], deps: StartDeps) {
   const refusals = checkMission(root, mission, slices, deps.platform);
   if (deps.platform !== "linux") return { refusals };
+  refusals.push(...checkEnvFile(deps.paths.envFile));
   let tools = pinTools(root, REQUIRED_TOOLS, deps);
   if (tools.refusals.length > 0) return { refusals: [...refusals, ...tools.refusals] };
   const git = tools.pins.find((p) => p.name === "git")?.path as string;

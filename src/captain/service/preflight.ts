@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { meters } from "../caps.js";
 import { parseGitVersion } from "../git-refinery.js";
@@ -79,6 +80,30 @@ export function checkGit(versionText: string): Refusal[] {
     {
       rule: "old-git",
       reason: `the unit's git must be 2.41 or later (patch-ids count file modes); found "${versionText.trim()}"`,
+    },
+  ];
+}
+
+/**
+ * systemd applies `EnvironmentFile=` after `Environment=`, so a `PATH` in the env file would replace the
+ * pinned one, in the probes and in the unit alike. Refusing it keeps the unit on the PATH start probed.
+ */
+export function checkEnvFile(envFile: string): Refusal[] {
+  let text: string;
+  try {
+    text = fs.readFileSync(envFile, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+    const why = e instanceof Error ? e.message : String(e);
+    return [
+      { rule: "env-sets-path", reason: `could not read ${envFile} to check it leaves PATH alone: ${why}` },
+    ];
+  }
+  if (!/^[ \t]*(export[ \t]+)?PATH[ \t]*=/m.test(text)) return [];
+  return [
+    {
+      rule: "env-sets-path",
+      reason: `${envFile} sets PATH, which systemd applies over the unit's pinned PATH; remove that line (start pins PATH from the tools it finds on yours)`,
     },
   ];
 }

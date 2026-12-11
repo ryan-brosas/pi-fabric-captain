@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import { runCommand } from "../src/captain/service/exec.js";
+import { startMission } from "../src/captain/service/start.js";
 import { applyRecovery, inspectWorktree } from "../src/captain/service/worktree-recovery.js";
 import { halfMade, harness, plan, refusedWith } from "./service-harness.js";
 import { git, initGitRepo, withRepo } from "./step-fixtures.js";
@@ -125,6 +126,43 @@ describe("codex 3: a healthy worktree must belong to this repo", () => {
       const dir = path.join(driveOf(repo), "worktrees", "a");
       git(repo, ["worktree", "add", "-b", "captain/m/slice/a", dir, "main"]);
       expect(inspectWorktree(dir, runCommand, "git", repo)).toEqual({ state: "healthy", detail: "ok" });
+    }),
+  );
+});
+
+describe("codex 4: the env file can't replace the pinned PATH", () => {
+  for (const line of ["PATH=/home/me/bin:/usr/bin", "  export PATH = /x"]) {
+    test(
+      `an env file line ${JSON.stringify(line)} is refused before anything is written`,
+      withRepo(async (repo, store) => {
+        plan(store);
+        const h = harness();
+        try {
+          fs.mkdirSync(path.dirname(h.deps.paths.envFile), { recursive: true });
+          fs.writeFileSync(h.deps.paths.envFile, `A=1\n${line}\n`, { mode: 0o600 });
+          const r = await refusedWith(h, repo, "env-sets-path");
+          expect(r.refusals.find((x) => x.rule === "env-sets-path")?.reason).toContain(
+            `${h.deps.paths.envFile} sets PATH`,
+          );
+        } finally {
+          h.cleanup();
+        }
+      }),
+    );
+  }
+
+  test(
+    "an env file without PATH (MYPATH= does not count) still starts",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      try {
+        fs.mkdirSync(path.dirname(h.deps.paths.envFile), { recursive: true });
+        fs.writeFileSync(h.deps.paths.envFile, "MYPATH=/x\n# PATH=/y\n", { mode: 0o600 });
+        expect((await startMission(repo, "m", h.deps)).code).toBe(0);
+      } finally {
+        h.cleanup();
+      }
     }),
   );
 });
