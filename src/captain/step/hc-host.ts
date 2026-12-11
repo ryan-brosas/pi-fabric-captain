@@ -154,7 +154,10 @@ export class HcWorkerHost implements WorkerHost {
   private async observeOne(w: WorkerRecord): Promise<Observation> {
     if (w.terminal === null) {
       const [found] = await hc(this.client.ls({ all: true, labels: { worker: w.id } }));
-      if (!found) return settled(w.id, "failed", null, "No terminal with this worker's label: never started");
+      if (!found) {
+        this.tokens.delete(w.id);
+        return settled(w.id, "failed", null, "No terminal with this worker's label: never started");
+      }
       return { workerId: w.id, state: "running", terminal: found.address };
     }
     const terminal = await hc(this.client.get(w.terminal));

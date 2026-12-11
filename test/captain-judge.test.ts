@@ -89,6 +89,9 @@ describe("judge answers", () => {
       tokens: 6,
       error: "The judge stopped (aborted)",
     });
+    expect(parsePiJsonOutput(settled("", 1, 1, { status: undefined })).error).toBe(
+      "The judge stopped (no status)",
+    );
     // An assistant message_end line is not pi-fabric's answer; only submission_settled is.
     const messageEnd = JSON.stringify({
       type: "message_end",

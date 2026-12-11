@@ -142,7 +142,8 @@ export function parsePiJsonOutput(stdout: string): {
       : count(usage.input) + count(usage.output) + count(usage.cacheRead) + count(usage.cacheWrite);
   if (last.status !== "done") {
     const detail = [last.error, last.reason].find((s): s is string => typeof s === "string" && s !== "");
-    const why = `${String(last.status)}${detail ? `: ${detail}` : ""}`;
+    const status = typeof last.status === "string" && last.status ? last.status : "no status";
+    const why = `${status}${detail ? `: ${detail}` : ""}`;
     return { text: null, tokens, error: `The judge stopped (${why})` };
   }
   if (typeof last.text !== "string") return { text: null, tokens, error: "The judge gave no answer" };
