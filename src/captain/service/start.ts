@@ -205,12 +205,16 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     for (const r of refusals) deps.err(`  ${r.rule}: ${r.reason}`);
     let why: string | null = null;
     let leftNew = false;
+    let reloadFailed = false;
     if (u.wrote) {
       try {
         if (u.current === null) fs.rmSync(u.unitPath, { force: true });
         else writeUnitFile(u.unitPath, u.current);
         const reload = systemctl("daemon-reload");
-        if (reload.status !== 0) why = `systemctl --user daemon-reload failed: ${firstLine(reload)}`;
+        if (reload.status !== 0) {
+          why = `systemctl --user daemon-reload failed: ${firstLine(reload)}`;
+          reloadFailed = true;
+        }
       } catch (e) {
         why = `could not put the old unit file back: ${e instanceof Error ? e.message : String(e)}`;
         leftNew = true;
@@ -238,6 +242,10 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
             ? " and systemd has loaded it, so the next start or restart runs the new unit"
             : "; systemd loads it at the next daemon-reload"
         }`,
+      );
+    if (reloadFailed && u.loaded)
+      deps.err(
+        `the old unit file is back at ${u.unitPath}, but systemd still has the new unit loaded until a daemon-reload, so a restart before then runs the new unit`,
       );
     return { code: 2, refusals, recovered, unitState: state };
   };

@@ -315,3 +315,105 @@ describe("codex 6: one unit per repo; a second mission can't replace the running
     expect(unitSlug("[Service]\n")).toBeNull();
   });
 });
+
+async function installedThenChanged(h: Harness, repo: string): Promise<{ unitPath: string; old: string }> {
+  const first = await startMission(repo, "m", h.deps);
+  expect(first.code).toBe(0);
+  const unitPath = first.unitPath ?? "";
+  fs.writeFileSync(unitPath, `${fs.readFileSync(unitPath, "utf8")}# old\n`);
+  return { unitPath, old: fs.readFileSync(unitPath, "utf8") };
+}
+
+/** Records the systemctl verbs; `fail` makes a verb exit 1. */
+function systemctlVerbs(h: Harness, fail: (verb: string) => boolean): string[] {
+  const log: string[] = [];
+  const base = h.deps.run;
+  h.deps.run = (file, args, opts) => {
+    if (file === "systemctl") {
+      log.push(args[1] ?? "");
+      if (fail(args[1] ?? "")) return { status: 1, stdout: "", stderr: `Job ${args[1]} failed` };
+    }
+    return base(file, args, opts);
+  };
+  return log;
+}
+
+describe("fix5 review nits: what the rollback says about the new unit file", () => {
+  test(
+    "Q1: the first daemon-reload fails and the restore hits EACCES; systemd loads it at the next daemon-reload",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      const unitDir = h.deps.paths.unitDir;
+      try {
+        const { unitPath, old } = await installedThenChanged(h, repo);
+        h.state.active = true;
+        const log = systemctlVerbs(h, (v) => {
+          if (v !== "daemon-reload") return false;
+          fs.chmodSync(unitDir, 0o500);
+          return true;
+        });
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(2);
+        expect(r.unitState).toBe("running");
+        expect(fs.readFileSync(unitPath, "utf8")).not.toBe(old);
+        expect(log).toEqual(["is-active", "daemon-reload", "is-active"]);
+        const text = h.lines.join("\n");
+        expect(text).toContain("could not put the old unit file back: EACCES");
+        expect(text).toContain(
+          `the new unit file is still at ${unitPath}; systemd loads it at the next daemon-reload`,
+        );
+        expect(text).not.toContain("systemd has loaded it");
+      } finally {
+        fs.chmodSync(unitDir, 0o700);
+        h.cleanup();
+      }
+    }),
+  );
+
+  test(
+    "Q2: enable fails, the old file is back, the rollback's daemon-reload fails; systemd still has the new unit",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      try {
+        const { unitPath, old } = await installedThenChanged(h, repo);
+        h.state.active = true;
+        let reloads = 0;
+        const log = systemctlVerbs(h, (v) => v === "enable" || (v === "daemon-reload" && ++reloads === 2));
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(2);
+        expect(r.unitState).toBe("running");
+        expect(fs.readFileSync(unitPath, "utf8")).toBe(old);
+        expect(log).toEqual(["is-active", "daemon-reload", "enable", "daemon-reload", "is-active"]);
+        const text = h.lines.join("\n");
+        expect(text).toContain(
+          "could not finish putting the old unit back (systemctl --user daemon-reload failed",
+        );
+        expect(text).toContain(
+          `the old unit file is back at ${unitPath}, but systemd still has the new unit loaded until a daemon-reload`,
+        );
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+
+  test(
+    "Q2 control: when the first daemon-reload already failed, nothing new was loaded, so no such line",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      try {
+        await installedThenChanged(h, repo);
+        h.state.active = true;
+        systemctlVerbs(h, (v) => v === "daemon-reload");
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(2);
+        expect(h.lines.join("\n")).not.toContain("still has the new unit loaded");
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+});
