@@ -95,6 +95,28 @@ export function plan(store: CaptainStore, caps: { tokens?: number | null; minute
   store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
 }
 
+/** A non-empty slice `a` worktree folder with no `.git`: what a crash in `git worktree add` leaves. */
+export function halfMade(repo: string): string {
+  const dir = path.join(repo, ".pi", "captains", "m", "worktrees", "a");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "README.md"), "partial");
+  return dir;
+}
+
+/** Wraps a runner so one command gives a canned answer; a `!` prefix makes it fail with that stderr. */
+export function override(
+  base: CommandRunner,
+  when: (file: string, args: readonly string[]) => string | null,
+): CommandRunner {
+  return (file, args, opts) => {
+    const stdout = when(file, args);
+    if (stdout === null) return base(file, args, opts);
+    return stdout.startsWith("!")
+      ? { status: 1, stdout: "", stderr: stdout.slice(1) }
+      : { status: 0, stdout, stderr: "" };
+  };
+}
+
 export const systemctlCalls = (h: Harness) => h.calls.filter((c) => c[0] === "systemctl");
 export const rules = (r: { refusals: { rule: string }[] }) => r.refusals.map((x) => x.rule);
 

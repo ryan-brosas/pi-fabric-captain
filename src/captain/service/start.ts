@@ -117,7 +117,7 @@ function preflight(root: string, mission: MissionRecord, slices: SliceRecord[], 
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }
-  const plan = planRecovery(mission, slices, deps.run);
+  const plan = planRecovery(mission, slices, deps.run, git);
   refusals.push(...plan.refusals);
   const ready: Ready = { pins: tools.pins, release, env, moves: plan.moves };
   return { refusals, ready };
@@ -166,6 +166,7 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     const { release, env, moves } = ready;
 
     const node = ready.pins.find((p) => p.name === "node")?.path as string;
+    const git = ready.pins.find((p) => p.name === "git")?.path as string;
     const name = unitName(root, deps.run);
     const text = renderUnit({ repoRoot: root, slug, node, releaseDir: release.dir, env });
     const invalid = verifyUnit(name, text, deps.run);
@@ -178,12 +179,19 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     if (changed) {
       deps.out(`${current === null ? "New" : "Changed"} unit ${unitPath}:`);
       deps.out(text);
-      for (const m of moves) deps.out(`will move half-made slice ${m.sliceId} worktree aside (${m.detail})`);
-      const ok = deps.yes || (deps.confirm ? await deps.confirm(`Install and start ${name}? [y/N] `) : false);
+    }
+    for (const m of moves) deps.out(`will move half-made slice ${m.sliceId} worktree aside (${m.detail})`);
+    // Ask before anything changes: a new or changed unit, or a worktree to move, even under an unchanged unit.
+    if (changed || moves.length > 0) {
+      const question = changed
+        ? `Install and start ${name}?`
+        : `Move those worktrees aside and start ${name}?`;
+      const ok = deps.yes || (deps.confirm ? await deps.confirm(`${question} [y/N] `) : false);
       if (!ok) {
+        const what = changed ? "install this unit" : "move half-made worktrees";
         const reason = deps.confirm
-          ? "you did not confirm the unit; nothing was changed"
-          : "a non-interactive start needs --yes to install this unit";
+          ? "you did not confirm; nothing was changed"
+          : `a non-interactive start needs --yes to ${what}`;
         return refuse([{ rule: "not-confirmed", reason }]);
       }
     }
@@ -191,10 +199,19 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     writeRelease(release);
     let recovered: Recovery[] = [];
     if (moves.length > 0) {
-      if (deps.run("systemctl", ["--user", "is-active", "--quiet", name]).status === 0) {
+      const active = deps.run("systemctl", ["--user", "is-active", "--quiet", name]).status === 0;
+      if (active && !changed) {
         deps.out(`${name} is running, so half-made worktrees were left alone; stop it and start again`);
       } else {
-        const done = applyRecovery(mission, moves, deps.run, deps.now());
+        let todo = moves;
+        if (active) {
+          // The unit restarts anyway, so stop the driver first, then move only what is still half-made.
+          const stop = deps.run("systemctl", ["--user", "stop", name]);
+          if (stop.status !== 0) return fail(`systemctl --user stop ${name} failed: ${firstLine(stop)}`);
+          const again = planRecovery(mission, store.listSlices(slug), deps.run, git).moves;
+          todo = again.filter((m) => moves.some((p) => p.sliceId === m.sliceId && p.dir === m.dir));
+        }
+        const done = applyRecovery(mission, todo, deps.run, deps.now(), git);
         recovered = done.recovered;
         for (const r of recovered)
           deps.out(`recovered slice ${r.sliceId} worktree (${r.detail}): moved to ${r.movedTo}`);

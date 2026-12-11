@@ -11,30 +11,19 @@ import { REQUIRED_TOOLS } from "../src/captain/service/tools.js";
 import { RUN_EXIT } from "../src/captain/service/types.js";
 import { renderUnit, unitName, verifyUnit } from "../src/captain/service/unit.js";
 import { inspectWorktree, stillRegistered } from "../src/captain/service/worktree-recovery.js";
-import { harness, plan, refusedWith, systemctlCalls, writeTools } from "./service-harness.js";
+import {
+  halfMade,
+  harness,
+  override,
+  plan,
+  refusedWith,
+  systemctlCalls,
+  writeTools,
+} from "./service-harness.js";
 import { commitFile, git, withRepo } from "./step-fixtures.js";
 
 const CLI_SRC = path.resolve(import.meta.dir, "..", "src", "cli.ts");
 const NODE = runCommand("sh", ["-c", "command -v node"]).stdout.trim();
-
-function halfMade(repo: string): string {
-  const dir = path.join(repo, ".pi", "captains", "m", "worktrees", "a");
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "README.md"), "partial");
-  return dir;
-}
-
-/** Wraps the harness runner so one command gives a canned answer. */
-function override(base: CommandRunner, when: (file: string, args: readonly string[]) => string | null) {
-  const run: CommandRunner = (file, args, opts) => {
-    const stdout = when(file, args);
-    if (stdout === null) return base(file, args, opts);
-    return stdout.startsWith("!")
-      ? { status: 1, stdout: "", stderr: stdout.slice(1) }
-      : { status: 0, stdout, stderr: "" };
-  };
-  return run;
-}
 
 const touchedRepo = (calls: string[][]) =>
   calls.filter((c) => c.includes("prune") || c.includes("unlock") || c.includes("is-active"));
@@ -161,10 +150,12 @@ describe("a refused or declined start changes nothing", () => {
     "skips worktree recovery while the unit is active, and says so",
     withRepo(async (repo, store) => {
       plan(store);
-      const dir = halfMade(repo);
       const h = harness();
-      h.state.active = true;
       try {
+        // Install the unit first: with the text unchanged, start has no reason to stop the driver.
+        expect((await startMission(repo, "m", h.deps)).code).toBe(0);
+        const dir = halfMade(repo);
+        h.state.active = true;
         const r = await startMission(repo, "m", h.deps);
         expect(r.code).toBe(0);
         expect(r.recovered).toEqual([]);
