@@ -68,14 +68,18 @@ export function findScopeConflicts(
   return conflicts;
 }
 
-/** Where a slice stands for the slices that depend on it and for its mission. */
-export type SliceOutcome = "done" | "failed" | "open";
+/**
+ * Where a slice stands for the slices that depend on it and for its mission. `dropped`: you dropped it
+ * from a card; the mission counts it as accepted, and a slice that depends on it blocks.
+ */
+export type SliceOutcome = "done" | "failed" | "open" | "dropped";
 
 type Node = Pick<SliceRecord, "id" | "status" | "parentSliceId">;
 
 /**
- * Each slice's outcome. `integrated` is done; `blocked` and `reverted` failed. A `split` slice is done
- * once all its parts are done and failed once any part failed; a part that split counts the same way.
+ * Each slice's outcome. `integrated` is done; `blocked` and `reverted` failed; `dropped` is dropped. A
+ * `split` slice is failed once any part failed, done once all its parts are done, and dropped once all
+ * are done or dropped with at least one dropped; a part that split counts the same way.
  */
 export function sliceOutcomes(slices: readonly Node[]): Map<string, SliceOutcome> {
   const byId = new Map(slices.map((s) => [s.id, s]));
@@ -91,10 +95,12 @@ export function sliceOutcomes(slices: readonly Node[]): Map<string, SliceOutcome
     let outcome: SliceOutcome = "open";
     if (status === "integrated") outcome = "done";
     else if (status === "blocked" || status === "reverted") outcome = "failed";
+    else if (status === "dropped") outcome = "dropped";
     else if (status === "split" && depth < slices.length) {
       const of = (parts.get(id) ?? []).map((part) => visit(part, depth + 1));
       if (of.includes("failed")) outcome = "failed";
       else if (of.length > 0 && of.every((o) => o === "done")) outcome = "done";
+      else if (of.length > 0 && of.every((o) => o === "done" || o === "dropped")) outcome = "dropped";
     }
     out.set(id, outcome);
     return outcome;

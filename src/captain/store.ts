@@ -3,16 +3,18 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { SPAWN_FENCE_FILE } from "../herdr/spawn-fence.js";
 import { resolveCaps, startRefusal, wholeNumber } from "./caps.js";
+import { frozenReason, refuseFrozen } from "./frozen.js";
 import { LENSES } from "./kernel.js";
 import { doneSliceIds, findScopeConflicts } from "./scope.js";
+import { CardTable, type NoteInput } from "./store-cards.js";
 import { FailureTable } from "./store-failures.js";
+import { type MergeHeads, MergeTable } from "./store-merges.js";
 import { MeterTable } from "./store-meter.js";
 import { type RebaseEnd, RebaseTable } from "./store-rebases.js";
 import {
   checkBaseBranch,
   checkSliceId,
   openCaptainDb,
-  rowToDecision,
   rowToMission,
   rowToSlice,
   rowToWorker,
@@ -73,6 +75,9 @@ export class CaptainStore {
   readonly failures: FailureTable;
   readonly meter: MeterTable; // worker metering and cap pauses (4.3)
   private readonly rebases: RebaseTable;
+  /** Accept Cards (ADR 0007). Wrap writes in `transaction`, then `writeSnapshot`. */
+  readonly cards: CardTable;
+  readonly merges: MergeTable; // merges started and not yet recorded
 
   constructor(repoRoot: string, dbFileName = "captain.sqlite") {
     this.repoRoot = path.resolve(repoRoot);
@@ -95,14 +100,26 @@ export class CaptainStore {
       (slug, kind, payload, sliceId) => this.recordEvent(slug, kind, payload, sliceId),
       wholeNumber,
     );
-    this.failures = new FailureTable(this.db, this.recordEvent.bind(this), wholeNumber, this);
+    this.cards = new CardTable(this.db, this.recordEvent.bind(this));
+    this.merges = new MergeTable(this.db, this.recordEvent.bind(this), (fn) => this.transaction(fn));
+    this.failures = new FailureTable(this.db, this.recordEvent.bind(this), wholeNumber, {
+      transaction: (fn) => this.transaction(fn),
+      addSpend: (slug, spend) => this.addSpend(slug, spend),
+      openSliceCard: (slug, id, block, at) => this.cards.openForSlice(slug, id, block, at),
+    });
     this.meter = new MeterTable(this.db, {
-      recordEvent: (slug, kind, payload) => this.recordEvent(slug, kind, payload),
+      recordEvent: (slug, kind, payload, sliceId) => this.recordEvent(slug, kind, payload, sliceId),
       wholeNumber,
       transaction: (fn) => this.transaction(fn),
       addSpend: (slug, spend) => this.addSpend(slug, spend),
       writeSnapshot: (slug) => this.writeSnapshot(slug),
       toWorker: rowToWorker,
+      openPauseCard: (slug, reason, at) => this.cards.openForPause(slug, reason, at),
+      cancelPauseCard: (slug, why, at) => {
+        const open = this.cards.forPause(slug);
+        if (open?.status === "open") this.cards.cancel(slug, open.id, why, at);
+      },
+      cancelOpenCards: (slug, why, at) => this.cards.cancelAll(slug, why, at),
     });
     this.rebases = new RebaseTable(this.db, (slug, kind, payload, sliceId) =>
       this.recordEvent(slug, kind, payload, sliceId),
@@ -202,6 +219,9 @@ export class CaptainStore {
     checkSliceId(input.id);
     const mission = this.getMission(input.missionSlug);
     if (!mission) throw new Error(`Unknown mission: ${input.missionSlug}`);
+    // An ended mission's slices never change (laws/slice.laws.ts), so it takes no new slice either.
+    if (mission.status === "completed" || mission.status === "aborted")
+      throw new Error(`Mission ${input.missionSlug} is ${mission.status}; it takes no new slices`);
     const now = Date.now();
     const defaultRunner = input.kind === "formal" ? "herdr.law-guard" : (input.seatRunner ?? "pi-durable");
 
@@ -383,17 +403,20 @@ export class CaptainStore {
   ): SliceRecord {
     const slice = this.getSlice(missionSlug, sliceId);
     if (!slice) throw new Error(`Unknown slice: ${sliceId}`);
-    this.db
-      .prepare(
-        `UPDATE slices
-         SET status = 'completed',
-             head_sha = COALESCE(?, head_sha),
-             terminal_address = COALESCE(?, terminal_address),
-             updated_at = ?
-         WHERE mission_slug = ? AND id = ?`,
-      )
-      .run(options?.headSha ?? null, options?.terminalAddress ?? null, Date.now(), missionSlug, sliceId);
-    this.recordEvent(missionSlug, "slice.completed", { headSha: options?.headSha }, sliceId);
+    this.transaction(() => {
+      refuseFrozen(this.db, missionSlug, sliceId);
+      this.db
+        .prepare(
+          `UPDATE slices
+           SET status = 'completed',
+               head_sha = COALESCE(?, head_sha),
+               terminal_address = COALESCE(?, terminal_address),
+               updated_at = ?
+           WHERE mission_slug = ? AND id = ?`,
+        )
+        .run(options?.headSha ?? null, options?.terminalAddress ?? null, Date.now(), missionSlug, sliceId);
+      this.recordEvent(missionSlug, "slice.completed", { headSha: options?.headSha }, sliceId);
+    });
     this.writeSnapshot(missionSlug);
     const updated = this.getSlice(missionSlug, sliceId);
     if (!updated) throw new Error(`Failed to reload slice ${sliceId}`);
@@ -444,6 +467,8 @@ export class CaptainStore {
     const refused = this.transaction(() => {
       const current = this.getSlice(missionSlug, sliceId);
       if (!current) return `Unknown slice: ${sliceId}`;
+      const frozen = frozenReason(this.db, missionSlug, sliceId);
+      if (frozen) return frozen;
       // A stale step (two runs at once) must not undo a merge; only the refinery's revert leaves integrated.
       if (current.status === "integrated" && nextStatus !== "reverted")
         return `Slice ${sliceId} is already integrated`;
@@ -453,6 +478,11 @@ export class CaptainStore {
         )
         .run(nextStatus, reason, Date.now(), missionSlug, sliceId);
       this.recordEvent(missionSlug, "slice.released", { reason, nextStatus }, sliceId);
+      this.merges.clear(missionSlug, sliceId);
+      // A blocked slice always has an open card: opened in the same transaction, so no crash separates them.
+      if (nextStatus === "blocked" || nextStatus === "reverted") {
+        this.cards.openForSlice(missionSlug, sliceId, { trigger: "unknown", reason }, Date.now());
+      }
       return null;
     });
     if (refused) return { ok: false, reason: refused };
@@ -462,15 +492,20 @@ export class CaptainStore {
     return { ok: true, slice: updated };
   }
 
-  markSliceIntegrated(missionSlug: string, sliceId: string, mergeSha: string): SliceRecord {
-    this.db
-      .prepare(
-        "UPDATE slices SET status = 'integrated', head_sha = ?, last_error = NULL, updated_at = ? WHERE mission_slug = ? AND id = ?",
-      )
-      .run(mergeSha, Date.now(), missionSlug, sliceId);
-    this.recordEvent(missionSlug, "slice.integrated", { mergeSha }, sliceId);
-    this.writeSnapshot(missionSlug);
-    const updated = this.getSlice(missionSlug, sliceId);
+  markSliceIntegrated(slug: string, sliceId: string, mergeSha: string, heads: MergeHeads): SliceRecord {
+    this.transaction(() => {
+      refuseFrozen(this.db, slug, sliceId);
+      this.merges.refuseLost(slug, sliceId, heads);
+      this.db
+        .prepare(
+          "UPDATE slices SET status = 'integrated', head_sha = ?, last_error = NULL, updated_at = ? WHERE mission_slug = ? AND id = ?",
+        )
+        .run(mergeSha, Date.now(), slug, sliceId);
+      this.recordEvent(slug, "slice.integrated", { mergeSha }, sliceId);
+      this.merges.clear(slug, sliceId);
+    });
+    this.writeSnapshot(slug);
+    const updated = this.getSlice(slug, sliceId);
     if (!updated) throw new Error(`Failed to reload slice ${sliceId}`);
     return updated;
   }
@@ -485,6 +520,24 @@ export class CaptainStore {
       return out;
     } catch (err) {
       if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /**
+   * Runs `fn` inside a SAVEPOINT of the open transaction: a throw undoes only `fn`'s writes and is rethrown,
+   * so the caller can still record why in the same transaction. Needs an open transaction.
+   */
+  savepoint<T>(fn: () => T): T {
+    if (!this.db.isTransaction) throw new Error("savepoint needs an open transaction");
+    this.db.exec("SAVEPOINT captain_sp");
+    try {
+      const out = fn();
+      this.db.exec("RELEASE captain_sp");
+      return out;
+    } catch (err) {
+      this.db.exec("ROLLBACK TO captain_sp");
+      this.db.exec("RELEASE captain_sp");
       throw err;
     }
   }
@@ -583,52 +636,14 @@ export class CaptainStore {
     return { ok: true };
   }
 
-  upsertDecision(card: DecisionCard): void {
-    this.db
-      .prepare(
-        `INSERT INTO decisions (
-          id, mission_slug, slice_id, title, summary, changes_summary, checks_summary,
-          proof_paths, terminal_address, fabric_decision_id, status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          title = excluded.title,
-          summary = excluded.summary,
-          changes_summary = excluded.changes_summary,
-          checks_summary = excluded.checks_summary,
-          proof_paths = excluded.proof_paths,
-          terminal_address = excluded.terminal_address,
-          fabric_decision_id = excluded.fabric_decision_id,
-          status = excluded.status,
-          updated_at = excluded.updated_at`,
-      )
-      .run(
-        card.id,
-        card.missionSlug,
-        card.sliceId,
-        card.title,
-        card.summary,
-        card.changesSummary,
-        card.checksSummary,
-        JSON.stringify(card.proofPaths),
-        card.terminalAddress,
-        card.fabricDecisionId,
-        card.status,
-        card.createdAt,
-        card.updatedAt,
-      );
-    this.recordEvent(
-      card.missionSlug,
-      "decision.upserted",
-      { id: card.id, status: card.status },
-      card.sliceId,
-    );
-    this.writeSnapshot(card.missionSlug);
+  /** Opens or updates a `note` card from Pi (`captain.decision_record`); see `CardTable.note`. */
+  recordNote(note: NoteInput, cancel = false): DecisionCard {
+    const card = this.transaction(() => this.cards.note(note, cancel, Date.now()));
+    this.writeSnapshot(note.missionSlug);
+    return card;
   }
 
   listDecisions(missionSlug: string): DecisionCard[] {
-    const rows = this.db
-      .prepare("SELECT * FROM decisions WHERE mission_slug = ? ORDER BY updated_at DESC")
-      .all(missionSlug) as Record<string, unknown>[];
-    return rows.map((r) => rowToDecision(r));
+    return this.cards.list(missionSlug);
   }
 }

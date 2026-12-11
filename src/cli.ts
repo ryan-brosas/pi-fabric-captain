@@ -3,13 +3,16 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
-import { refuseMissionFolder } from "./captain/provider-control.js";
+import { CARDS_USAGE, cardsCommand } from "./captain/cards-cli.js";
+import { refuseMissionFolder } from "./captain/control-guard.js";
+import { commandNotifier, type Notifier } from "./captain/notify.js";
 import { type CommandRunner, runCommand } from "./captain/service/exec.js";
 import { closeOnSignal, driveRepo, missionExit, UNIT_NAME } from "./captain/service/lifecycle.js";
 import { defaultServicePaths } from "./captain/service/paths.js";
 import { checkEnvFile } from "./captain/service/preflight.js";
 import { type StartDeps, startMission } from "./captain/service/start.js";
 import { RUN_EXIT } from "./captain/service/types.js";
+import { type Wake as ServiceWake, systemdWake } from "./captain/service/wake.js";
 import { defaultSlotsPath, SlotPool } from "./captain/slots.js";
 import { type MissionRunOptions, runMission } from "./captain/step/drive.js";
 import { HcWorkerHost } from "./captain/step/hc-host.js";
@@ -20,8 +23,7 @@ import { HcEventWake, repoLabel, type Wake } from "./captain/step/wake.js";
 import { CaptainStore } from "./captain/store.js";
 import { CliHerdrClient } from "./herdr/hc-client.js";
 
-const USAGE =
-  "usage: pi-fabric-captain run [--env-file <path>] <repo> <slug> [--interval <seconds>]\n       pi-fabric-captain run --unit <name> [--env-file <path>] [--interval <seconds>] <repo>\n       pi-fabric-captain start <repo> <slug> [--yes]";
+const USAGE = `usage: pi-fabric-captain run [--env-file <path>] <repo> <slug> [--interval <seconds>]\n       pi-fabric-captain run --unit <name> [--env-file <path>] [--interval <seconds>] <repo>\n       pi-fabric-captain start <repo> <slug> [--yes]\n${CARDS_USAGE}`;
 
 export interface CliDeps {
   /** Default: `hc` through `CliHerdrClient`. */
@@ -43,11 +45,15 @@ export interface CliDeps {
    * but only with the default host; a caller's own host brings its own, or none (the timer alone).
    */
   wake?: Wake;
+  /** Runs once per new Accept Card. Default: `commandNotifier()`, but only with the default host. */
+  notify?: Notifier;
+  /** Starts the repo's service after `cards answer`. Default: `systemctl --user start` with `start`'s overrides. */
+  serviceWake?: ServiceWake;
   /** Runs `systemctl` for `run --unit`. Default: `runCommand`; tests stub it. */
   run?: CommandRunner;
   /** The machine slot pool. Default: the one at `defaultSlotsPath()`, but only with the default host. */
   slots?: SlotPool;
-  /** The cwd `start` and `run` refuse when it sits in a Captain mission folder. Default: `process.cwd()`. */
+  /** The cwd `start`, `run` and `cards answer` refuse when it sits in a Captain mission folder. Default: `process.cwd()`. */
   cwd?: string;
 }
 
@@ -65,6 +71,11 @@ function fenced(deps: CliDeps, err: (l: string) => void): boolean {
     err(e instanceof Error ? e.message : String(e));
     return true;
   }
+}
+
+/** Like `judgeFor`: a caller that brings its own worker host brings its own notifier, or none (tests never notify). */
+export function notifierFor(deps: Pick<CliDeps, "host" | "notify">): Notifier | undefined {
+  return deps.host ? deps.notify : (deps.notify ?? commandNotifier());
 }
 
 /**
@@ -166,7 +177,9 @@ async function start(
 
 /** One short line for an applied effect: step, kind, slice, then what happened. */
 export function formatEffect(step: number, { effect, result }: AppliedEffect): string {
-  const parts = [`step ${step}`, effect.kind, "sliceId" in effect ? effect.sliceId : "-"];
+  const parts = [`step ${step}`, effect.kind, ("sliceId" in effect ? effect.sliceId : undefined) ?? "-"];
+  if (effect.kind === "applyAnswer") parts.push(effect.cardId, effect.option);
+  if (effect.kind === "notify") parts.push(effect.cardId);
   if (effect.kind === "startWorker" || effect.kind === "settle") parts.push(effect.role);
   if (effect.kind === "recordReview") parts.push(effect.lens, effect.passed ? "pass" : "fail");
   if (effect.kind === "settle")
@@ -201,6 +214,10 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
   const err = deps.err ?? ((line: string) => console.error(line));
   const cmd = argv[0];
   if (cmd === "start") return start(argv.slice(1), deps, out, err);
+  if (cmd === "cards") {
+    const wake = deps.serviceWake ?? systemdWake({ run: deps.start?.run, paths: deps.start?.paths });
+    return cardsCommand(argv.slice(1), { out, err, wake, cwd: deps.cwd });
+  }
   const args = cmd === "run" ? parseRun(argv.slice(1)) : null;
   if (!args) {
     err(USAGE);
@@ -228,7 +245,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     wake = deps.wake ?? (deps.host ? undefined : new HcEventWake({ labels }));
     // Like the judge: a caller that brings its own host brings its own pool, or none.
     if (!deps.host && !deps.slots) ownPool = new SlotPool({ path: defaultSlotsPath() });
-    const options = runOptions(args, deps, out, wake, deps.slots ?? ownPool);
+    const options = runOptions(args, deps, out, err, wake, deps.slots ?? ownPool);
     if (args.unit !== undefined)
       return await driveRepo(store, { ...options, unit: args.unit, run: deps.run ?? runCommand, out, err });
     const slug = args.slug as string;
@@ -254,6 +271,7 @@ function runOptions(
   args: RunArgs,
   deps: CliDeps,
   out: (l: string) => void,
+  err: (l: string) => void,
   wake: Wake | undefined,
   slots: SlotPool | undefined,
 ): MissionRunOptions {
@@ -264,12 +282,21 @@ function runOptions(
     wait: deps.wait,
     wake,
     tokenSources: deps.tokenSources,
+    notify: notifierFor(deps),
     slots,
     onStep: (r, slug) => {
       const tag = args.unit === undefined ? "" : `${slug} `;
       for (const e of r.tokenErrors) out(`${tag}step ${r.step} tokens - ${e.source} refused: ${e.error}`);
       for (const id of r.leasesLost)
         out(`${tag}step ${r.step} slots - lease lost for worker ${id}: stopping it`);
+      for (const m of r.merges) {
+        const at = `${tag}step ${r.step}`;
+        if (m.outcome === "left")
+          err(`${at} MERGE LEFT - slice ${m.sliceId}'s unrecorded merge stays: ${m.reason}`);
+        else if (m.outcome === "skipped")
+          err(`${at} merge - kept slice ${m.sliceId}'s merge in flight, not undone: ${m.reason}`);
+        else if (m.outcome === "undone") out(`${at} merge - undid slice ${m.sliceId}'s unrecorded merge`);
+      }
       for (const a of r.applied) out(`${tag}${formatEffect(r.step, a)}`);
     },
   };

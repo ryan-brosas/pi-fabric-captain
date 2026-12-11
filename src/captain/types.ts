@@ -1,7 +1,7 @@
 import type { Lens, Risk } from "./kernel.js";
 
 export type SliceKind = "parallel" | "stacked" | "research" | "formal";
-/** `split`: the judge split it into child slices, which replace it. */
+/** `split`: the judge split it into child slices, which replace it. `dropped`: you dropped it from a card. */
 export type SliceStatus =
   | "pending"
   | "in_progress"
@@ -9,7 +9,8 @@ export type SliceStatus =
   | "integrated"
   | "reverted"
   | "blocked"
-  | "split";
+  | "split"
+  | "dropped";
 
 /** Per-mission caps. A null cap is off: it never blocks a start. */
 export interface Caps {
@@ -153,10 +154,66 @@ export interface RebaseRecord {
   updatedAt: number;
 }
 
+/**
+ * Why a slice escalated. `failure`: the kernel's `afterFailure` said escalate. `rebase`: the rebase path
+ * blocked it. `law-edit`: its change edits law files. `dropped-dependency`: it depends on a dropped slice.
+ */
+export type EscalationTrigger =
+  | "failure"
+  | "worker-blocked"
+  | "template"
+  | "setup"
+  | "merge"
+  | "revert"
+  | "rebase"
+  | "law-edit"
+  | "dropped-dependency";
+
+/** What opens a slice card: the escalation's trigger and reason. */
+export interface SliceBlock {
+  trigger: EscalationTrigger | "unknown";
+  reason: string;
+}
+
+/**
+ * What an Accept Card asks (ADR 0007). `slice`: a blocked or reverted slice (retry, drop). `law-edit`: a
+ * change to law files, bound to one patch-id (approve, drop). `pause`: the service paused the mission by
+ * itself (raise-caps, resume, end). `note`: a record Pi wrote with `captain.decision_record` (ack).
+ */
+export type CardKind = "slice" | "law-edit" | "pause" | "note";
+export type CardOptionId = "retry" | "drop" | "approve" | "raise-caps" | "resume" | "end" | "ack";
+export type CardStatus = "open" | "answered" | "cancelled";
+/** Where an answer came from. */
+export type CardVia = "cli" | "pi" | "captain-ui" | "herdr-app" | "fabric-decisions";
+/** The values an option takes: `raise-caps` takes new caps. */
+export type CardValueName = "tokens" | "minutes" | "dollars";
+
+export interface CardOption {
+  id: CardOptionId;
+  label: string;
+  takes?: CardValueName[];
+}
+
+/** New caps for `raise-caps`: tokens, worker-minutes and whole cents. */
+export interface CardValues {
+  tokens?: number;
+  minutes?: number;
+  dollarCents?: number;
+}
+
+export interface CardAnswer {
+  option: CardOptionId;
+  values: CardValues;
+  answeredBy: string;
+  via: CardVia;
+  at: number;
+}
+
 export interface DecisionCard {
   id: string;
   missionSlug: string;
   sliceId: string | null;
+  kind: CardKind;
   title: string;
   summary: string;
   changesSummary: string;
@@ -164,7 +221,17 @@ export interface DecisionCard {
   proofPaths: string[];
   terminalAddress: string | null;
   fabricDecisionId: string | null;
-  status: "open" | "approved" | "rejected" | "expired";
+  /** `law-edit`: the patch-id an approval covers. Null otherwise. */
+  patchId: string | null;
+  options: CardOption[];
+  status: CardStatus;
+  answer: CardAnswer | null;
+  /** When the service applied the answer; null until then. */
+  appliedAt: number | null;
+  /** What applying the answer did. */
+  result: string | null;
+  /** When the notify command ran for this card (once); null until then. */
+  notifiedAt: number | null;
   createdAt: number;
   updatedAt: number;
 }

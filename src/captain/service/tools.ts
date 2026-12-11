@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { NOTIFY_TOOLS } from "../notify.js";
 import { type CommandRunner, firstLine } from "./exec.js";
 import type { Refusal, ToolPin, UnitEnv } from "./types.js";
 
@@ -54,6 +55,14 @@ export function resolveTools(
     else missing.push(name);
   }
   return { pins, missing };
+}
+
+/**
+ * The notify tools found on `searchPath` (`NOTIFY_TOOLS`), for the unit's PATH only: none is required,
+ * and none is probed, since running one may send a notification. Missing ones fall back at notify time.
+ */
+export function notifyPins(searchPath: string): ToolPin[] {
+  return resolveTools(NOTIFY_TOOLS, searchPath).pins;
 }
 
 /** The unit's fixed `PATH`: each pinned tool's folder in pin order, then `/usr/bin:/bin`. */

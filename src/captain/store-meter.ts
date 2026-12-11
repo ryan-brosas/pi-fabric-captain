@@ -60,14 +60,34 @@ export interface MissionPause {
   pausedAt: number;
 }
 
+/**
+ * `before` with a `captain.set_caps` change applied, or a RangeError: token and minute caps stay whole
+ * numbers of at least 1, the dollar cap is whole cents, and every cap must fit the kernel once scaled.
+ * Answering a cap card's `raise-caps` checks its values with this too.
+ */
+export function changedCaps(before: Caps, change: CapsChange): Caps {
+  for (const key of ["tokens", "minutes"] as const) {
+    const v = change[key];
+    if (v !== undefined && (typeof v !== "number" || v < 1))
+      throw new RangeError(`caps.${key} must stay set to a whole number of at least 1, got ${String(v)}`);
+  }
+  return resolveCaps(change, before);
+}
+
 /** What `MeterTable` needs from `CaptainStore`. */
 export interface MeterStore {
-  recordEvent(missionSlug: string, kind: string, payload: unknown): void;
+  recordEvent(missionSlug: string, kind: string, payload: unknown, sliceId?: string): void;
   wholeNumber(what: string, n: unknown): number;
   transaction<T>(fn: () => T): T;
   addSpend(missionSlug: string, spend: Partial<Spend>): unknown;
   writeSnapshot(missionSlug: string): unknown;
   toWorker(row: Record<string, unknown>): WorkerRecord;
+  /** Opens the card of a pause the service set by itself; called in the pause's transaction. */
+  openPauseCard(missionSlug: string, reason: string, at: number): unknown;
+  /** Cancels an open pause card: the mission was resumed another way. */
+  cancelPauseCard(missionSlug: string, why: string, at: number): void;
+  /** Cancels every open card of a mission; called in `end`'s transaction. */
+  cancelOpenCards(missionSlug: string, why: string, at: number): unknown;
 }
 
 /** The `worker_meter` and `mission_pauses` tables, reached as `store.meter`. Each write is one transaction. */
@@ -234,6 +254,8 @@ export class MeterTable {
       .run(missionSlug, cause, reason, when);
     const event = by === undefined ? { cause, reason, at: when } : { cause, by, reason, at: when };
     this.store.recordEvent(missionSlug, "mission.paused", event);
+    // Any pause the service sets by itself asks you, in the same transaction; a Pi pause does not.
+    if (cause !== "pi") this.store.openPauseCard(missionSlug, reason, when);
     return true;
   }
 
@@ -250,6 +272,7 @@ export class MeterTable {
       if (res.changes === 0) return false;
       const pausedFor = this.lastPause(missionSlug)?.cause ?? null;
       this.store.recordEvent(missionSlug, "mission.resumed", { by, reason, at: when, pausedFor });
+      this.store.cancelPauseCard(missionSlug, `resumed by ${by}`, when);
       return true;
     });
     if (resumed) this.store.writeSnapshot(missionSlug);
@@ -262,11 +285,6 @@ export class MeterTable {
    * untouched: a cap below it pauses the mission at the next step, as any cap does.
    */
   setCaps(missionSlug: string, change: CapsChange, by: string, at: number): Caps {
-    for (const key of ["tokens", "minutes"] as const) {
-      const v = change[key];
-      if (v !== undefined && (typeof v !== "number" || v < 1))
-        throw new RangeError(`caps.${key} must stay set to a whole number of at least 1, got ${String(v)}`);
-    }
     const caps = this.store.transaction(() => {
       const row = this.db.prepare("SELECT * FROM missions WHERE slug = ?").get(missionSlug) as
         | Record<string, unknown>
@@ -283,7 +301,7 @@ export class MeterTable {
         maxRetries: Number(row.max_retries),
         maxSplitDepth: Number(row.max_split_depth),
       };
-      const next = resolveCaps(change, before);
+      const next = changedCaps(before, change);
       const when = this.wholeNumber("caps.at", at);
       this.db
         .prepare(
@@ -297,6 +315,41 @@ export class MeterTable {
     });
     this.store.writeSnapshot(missionSlug);
     return caps;
+  }
+
+  /**
+   * Ends a mission early from its pause card: status `aborted`, which no start or step resumes. Its
+   * branches and worktrees stay. In the same transaction every slice not integrated, split or already
+   * dropped becomes `dropped` (laws/slice.laws.ts: ending a mission drops every slice not merged or
+   * split), with a reason that says the mission ended, and every open card of the mission is cancelled
+   * ("mission ended"). Returns false when it was already finished.
+   */
+  end(missionSlug: string, by: string, at: number): boolean {
+    const when = this.wholeNumber("end.at", at);
+    return this.store.transaction(() => {
+      const res = this.db
+        .prepare(
+          "UPDATE missions SET status = 'aborted', updated_at = ? WHERE slug = ? AND status IN ('active', 'paused')",
+        )
+        .run(when, missionSlug);
+      if (res.changes === 0) return false;
+      this.store.recordEvent(missionSlug, "mission.ended", { early: true, by, at: when });
+      const note = `Dropped: mission ended early by ${by}`;
+      const ids = this.db
+        .prepare(
+          "SELECT id FROM slices WHERE mission_slug = ? AND status NOT IN ('integrated', 'split', 'dropped') ORDER BY id",
+        )
+        .all(missionSlug) as { id: string }[];
+      const drop = this.db.prepare(
+        "UPDATE slices SET status = 'dropped', last_error = ?, updated_at = ? WHERE mission_slug = ? AND id = ?",
+      );
+      for (const { id } of ids) {
+        drop.run(note, when, missionSlug, id);
+        this.store.recordEvent(missionSlug, "slice.dropped", { note, missionEnded: true }, id);
+      }
+      this.store.cancelOpenCards(missionSlug, "mission ended", when);
+      return true;
+    });
   }
 
   /** The mission's last pause, or null if it never paused. */

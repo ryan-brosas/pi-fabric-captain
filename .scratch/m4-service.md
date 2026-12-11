@@ -64,7 +64,7 @@ Build split (child turn cap is 40): **4.1a** step core, store table, runner, tra
 
 - [ ] Judge host: `pi-fabric -p --mode json`; malformed, refused or missing answer means `escalate`; judge runs count toward caps (4.2a: host, escalation and `judge_runs` rows done; the prompt goes by `@file`, and a judge past its timeout gets SIGTERM then SIGKILL to its process group after 5 s; metering them is 4.3)
 - [x] `kernel.afterFailure` with cause: retry back to pending, split up to depth 2, escalate; security and formal review failures always escalate. A split slice is done once all its parts merge and failed once any part fails (dependants and the CLI read this), and a part's globs must sit inside the slice's
-- [ ] Accept Cards as pi-fabric decisions (`pi-fabric decisions list/answer --root <meshRoot>`); every blocked slice has an open card after a step
+- [ ] Accept Cards in Captain's `decisions` table (Q43, ADR 0007); every blocked slice has an open card after a step; `pi-fabric-captain cards list/answer` (4.2b); a Pi session with Captain mirrors open cards into `/fabric decisions` and writes answers back, and `/captain` and herdr-app answer cards (4.2c)
 - [ ] Law-edit card: answering it sets `lawEditsApproved` for that slice and patch-id only
 - [x] Missing lens template escalates
 - [ ] Notify command as an argv list; default `omarchy-notification-send -u critical --sticky` with **Open** (`omarchy-launch-terminal-herdr`) and **Keep** actions, fallback `notify-send`; a failing command is logged and the step continues

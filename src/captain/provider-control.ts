@@ -3,9 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { FabricActionDescriptor, FabricInvocationContext } from "pi-fabric/protocol";
-import { refuseFencedCwd } from "../herdr/spawn-fence.js";
+import { answerCard } from "./cards.js";
+import { refuseMissionFolder } from "./control-guard.js";
 import { type PiConfirm, startFromPi } from "./service/pi-start.js";
 import type { StartDeps } from "./service/start.js";
+import { systemdWake, type Wake } from "./service/wake.js";
 import { CaptainStore } from "./store.js";
 import type { CapsChange } from "./store-meter.js";
 
@@ -50,7 +52,7 @@ export const CONTROL_DESCRIPTORS: FabricActionDescriptor[] = [
   {
     name: "resume",
     description:
-      "Resume a paused mission. A cap still reached pauses it again at the next step. If the service stopped while paused, start it again with captain.start.",
+      "Resume a paused mission and start its Captain service again if it exited while paused. A cap still reached pauses it again at the next step.",
     risk: "write",
     inputSchema: {
       type: "object",
@@ -74,6 +76,26 @@ export const CONTROL_DESCRIPTORS: FabricActionDescriptor[] = [
       required: ["slug"],
       properties: {
         slug: { type: "string", minLength: 1 },
+        tokenCap: { type: "integer", minimum: 1 },
+        minuteCap: { type: "integer", minimum: 1 },
+        dollarCap: { type: "number", minimum: 0 },
+        repoRoot: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "card_answer",
+    description:
+      "Answer an open Accept Card (first answer wins). The Captain service applies it at its next step, and is started if it exited. raise-caps takes tokenCap, minuteCap or dollarCap.",
+    risk: "write",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["slug", "cardId", "option"],
+      properties: {
+        slug: { type: "string", minLength: 1 },
+        cardId: { type: "string", minLength: 1 },
+        option: { type: "string", minLength: 1 },
         tokenCap: { type: "integer", minimum: 1 },
         minuteCap: { type: "integer", minimum: 1 },
         dollarCap: { type: "number", minimum: 0 },
@@ -122,16 +144,39 @@ export function pauseFromPi(store: CaptainStore, slug: string, by: string, reaso
   return { paused, status, message, pause: store.meter.lastPause(slug) };
 }
 
-/** Resumes a paused mission for Pi. */
-export function resumeFromPi(store: CaptainStore, slug: string, by: string, reason: string, at = Date.now()) {
+/** The wake Pi uses: `systemctl --user start` with start's own runner and paths, so tests stub both. */
+export const wakeFor = (start?: Partial<StartDeps>): Wake =>
+  systemdWake({ run: start?.run, paths: start?.paths });
+
+/** Resumes a paused mission for Pi, then wakes its service, which exits while paused (exit 3). */
+export function resumeFromPi(
+  store: CaptainStore,
+  slug: string,
+  by: string,
+  reason: string,
+  wake?: Wake,
+  at = Date.now(),
+) {
   const mission = store.getMission(slug);
   if (!mission) throw new Error(`Unknown mission: ${slug}`);
   const resumed = store.meter.resume(slug, by, reason, at);
   const status = store.getMission(slug)?.status ?? mission.status;
+  let woke = null;
+  if (resumed && wake) {
+    try {
+      woke = wake(store.repoRoot, slug);
+    } catch (err) {
+      woke = {
+        woke: false,
+        unit: null,
+        reason: `wake failed: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
   const message = resumed
-    ? `resumed ${slug}; a cap still reached pauses it again at the next step. If its service stopped while paused, start it again (captain.start or /captain start ${slug}).`
+    ? `resumed ${slug}; a cap still reached pauses it again at the next step. Service: ${woke?.reason ?? "not woken"}.`
     : `mission ${slug} is ${status}, not paused; nothing to resume`;
-  return { resumed, status, message };
+  return { resumed, status, message, wake: woke };
 }
 
 function capsChange(args: Record<string, unknown>): CapsChange {
@@ -148,25 +193,12 @@ function capsChange(args: Record<string, unknown>): CapsChange {
 }
 
 /**
- * Refuses a Captain control from a cwd at or under a `.herdr-spawn-fence`: a Captain worker's own session
- * or shell (slice worktrees sit under `.pi/captains/`). Pi's controls and the CLI's `start` and `run` share
- * this message.
- */
-export function refuseMissionFolder(cwd: string): void {
-  try {
-    refuseFencedCwd(cwd);
-  } catch (err) {
-    const why = err instanceof Error ? err.message : String(err);
-    throw new Error(`Captain controls are refused inside a Captain mission folder (${why})`);
-  }
-}
-
-/**
  * The caller guard for every control action: a session whose cwd sits at or under a `.herdr-spawn-fence`
  * (a Captain worker's own session; slice worktrees sit under `.pi/captains/`) is refused, and so is a
  * repoRoot other than the git toplevel of the caller's cwd. Returns that toplevel. It stops a worker's own
  * session only: a child agent the worker spawns with its cwd in the main repo passes, and so do the CLI
- * (whose `start` and `run` check only the process cwd) and the store from bash, since they run as the same user.
+ * (whose `start`, `run` and `cards answer` check only the process cwd) and the store from bash, since they
+ * run as the same user.
  */
 export function controlRoot(cwd: string, repoRoot: string | undefined): string {
   refuseMissionFolder(cwd);
@@ -198,6 +230,7 @@ export async function invokeControl(
   args: Record<string, unknown>,
   context: FabricInvocationContext,
   startOverrides?: Partial<StartDeps>,
+  wake: Wake = wakeFor(startOverrides),
 ): Promise<unknown> {
   const slug = text(args.slug, "");
   if (slug === "") throw new Error(`captain.${actionName} needs a slug`);
@@ -217,7 +250,20 @@ export async function invokeControl(
   const store = new CaptainStore(repoRoot);
   try {
     if (actionName === "pause") return pauseFromPi(store, slug, by, text(args.reason, "no reason given"));
-    if (actionName === "resume") return resumeFromPi(store, slug, by, text(args.reason, "no reason given"));
+    if (actionName === "resume")
+      return resumeFromPi(store, slug, by, text(args.reason, "no reason given"), wake);
+    if (actionName === "card_answer") {
+      const n = (v: unknown) => (typeof v === "number" ? v : undefined);
+      const values = { tokens: n(args.tokenCap), minutes: n(args.minuteCap), dollars: n(args.dollarCap) };
+      const input = {
+        slug,
+        cardId: text(args.cardId, ""),
+        option: text(args.option, ""),
+        values,
+        answeredBy: by,
+      };
+      return answerCard(store, { ...input, via: "pi" }, wake);
+    }
     if (actionName === "set_caps") {
       const caps = store.meter.setCaps(slug, capsChange(args), by, Date.now());
       const paused = store.getMission(slug)?.status === "paused";
