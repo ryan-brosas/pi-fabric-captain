@@ -9,6 +9,7 @@ import {
   rowToDecision,
   rowToMission,
   rowToSlice,
+  rowToWorker,
   sanitizeSlug,
   writeCapyDrive,
   writeMissionSnapshot,
@@ -19,11 +20,15 @@ import type {
   MissionRecord,
   MissionSnapshot,
   ReviewVerdict,
+  Role,
   SliceKind,
   SliceRecord,
   SliceStatus,
   Spend,
   VerifyReceipt,
+  WorkerOutcome,
+  WorkerRecord,
+  WorkerVerdict,
 } from "./types.js";
 
 export interface InitMissionInput {
@@ -63,6 +68,28 @@ export interface AddSliceInput {
   dependsOn?: string[];
   parentSliceId?: string;
 }
+
+export interface AddWorkerInput {
+  id: string;
+  missionSlug: string;
+  sliceId: string;
+  role: Role;
+  terminal: string;
+  reportPath: string;
+  patchId?: string | null;
+  startedAt: number;
+}
+
+export interface WorkerSettlement {
+  outcome: WorkerOutcome;
+  verdict: WorkerVerdict | null;
+  summary: string;
+  endedAt: number;
+}
+
+const ROLES: readonly string[] = ["builder", ...LENSES];
+const OUTCOMES: readonly string[] = ["completed", "failed", "blocked"];
+const VERDICTS: readonly (string | null)[] = ["pass", "fail", null];
 
 export class CaptainStore {
   readonly repoRoot: string;
@@ -448,6 +475,82 @@ export class CaptainStore {
     const updated = this.getSlice(missionSlug, sliceId);
     if (!updated) throw new Error(`Failed to reload slice ${sliceId}`);
     return updated;
+  }
+
+  /** Records a started builder or reviewer. It stays unsettled until `settleWorker`. */
+  addWorker(input: AddWorkerInput): WorkerRecord {
+    if (!ROLES.includes(input.role)) throw new TypeError(`Unknown worker role: ${String(input.role)}`);
+    if (!this.getSlice(input.missionSlug, input.sliceId)) {
+      throw new Error(`Unknown slice: ${input.missionSlug}/${input.sliceId}`);
+    }
+    this.db
+      .prepare(
+        `INSERT INTO workers (
+          id, mission_slug, slice_id, role, terminal, report_path, patch_id, started_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.id,
+        input.missionSlug,
+        input.sliceId,
+        input.role,
+        input.terminal,
+        input.reportPath,
+        input.patchId ?? null,
+        wholeNumber("worker.startedAt", input.startedAt),
+      );
+    this.recordEvent(
+      input.missionSlug,
+      "worker.started",
+      { id: input.id, role: input.role, terminal: input.terminal, patchId: input.patchId ?? null },
+      input.sliceId,
+    );
+    const worker = this.getWorker(input.id);
+    if (!worker) throw new Error(`Failed to load worker ${input.id}`);
+    return worker;
+  }
+
+  getWorker(id: string): WorkerRecord | null {
+    const row = this.db.prepare("SELECT * FROM workers WHERE id = ?").get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? rowToWorker(row) : null;
+  }
+
+  /** Workers of a mission that have not settled, oldest first. */
+  listUnsettledWorkers(missionSlug: string): WorkerRecord[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM workers WHERE mission_slug = ? AND ended_at IS NULL ORDER BY started_at ASC, rowid ASC",
+      )
+      .all(missionSlug) as Record<string, unknown>[];
+    return rows.map((r) => rowToWorker(r));
+  }
+
+  /** Settles a worker once. Settling an unknown or settled worker throws. */
+  settleWorker(id: string, settlement: WorkerSettlement): WorkerRecord {
+    if (!OUTCOMES.includes(settlement.outcome)) {
+      throw new TypeError(`Unknown worker outcome: ${String(settlement.outcome)}`);
+    }
+    if (!VERDICTS.includes(settlement.verdict)) {
+      throw new TypeError(`Unknown worker verdict: ${String(settlement.verdict)}`);
+    }
+    const res = this.db
+      .prepare(
+        "UPDATE workers SET ended_at = ?, outcome = ?, verdict = ?, summary = ? WHERE id = ? AND ended_at IS NULL",
+      )
+      .run(
+        wholeNumber("worker.endedAt", settlement.endedAt),
+        settlement.outcome,
+        settlement.verdict,
+        settlement.summary,
+        id,
+      );
+    const worker = this.getWorker(id);
+    if (!worker) throw new Error(`Unknown worker: ${id}`);
+    if (res.changes === 0) throw new Error(`Worker ${id} already settled`);
+    this.recordEvent(worker.missionSlug, "worker.settled", { id, ...settlement }, worker.sliceId);
+    return worker;
   }
 
   upsertDecision(card: DecisionCard): void {

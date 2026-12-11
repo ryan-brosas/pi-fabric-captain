@@ -171,6 +171,107 @@ describe("CaptainStore (SQLite WAL + Capy Drive + kernel caps + scope leases)", 
     }
   });
 
+  test("records workers, lists the unsettled ones per mission, and settles each once", () => {
+    const repo = tempRepo();
+    const store = new CaptainStore(repo);
+    try {
+      store.initMission({ slug: "wk", goal: "Workers" });
+      store.initMission({ slug: "other", goal: "Other" });
+      store.addSlice({ missionSlug: "wk", id: "s1", title: "One", scopeGlobs: ["a/**"] });
+      store.addSlice({ missionSlug: "other", id: "s1", title: "One", scopeGlobs: ["a/**"] });
+      const builder = store.addWorker({
+        id: "w1",
+        missionSlug: "wk",
+        sliceId: "s1",
+        role: "builder",
+        terminal: "t1",
+        reportPath: "/tmp/w1/report.json",
+        startedAt: 10,
+      });
+      expect(builder).toEqual({
+        id: "w1",
+        missionSlug: "wk",
+        sliceId: "s1",
+        role: "builder",
+        terminal: "t1",
+        reportPath: "/tmp/w1/report.json",
+        patchId: null,
+        startedAt: 10,
+        endedAt: null,
+        outcome: null,
+        verdict: null,
+        summary: null,
+      });
+      store.addWorker({
+        id: "w2",
+        missionSlug: "wk",
+        sliceId: "s1",
+        role: "security-reviewer",
+        terminal: "t2",
+        reportPath: "/tmp/w2/report.json",
+        patchId: "p1",
+        startedAt: 11,
+      });
+      store.addWorker({
+        id: "w3",
+        missionSlug: "other",
+        sliceId: "s1",
+        role: "builder",
+        terminal: "t3",
+        reportPath: "/tmp/w3/report.json",
+        startedAt: 9,
+      });
+      expect(store.listUnsettledWorkers("wk").map((w) => [w.id, w.patchId])).toEqual([
+        ["w1", null],
+        ["w2", "p1"],
+      ]);
+
+      const settled = store.settleWorker("w2", {
+        outcome: "completed",
+        verdict: "fail",
+        summary: "found a bug",
+        endedAt: 20,
+      });
+      expect(settled).toMatchObject({
+        outcome: "completed",
+        verdict: "fail",
+        summary: "found a bug",
+        endedAt: 20,
+      });
+      expect(store.listUnsettledWorkers("wk").map((w) => w.id)).toEqual(["w1"]);
+      expect(store.listUnsettledWorkers("other").map((w) => w.id)).toEqual(["w3"]);
+
+      const again = { outcome: "completed" as const, verdict: null, summary: "", endedAt: 21 };
+      expect(() => store.settleWorker("w2", again)).toThrow("Worker w2 already settled");
+      expect(() => store.settleWorker("nope", again)).toThrow("Unknown worker: nope");
+      expect(() => store.settleWorker("w1", { ...again, outcome: "done" as unknown as "completed" })).toThrow(
+        "Unknown worker outcome: done",
+      );
+      expect(() => store.settleWorker("w1", { ...again, verdict: "maybe" as unknown as "pass" })).toThrow(
+        "Unknown worker verdict: maybe",
+      );
+      expect(store.getWorker("w1")?.endedAt).toBeNull();
+
+      const bad = {
+        id: "w4",
+        missionSlug: "wk",
+        sliceId: "s1",
+        terminal: "t",
+        reportPath: "r",
+        startedAt: 1,
+      };
+      expect(() => store.addWorker({ ...bad, role: "captain" as unknown as "builder" })).toThrow(
+        "Unknown worker role: captain",
+      );
+      expect(() => store.addWorker({ ...bad, role: "builder", sliceId: "zz" })).toThrow(
+        "Unknown slice: wk/zz",
+      );
+    } finally {
+      store.close();
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   test("releaseSlice sets the status it is given", () => {
     const repo = tempRepo();
     const store = new CaptainStore(repo);

@@ -14,16 +14,22 @@ export type SettlementDecision =
 export function buildHerdrTaskPrompt(
   task: string,
   reportPath: string,
-  options?: { readOnly?: boolean; sliceId?: string },
+  options?: { readOnly?: boolean; sliceId?: string; review?: boolean },
 ): string {
+  const verdictField = options?.review ? '"verdict":"pass"|"fail",' : "";
   const lines = [
     task.trim(),
     "",
     "---",
     "Captain completion receipt (required when you finish or get blocked):",
     `Write a compact JSON file to ${reportPath} with shape:`,
-    '{"status":"completed"|"failed"|"blocked","summary":"<one line>","output":"<details or artifact paths>","files":["..."],"checks":[{"cmd":"...","exitCode":0}]}',
+    `{"status":"completed"|"failed"|"blocked",${verdictField}"summary":"<one line>","output":"<details or artifact paths>","files":["..."],"checks":[{"cmd":"...","exitCode":0}]}`,
   ];
+  if (options?.review) {
+    lines.push(
+      'Set "verdict" to "pass" only when the change is ready to merge as it is; otherwise "fail", with the findings in "summary" and "output". A receipt without a verdict counts as a fail.',
+    );
+  }
   if (options?.readOnly) {
     lines.push("Read-only enforcement is active: do not modify, create, or delete repository files.");
   }
@@ -66,6 +72,7 @@ export function readHerdrReport(reportPath: string): HerdrReportPayload | null {
           })
         : undefined,
       blockedReason: typeof parsed.blockedReason === "string" ? parsed.blockedReason : undefined,
+      verdict: parsed.verdict === "pass" || parsed.verdict === "fail" ? parsed.verdict : undefined,
     };
   } catch {
     return { status: "completed", summary: raw.slice(0, 200), output: raw };

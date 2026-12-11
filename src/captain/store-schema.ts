@@ -10,6 +10,7 @@ import type {
   SliceRecord,
   SliceStatus,
   VerifyReceipt,
+  WorkerRecord,
 } from "./types.js";
 
 export const SCHEMA_VERSION = 2;
@@ -129,6 +130,22 @@ function createSchema(db: DatabaseSync): void {
       updated_at INTEGER NOT NULL
     );
 
+    CREATE TABLE workers (
+      id TEXT PRIMARY KEY,
+      mission_slug TEXT NOT NULL REFERENCES missions(slug) ON DELETE CASCADE,
+      slice_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      terminal TEXT NOT NULL,
+      report_path TEXT NOT NULL,
+      patch_id TEXT,
+      started_at INTEGER NOT NULL,
+      ended_at INTEGER,
+      outcome TEXT,
+      verdict TEXT,
+      summary TEXT
+    );
+    CREATE INDEX workers_unsettled ON workers (mission_slug, ended_at);
+
     CREATE TABLE events (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       mission_slug TEXT NOT NULL,
@@ -193,6 +210,25 @@ export function rowToSlice(row: Record<string, unknown>): SliceRecord {
     lastError: typeof row.last_error === "string" ? row.last_error : null,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
+  };
+}
+
+const optStr = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
+export function rowToWorker(row: Record<string, unknown>): WorkerRecord {
+  return {
+    id: String(row.id),
+    missionSlug: String(row.mission_slug),
+    sliceId: String(row.slice_id),
+    role: String(row.role) as WorkerRecord["role"],
+    terminal: String(row.terminal),
+    reportPath: String(row.report_path),
+    patchId: optStr(row.patch_id),
+    startedAt: Number(row.started_at),
+    endedAt: optNum(row.ended_at),
+    outcome: optStr(row.outcome) as WorkerRecord["outcome"],
+    verdict: optStr(row.verdict) as WorkerRecord["verdict"],
+    summary: optStr(row.summary),
   };
 }
 
