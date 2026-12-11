@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { PiFabricJudgeHost, parseJudgeAnswer, parsePiJsonOutput } from "../src/captain/step/judge.js";
+import {
+  JUDGE_ASK,
+  PiFabricJudgeHost,
+  parseJudgeAnswer,
+  parsePiJsonOutput,
+} from "../src/captain/step/judge.js";
 
 const assistant = (text: string, totalTokens: number, extra: Record<string, unknown> = {}) =>
   JSON.stringify({
@@ -85,7 +90,9 @@ describe("judge answers", () => {
     const host = new PiFabricJudgeHost({ command: script, model: "p/m", maxTurns: 3 });
     const reply = await host.ask({ missionSlug: "m", sliceId: "a", cwd: dir, prompt: "judge this" });
     expect(reply).toMatchObject({ answer: "split", tokens: 42, error: null });
-    expect(fs.readFileSync(argvFile, "utf8").trim().split("\n")).toEqual([
+    const argv = fs.readFileSync(argvFile, "utf8").trim().split("\n");
+    expect(argv.slice(-2)).toEqual([expect.stringMatching(/^@.*prompt\.md$/), JUDGE_ASK]);
+    expect(argv.slice(0, -2)).toEqual([
       "-p",
       "--mode",
       "json",
@@ -97,7 +104,6 @@ describe("judge answers", () => {
       dir,
       "--model",
       "p/m",
-      "judge this",
     ]);
     process.env.JUDGE_FAIL = "1";
     try {

@@ -1,0 +1,109 @@
+import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { MAX_PROMPT_TEXT, resolveFailure } from "../src/captain/step/failure.js";
+import { JUDGE_ASK, PiFabricJudgeHost, parseJudgeAnswer } from "../src/captain/step/judge.js";
+import { FakeJudge, withRepo } from "./step-fixtures.js";
+
+const answer = JSON.stringify({
+  type: "message_end",
+  message: {
+    role: "assistant",
+    content: [{ type: "text", text: '{"next":"retry"}' }],
+    usage: { totalTokens: 3 },
+  },
+});
+
+function script(body: (dir: string) => string): { dir: string; file: string } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "captain-judge-host-"));
+  const file = path.join(dir, "pi-fabric");
+  fs.writeFileSync(file, `#!/bin/sh\n${body(dir)}\n`, { mode: 0o755 });
+  return { dir, file };
+}
+
+function gone(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return true;
+  }
+  try {
+    return fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1]?.startsWith("Z") ?? false;
+  } catch {
+    return true;
+  }
+}
+
+describe("the pi-fabric judge process", () => {
+  test("a judge that ignores SIGTERM is killed with its process group after the grace, and the answer never waits past timeout plus grace", async () => {
+    const { dir, file } = script(
+      (dir) => `trap '' TERM\nsleep 30 &\necho "$$ $!" > '${dir}/pids'\nwait\nwait`,
+    );
+    const host = new PiFabricJudgeHost({ command: file, timeoutMs: 300, killGraceMs: 400 });
+    const started = performance.now();
+    const reply = await host.ask({ missionSlug: "m", sliceId: "a", cwd: dir, prompt: "judge" });
+    const took = performance.now() - started;
+    expect(reply).toMatchObject({ answer: "malformed" });
+    expect(reply.error).toContain("timed out after 300 ms");
+    expect(took).toBeGreaterThanOrEqual(650);
+    expect(took).toBeLessThan(300 + 400 + 1_000);
+    const pids = fs.readFileSync(path.join(dir, "pids"), "utf8").trim().split(" ").map(Number);
+    expect(pids.length).toBe(2);
+    const deadline = Date.now() + 2_000;
+    while (!pids.every(gone) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    expect(pids.every(gone)).toBe(true);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a 1 MiB judge prompt goes by file: argv stays small and the judge reads all of it", async () => {
+    const { dir, file } = script(
+      (dir) =>
+        `printf '%s\\n' "$@" > '${dir}/argv'\nfor a in "$@"; do case "$a" in @*) cp "\${a#@}" '${dir}/prompt';; esac; done\nprintf '%s\\n' '${answer}'`,
+    );
+    const prompt = `You judge ${"y".repeat(1024 * 1024)}`;
+    const host = new PiFabricJudgeHost({ command: file });
+    const reply = await host.ask({ missionSlug: "m", sliceId: "a", cwd: dir, prompt });
+    expect(reply).toMatchObject({ answer: "retry", tokens: 3, error: null });
+    expect(fs.readFileSync(path.join(dir, "argv")).length).toBeLessThan(4 * 1024);
+    const argv = fs.readFileSync(path.join(dir, "argv"), "utf8").trim().split("\n");
+    expect(argv.at(-1)).toBe(JUDGE_ASK);
+    expect(argv.at(-2)).toMatch(/^@.*prompt\.md$/);
+    expect(fs.readFileSync(path.join(dir, "prompt"), "utf8")).toBe(prompt);
+    expect(fs.existsSync((argv.at(-2) as string).slice(1))).toBe(false);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a judge that prints more than the output cap is stopped as too much output, not as timed out", async () => {
+    const { dir, file } = script(() => "head -c 5000 /dev/zero | tr '\\0' x");
+    const host = new PiFabricJudgeHost({ command: file, maxOutputBytes: 1000, killGraceMs: 200 });
+    const reply = await host.ask({ missionSlug: "m", sliceId: "a", cwd: dir, prompt: "judge" });
+    expect(reply.answer).toBe("malformed");
+    expect(reply.error).toContain("gave too much output (over 1000 bytes)");
+    expect(reply.error).not.toContain("timed out");
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a fence that never closes over 60 KB of whitespace reads at once", () => {
+    const started = performance.now();
+    expect(parseJudgeAnswer(`\`\`\`json${" ".repeat(60_000)}`).answer).toBe("malformed");
+    expect(performance.now() - started).toBeLessThan(200);
+  });
+
+  test(
+    "a 1 MiB failure summary is cut in the judge prompt, keeping its end",
+    withRepo(async (_repo, store) => {
+      const mission = store.initMission({ slug: "m", goal: "Big summary" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      store.claimSlice("m", "a");
+      const judge = new FakeJudge([{ answer: "escalate" }]);
+      const reason = `${"z".repeat(1024 * 1024)} the last words`;
+      const ctx = { store, mission, judge, now: () => 5, newId: () => "j" };
+      await resolveFailure(ctx, { kind: "fail", sliceId: "a", cause: { kind: "work" }, reason });
+      const prompt = judge.asked[0]?.prompt ?? "";
+      expect(prompt.length).toBeLessThan(MAX_PROMPT_TEXT + 4 * 1024);
+      expect(prompt).toContain("characters cut]");
+      expect(prompt).toContain("the last words");
+    }),
+  );
+});

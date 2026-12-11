@@ -1,4 +1,7 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { JudgeAnswer } from "../kernel.js";
 import type { SplitPart } from "../store-failures.js";
 
@@ -47,11 +50,12 @@ const malformed = (reason: string, tokens = 0, error: string | null = reason): J
 });
 
 function candidates(text: string): string[] {
-  // Only the tail: the answer ends the text, and the fence regex stays linear in a bounded string.
+  // Only the tail: the answer ends the text. The fence regex has no `\s*` before its lazy body, which
+  // would backtrack quadratically over whitespace after an unclosed fence.
   const tail = text.slice(-TAIL_CHARS);
   const out = [tail.trim()];
   let fences = 0;
-  for (const m of tail.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)) {
+  for (const m of tail.matchAll(/```(?:json)?([\s\S]*?)```/g)) {
     out.push((m[1] ?? "").trim());
     if (++fences >= MAX_OPENS) break;
   }
@@ -140,15 +144,26 @@ export interface PiFabricJudgeHostOptions {
   model?: string;
   /** Default 10 minutes. */
   timeoutMs?: number;
+  /** After the timeout, how long the judge's process group has between SIGTERM and SIGKILL. Default 5 s. */
+  killGraceMs?: number;
+  /** Default 32 MiB of stdout; more stops the judge. */
+  maxOutputBytes?: number;
   /** Default 20. */
   maxTurns?: number;
 }
 
-/** Runs each judge headless, read-only and without a saved session: `pi-fabric -p --mode json`. */
+export const JUDGE_ASK = "Judge the failed slice described in the attached file.";
+
+/**
+ * Runs each judge headless, read-only and without a saved session: `pi-fabric -p --mode json`. The
+ * prompt goes in a file (`@file`), since one argv string over 128 KiB never starts. Each judge runs in
+ * its own process group; at the timeout the group gets SIGTERM, then SIGKILL after the grace, and the
+ * answer never waits longer than timeout plus grace.
+ */
 export class PiFabricJudgeHost implements JudgeHost {
   constructor(private readonly options: PiFabricJudgeHostOptions = {}) {}
 
-  argv(req: JudgeRequest): string[] {
+  argv(req: Pick<JudgeRequest, "cwd">, promptFile: string): string[] {
     const model = this.options.model ? ["--model", this.options.model] : [];
     const turns = String(this.options.maxTurns ?? 20);
     return [
@@ -162,32 +177,73 @@ export class PiFabricJudgeHost implements JudgeHost {
       "--cwd",
       req.cwd,
       ...model,
-      req.prompt,
+      `@${promptFile}`,
+      JUDGE_ASK,
     ];
   }
 
-  ask(req: JudgeRequest): Promise<JudgeReply> {
+  async ask(req: JudgeRequest): Promise<JudgeReply> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "captain-judge-"));
+    const file = path.join(dir, "prompt.md");
+    try {
+      fs.writeFileSync(file, req.prompt, { mode: 0o600 });
+      return await this.run(this.argv(req, file), req.cwd);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  private run(args: string[], cwd: string): Promise<JudgeReply> {
     const command = this.options.command ?? "pi-fabric";
     const timeout = this.options.timeoutMs ?? 600_000;
+    const grace = this.options.killGraceMs ?? 5_000;
+    const maxOutput = this.options.maxOutputBytes ?? 32 * 1024 * 1024;
     return new Promise((resolve) => {
-      execFile(
-        command,
-        this.argv(req),
-        { cwd: req.cwd, timeout, maxBuffer: 32 * 1024 * 1024 },
-        (err, stdout) => {
-          const out = parsePiJsonOutput(String(stdout ?? ""));
-          if (err) {
-            const why = err.killed ? `timed out after ${timeout} ms` : `exited ${String(err.code ?? "?")}`;
-            resolve(malformed(`${command} ${why}`, out.tokens));
-            return;
-          }
-          if (out.text === null) {
-            resolve(malformed(out.error ?? "The judge gave no answer", out.tokens));
-            return;
-          }
-          resolve(parseJudgeAnswer(out.text, out.tokens));
-        },
-      );
+      const chunks: Buffer[] = [];
+      let size = 0;
+      let stopped: string | null = null;
+      let done = false;
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (why: string | null): void => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        clearTimeout(killTimer);
+        const out = parsePiJsonOutput(Buffer.concat(chunks).toString("utf8"));
+        if (why) resolve(malformed(`${command} ${why}`, out.tokens));
+        else if (out.text === null) resolve(malformed(out.error ?? "The judge gave no answer", out.tokens));
+        else resolve(parseJudgeAnswer(out.text, out.tokens));
+      };
+      const child = spawn(command, args, { cwd, detached: true, stdio: ["ignore", "pipe", "ignore"] });
+      const signalGroup = (signal: NodeJS.Signals): void => {
+        if (child.pid === undefined) return;
+        try {
+          process.kill(-child.pid, signal);
+        } catch {
+          // The group is already gone.
+        }
+      };
+      const stop = (why: string): void => {
+        if (stopped) return;
+        stopped = why;
+        signalGroup("SIGTERM");
+        killTimer = setTimeout(() => {
+          signalGroup("SIGKILL");
+          finish(why);
+        }, grace);
+      };
+      const timer = setTimeout(() => stop(`timed out after ${timeout} ms`), timeout);
+      child.stdout.on("data", (chunk: Buffer) => {
+        if (stopped) return;
+        size += chunk.length;
+        if (size > maxOutput) stop(`gave too much output (over ${maxOutput} bytes)`);
+        else chunks.push(chunk);
+      });
+      child.on("error", (err: NodeJS.ErrnoException) => finish(`did not start (${err.code ?? err.message})`));
+      child.on("close", (code, signal) => {
+        if (stopped) finish(stopped);
+        else finish(code === 0 ? null : `exited ${code ?? signal ?? "?"}`);
+      });
     });
   }
 }
