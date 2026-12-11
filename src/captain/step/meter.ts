@@ -1,7 +1,7 @@
 import { meters, startRefusal } from "../caps.js";
 import { type Meter, mayStart, mustStop } from "../kernel.js";
 import type { Spend, WorkerRecord } from "../types.js";
-import { TOKEN_READ_SKIPPED } from "./tokens.js";
+import { TOKEN_READ_SKIPPED } from "./token-skip.js";
 import type { Effect, Snapshot } from "./types.js";
 
 /**
