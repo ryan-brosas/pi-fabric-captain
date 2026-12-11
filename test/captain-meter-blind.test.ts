@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { mayStart, mustStop } from "../src/captain/kernel.js";
+import { blindPause, mayStartRead, mustStop } from "../src/captain/kernel.js";
 import { decide } from "../src/captain/step/decide.js";
-import { failClosed, meterPhase } from "../src/captain/step/meter.js";
+import { meterPhase } from "../src/captain/step/meter.js";
 import { runMission, runStep, type StepResult } from "../src/captain/step/runner.js";
 import { readTokens, type TokenSource } from "../src/captain/step/tokens.js";
 import type { Observation, Snapshot, WorkerHost, WorkerStartRequest } from "../src/captain/step/types.js";
@@ -89,15 +89,15 @@ describe("Captain caps metering, 4.3a follow-up", () => {
     expect(uncapped.map((e) => e.kind)).toEqual(["meter", "claim", "prepare", "startWorker"]);
   });
 
-  test("S1 (Codex P1): the no-start on an unknown read is kernel.mayStart on a token meter at its cap", () => {
+  test("S1 (Codex P1): the no-start on an unknown read is kernel.mayStartRead on the real token meter", () => {
     const below = { spent: 10, cap: 1_000, grace: 100 };
-    expect(failClosed(below)).toEqual({ spent: 1_000, cap: 1_000, grace: 100 });
-    expect(failClosed({ ...below, spent: 1_050 })?.spent).toBe(1_050);
-    expect(failClosed(null)).toBeNull();
-    expect(mayStart(failClosed(below), null, null)).toBe(false);
-    // SF3: with no token cap there is no cap to protect, so no blind cap of 0 refuses the start.
-    expect(mayStart(failClosed(null), null, null)).toBe(true);
-    expect(mustStop(failClosed(below), null, null)).toBe(false);
+    expect(mayStartRead(below, null, null, true)).toBe(false);
+    expect(mayStartRead(below, null, null, false)).toBe(true);
+    // SF3: with no token cap there is no cap to protect, so an unknown read neither refuses a start nor pauses.
+    expect(mayStartRead(null, null, null, true)).toBe(true);
+    expect(blindPause(null, true)).toBe(false);
+    expect(blindPause(below, true)).toBe(true);
+    expect(mustStop(below, null, null)).toBe(false);
     // Same refusal as a read that failed below the cap, and running workers with a terminal keep running.
     const workers = [worker("wa", "a", "builder", null, { startedAt: 0 })];
     const s = snap(tokenCapped(1_000), {

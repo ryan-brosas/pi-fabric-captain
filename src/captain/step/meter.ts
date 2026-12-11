@@ -1,5 +1,5 @@
 import { meters, startRefusal } from "../caps.js";
-import { type Meter, mayStart, mustStop } from "../kernel.js";
+import { blindPause, mayStart, mayStartRead, mustStop } from "../kernel.js";
 import type { Spend, WorkerRecord } from "../types.js";
 import { TOKEN_READ_SKIPPED } from "./token-skip.js";
 import type { Effect, Snapshot } from "./types.js";
@@ -26,15 +26,6 @@ export interface CapsGate {
 }
 
 /**
- * The token meter for a start decision when tokens are unknown this step. Fail closed: an unknown spend
- * counts as spend at the cap, so the kernel's `mayStart` refuses the start; TypeScript decides nothing.
- * With no token cap there is nothing to protect, so it stays `null`. Only starts use it: `mustStop`
- * keeps the real meter, so an unknown read never stops running workers.
- */
-export const failClosed = (tokens: Meter): Meter =>
-  tokens !== null ? { ...tokens, spent: Math.max(tokens.spent, tokens.cap) } : null;
-
-/**
  * Whole worker-seconds from a worker's start to `now`, rounded down. Totals run from `startedAt`, so
  * rounding never adds up across steps: each worker is off by under a second. A worker is recorded once it is
  * about to start, so time spent waiting to start is not counted; a settled worker is metered up to its
@@ -56,8 +47,9 @@ export const secondsRun = (w: Pick<WorkerRecord, "startedAt">, now: number): num
  * happens, so it may pass cap plus grace by at most one observation: what live workers spend
  * between two steps. With a token cap, a worker whose reads fail `TOKEN_READ_FAILURE_LIMIT` times in a
  * row pauses an active mission the same way, and any failed read this step blocks starts (fail closed:
- * tokens are unknown). Both go through `kernel.mayStart` on a `failClosed` token meter. With no
- * token cap a failed read is only counted: no pause, no start block.
+ * tokens are unknown). The kernel decides both on the real meters: `kernel.blindPause` and
+ * `kernel.mayStartRead`. With no token cap a failed read is only counted: no pause, no start block.
+ * `mustStop` keeps the real meter, so an unknown read never stops running workers.
  */
 export function meterPhase(s: Snapshot, live: readonly WorkerRecord[]): CapsGate {
   const effects: Effect[] = [];
@@ -108,14 +100,14 @@ export function meterPhase(s: Snapshot, live: readonly WorkerRecord[]): CapsGate
   const skipped = errors.some((e) => e.error?.startsWith(TOKEN_READ_SKIPPED))
     ? " (its last read is still running)"
     : "";
-  const unknown = readFailed && s.mission.caps.tokens !== null;
-  const startTokens = unknown ? failClosed(m.tokens) : m.tokens;
-  const mayStartNow = mayStart(startTokens, m.minutes, m.dollars);
+  const mayStartNow = mayStartRead(m.tokens, m.minutes, m.dollars, readFailed);
+  const pauseBlind = blindPause(m.tokens, failing !== null);
   let refusal: string | null = null;
   if (active && !underCaps) {
     refusal = startRefusal({ caps: s.mission.caps, spend }) ?? "Cap reached";
     effects.push({ kind: "pause", cause: "caps", reason: refusal });
-  } else if (active && !mayStartNow && failing) {
+    // `failing` only narrows the type for the message: blindPause is true only when it is set.
+  } else if (active && pauseBlind && failing) {
     refusal = `token source ${names} failed ${failing.n} times for worker ${failing.id}${skipped}; caps can't be enforced`;
     effects.push({ kind: "pause", cause: "caps", reason: refusal });
   } else if (active && !mayStartNow) {
