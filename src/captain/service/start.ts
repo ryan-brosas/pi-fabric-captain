@@ -225,14 +225,21 @@ function otherMissionRunning(run: StartRun, root: string, u: UnitPlan): StartRes
   ]);
 }
 
-/** Shows the new or changed unit and the worktrees start will move. */
-function announce(run: StartRun, u: UnitPlan, leaveMoves: boolean): void {
+/** How the unit may run, for the "left alone" line, or null when it is stopped. */
+function runsHow(run: StartRun, name: string): string | null {
+  const r = run.systemctl("is-active", name);
+  if (!mayRun(r)) return null;
+  return r.status === 0 ? "is running" : `may run (systemd says ${r.stdout.trim()})`;
+}
+
+/** Shows the new or changed unit and the worktrees start will move; `left` says how a unit left running runs. */
+function announce(run: StartRun, u: UnitPlan, left: string | null): void {
   if (u.changed) {
     run.deps.out(`${u.current === null ? "New" : "Changed"} unit ${u.unitPath}:`);
     run.deps.out(u.text);
   }
-  if (leaveMoves)
-    run.deps.out(`${u.name} is running, so half-made worktrees were left alone; stop it and start again`);
+  if (left !== null)
+    run.deps.out(`${u.name} ${left}, so half-made worktrees were left alone; stop it and start again`);
   else
     for (const m of u.ready.moves)
       run.deps.out(`will move half-made slice ${m.sliceId} worktree aside (${m.detail})`);
@@ -343,8 +350,9 @@ async function startIn(run: StartRun, root: string, store: CaptainStore): Promis
   const busy = otherMissionRunning(run, root, u);
   if (busy) return busy;
   // An active, unchanged unit is not stopped, so its half-made worktrees stay: nothing to ask about.
-  const leaveMoves = ready.moves.length > 0 && !u.changed && isActive(run, u.name);
-  announce(run, u, leaveMoves);
+  const left = ready.moves.length > 0 && !u.changed ? runsHow(run, u.name) : null;
+  const leaveMoves = left !== null;
+  announce(run, u, left);
   const declined = await confirmChanges(run, u, leaveMoves);
   if (declined) return declined;
   writeRelease(ready.release);

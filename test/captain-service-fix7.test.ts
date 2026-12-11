@@ -151,6 +151,12 @@ describe("fix7 should-fix 1: an auto-restarting unit (is-active exit 3, activati
         expect(r.recovered).toEqual([]);
         expect(fs.readFileSync(path.join(dir, "README.md"), "utf8")).toBe("partial");
         expect(h.lines.some((l) => l.includes("so half-made worktrees were left alone"))).toBe(true);
+        // fix8 nit 2: activating is not running; the line says what systemd said.
+        const left = h.lines.find((l) => l.includes("left alone")) ?? "";
+        expect(left).toEndWith(
+          " may run (systemd says activating), so half-made worktrees were left alone; stop it and start again",
+        );
+        expect(left).not.toContain("is running");
         expect(log).toEqual(["is-active", "daemon-reload", "enable", "reset-failed", "start"]);
       } finally {
         h.cleanup();
