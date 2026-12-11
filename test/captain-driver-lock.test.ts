@@ -250,16 +250,28 @@ describe("one driver per repo (driver lock)", () => {
         const p = path.join(d, e.name);
         return e.isDirectory() ? walk(p) : p.endsWith(".ts") ? [p] : [];
       });
-    const names = ["runStep", "runMission", "driveMissions", "driveRepo", "recoverMerges", "integrateSlice"];
+    const names = [
+      "runStep",
+      "runMission",
+      "driveMissions",
+      "driveRepo",
+      "recoverMerges",
+      "integrateSlice",
+      "applyRebase",
+      "rebaseSlice",
+      "prepareSliceWorktree",
+    ];
     const callers: Record<string, string[]> = Object.fromEntries(names.map((n) => [n, []]));
     for (const file of walk(src)) {
       const text = fs.readFileSync(file, "utf8");
       for (const n of names)
         if (new RegExp(`(?<!function )\\b${n}\\(`).test(text)) callers[n]?.push(path.relative(src, file));
     }
+    // readdir order differs between filesystems (ext4's hash seed, tmpfs): compare sorted lists (re-check MF1).
+    for (const n of names) callers[n]?.sort();
     // runMission and driveMissions take the lock themselves (withDriverLock), and run and run --unit hold it
     // from before their first step. runStep is unlocked: only driveMissions may call it. Merge recovery
-    // (4.2b, at step start) and the merge itself run only inside runStep. A new caller must hold the lock
+    // (4.2b, at step start), the merge, the rebase and the slice worktree run only inside runStep. A new caller must hold the lock
     // and be added here on purpose.
     expect(callers).toEqual({
       runStep: ["captain/step/drive.ts"],
@@ -268,6 +280,9 @@ describe("one driver per repo (driver lock)", () => {
       driveRepo: ["cli.ts"],
       recoverMerges: ["captain/step/runner.ts"],
       integrateSlice: ["captain/step/runner.ts"],
+      applyRebase: ["captain/step/runner.ts"],
+      rebaseSlice: ["captain/step/rebase-apply.ts"],
+      prepareSliceWorktree: ["captain/step/runner.ts"],
     });
   });
 });

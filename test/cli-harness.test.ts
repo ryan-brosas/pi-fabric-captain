@@ -17,7 +17,9 @@ const IMPORTS_CLI_MAIN = [
 ];
 
 function testFiles(dir: string): string[] {
-  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+  // Sorted: readdir order differs between filesystems, and the offender list is compared with toEqual.
+  const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((x, y) => x.name.localeCompare(y.name));
+  return entries.flatMap((e) => {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) return testFiles(p);
     return e.name.endsWith(".ts") ? [p] : [];
