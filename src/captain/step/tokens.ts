@@ -1,5 +1,4 @@
 import type { WorkerRecord } from "../types.js";
-import { TOKEN_READ_SKIPPED } from "./meter.js";
 
 /**
  * Where a step reads worker tokens. Each source knows some workers and reports, for each, the tokens it
@@ -31,6 +30,9 @@ export interface TokenReadError {
   /** At most `TOKEN_ERROR_MAX` characters: sources may put paths or secrets in their errors. */
   error: string;
 }
+
+/** How a skipped token read's error starts: the source's last read for this mission still runs. */
+export const TOKEN_READ_SKIPPED = "skipped:";
 
 /** How long one source's read may take before it counts as failed. */
 export const TOKEN_READ_TIMEOUT_MS = 10_000;

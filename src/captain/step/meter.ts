@@ -1,6 +1,7 @@
 import { meters, startRefusal } from "../caps.js";
 import { type Meter, mayStart, mustStop } from "../kernel.js";
 import type { Spend, WorkerRecord } from "../types.js";
+import { TOKEN_READ_SKIPPED } from "./tokens.js";
 import type { Effect, Snapshot } from "./types.js";
 
 /**
@@ -13,9 +14,6 @@ import type { Effect, Snapshot } from "./types.js";
  * protect a cap. The read is recorded (`meter.token_error`) and the tokens stay pending for a later read.
  */
 export const TOKEN_READ_FAILURE_LIMIT = 5;
-
-/** How a skipped token read's error starts: the source's last read for this mission still runs. */
-export const TOKEN_READ_SKIPPED = "skipped:";
 
 /** What the meter phase decides: its effects, whether a worker may start, and who still runs. */
 export interface CapsGate {
