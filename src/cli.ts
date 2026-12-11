@@ -4,7 +4,7 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { type CommandRunner, runCommand } from "./captain/service/exec.js";
-import { driveRepo, missionExit, UNIT_NAME } from "./captain/service/lifecycle.js";
+import { closeOnSignal, driveRepo, missionExit, UNIT_NAME } from "./captain/service/lifecycle.js";
 import { defaultServicePaths } from "./captain/service/paths.js";
 import { checkEnvFile } from "./captain/service/preflight.js";
 import { type StartDeps, startMission } from "./captain/service/start.js";
@@ -192,6 +192,10 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
   let store: CaptainStore | undefined;
   let wake: Wake | undefined;
   const what = args.slug ?? root;
+  const unhook = closeOnSignal(() => {
+    wake?.close();
+    store?.close();
+  });
   try {
     store = new CaptainStore(root);
     const labels: Record<string, string> =
@@ -211,6 +215,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     err(`run ${what} failed: ${e instanceof Error ? e.message : String(e)}`);
     return RUN_EXIT.error;
   } finally {
+    unhook();
     wake?.close();
     store?.close();
   }

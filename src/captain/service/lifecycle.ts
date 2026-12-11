@@ -139,3 +139,26 @@ export async function driveRepo(store: CaptainStore, options: DriveRepoOptions):
     return code;
   }
 }
+
+/**
+ * On SIGTERM or SIGINT, runs `close` (the wake's `hc events` child, the store), then raises the same
+ * signal again with its default action, so the process still ends by that signal and systemd and the
+ * shell see it. A foreground `kill <pid>` would otherwise skip `finally` and leave `hc events` running.
+ * Returns the function that removes the handlers.
+ */
+export function closeOnSignal(close: () => void, proc: NodeJS.Process = process): () => void {
+  const signals = ["SIGTERM", "SIGINT"] as const;
+  const remove = () => {
+    for (const s of signals) proc.removeListener(s, onSignal);
+  };
+  function onSignal(signal: NodeJS.Signals): void {
+    remove();
+    try {
+      close();
+    } finally {
+      proc.kill(proc.pid, signal);
+    }
+  }
+  for (const s of signals) proc.on(s, onSignal);
+  return remove;
+}
