@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { unsafeBelow } from "./fs-paths.js";
 import { LENSES, mayMerge, mayWrite, mergeTarget, type RefKind } from "./kernel.js";
 import { classifyRisk } from "./risk.js";
 import { fileList } from "./step/rebase.js";
@@ -153,6 +154,16 @@ function runShellReceipt(cwd: string, cmd: string, logPath: string): CommandRece
   return { cmd, exitCode, logPath, durationMs };
 }
 
+/**
+ * Start checked the drive's paths once; the unit then runs for the whole mission. Check a worktree path
+ * again right before it is used, so a symlink made since (by a worker, say) never sends a `git worktree
+ * add` outside the drive.
+ */
+function refuseUnsafe(what: string, p: string, driveDir: string): void {
+  const why = unsafeBelow(p, driveDir);
+  if (why) throw new Error(`${what} ${why}; remove that symlink, then retry`);
+}
+
 export function prepareBaseWorktree(
   store: CaptainStore,
   slug: string,
@@ -164,6 +175,7 @@ export function prepareBaseWorktree(
       `Captain may not write ${mission.integrationBranch}: it is not captain/${slug}/integration`,
     );
   }
+  refuseUnsafe("integration worktree", mission.integrationDir, mission.driveDir);
 
   if (fs.existsSync(path.join(mission.integrationDir, ".git"))) {
     return { integrationDir: mission.integrationDir, integrationBranch: mission.integrationBranch };
@@ -221,6 +233,8 @@ export function prepareSliceWorktree(
     throw new Error(`Captain may not write ${branchName}: it is not a captain/${slug}/slice/* branch`);
   }
   const worktreePath = slice.worktreePath ?? path.join(mission.driveDir, "worktrees", sliceId);
+
+  refuseUnsafe(`slice ${sliceId} worktree`, worktreePath, mission.driveDir);
 
   if (!fs.existsSync(path.join(worktreePath, ".git"))) {
     fs.mkdirSync(path.dirname(worktreePath), { recursive: true });

@@ -5,8 +5,6 @@ import { buildHerdrTaskPrompt } from "../../herdr/settlement.js";
 import { integrationHead } from "../git-rebase.js";
 import { integrateSlice, prepareSliceWorktree, verifySlice } from "../git-refinery.js";
 import { LENS_TEMPLATES } from "../risk.js";
-import { unsafeBelow } from "../service/paths.js";
-import { sliceWorktreePath } from "../service/worktree-recovery.js";
 import type { CaptainStore } from "../store.js";
 import type { MissionRecord, Role, SliceRecord } from "../types.js";
 import { decide, followUp } from "./decide.js";
@@ -15,19 +13,6 @@ import { rebuildTask } from "./rebase.js";
 import { applyRebase } from "./rebase-apply.js";
 import { readTokens, type TokenReadError, type TokenSource } from "./tokens.js";
 import type { AppliedEffect, Effect, EffectResult, Snapshot, WorkerHost } from "./types.js";
-
-/**
- * Start checked the slice worktree path once; the unit then runs for the whole mission. Check it again
- * right before the worktree is made, so a `<drive>/worktrees` symlink made since (by a worker, say) is
- * never followed out of the drive.
- */
-function unsafeSliceWorktree(store: CaptainStore, slug: string, sliceId: string): string | null {
-  const mission = store.getMission(slug);
-  const slice = store.getSlice(slug, sliceId);
-  if (!mission || !slice) return null;
-  const why = unsafeBelow(sliceWorktreePath(mission, slice), mission.driveDir);
-  return why && `slice ${sliceId} worktree ${why}; remove that symlink, then retry the slice`;
-}
 
 export interface StepOptions {
   host: WorkerHost;
@@ -262,8 +247,6 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
     }
     case "prepare":
       try {
-        const unsafe = unsafeSliceWorktree(store, slug, effect.sliceId);
-        if (unsafe) return { ok: false, reason: unsafe };
         const wt = prepareSliceWorktree(store, slug, effect.sliceId);
         return { ok: true, worktreePath: wt.worktreePath, branchName: wt.branchName };
       } catch (err) {

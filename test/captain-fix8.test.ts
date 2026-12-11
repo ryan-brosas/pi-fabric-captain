@@ -5,9 +5,10 @@ import path from "node:path";
 import { startMission } from "../src/captain/service/start.js";
 import { RUN_EXIT } from "../src/captain/service/types.js";
 import { renderUnit, unitSlug } from "../src/captain/service/unit.js";
+import { runMission } from "../src/captain/step/runner.js";
 import { main } from "../src/cli.js";
 import { harness, plan } from "./service-harness.js";
-import { FakeHost, withRepo } from "./step-fixtures.js";
+import { FakeHost, fast, kinds, withRepo } from "./step-fixtures.js";
 
 /** Runs `fn` with `XDG_CONFIG_HOME` set to `value`, then puts the old value back. */
 async function withXdgConfig<T>(value: string, fn: () => Promise<T>): Promise<T> {
@@ -85,6 +86,32 @@ describe("fix8 should-fix 1: the unit passes its env file to run as --env-file",
         expect(h.calls.filter((c) => c[0] === "systemctl").map((c) => c[2])).toContain("restart");
       } finally {
         h.cleanup();
+      }
+    }),
+  );
+});
+
+describe("fix8 layering: prepareBaseWorktree re-checks the integration worktree path", () => {
+  test(
+    "a <drive>/integration symlink made after start is not followed; the slice blocks and says why",
+    withRepo(async (_repo, store) => {
+      store.initMission({ slug: "m", goal: "g" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      const drive = store.getMission("m")?.driveDir as string;
+      const away = fs.mkdtempSync(path.join(path.dirname(fs.realpathSync(drive)), "away-"));
+      try {
+        fs.mkdirSync(drive, { recursive: true });
+        fs.symlinkSync(away, path.join(drive, "integration"));
+        const host = new FakeHost();
+        const results = await runMission(store, "m", { host, ...fast, maxSteps: 10, wait: async () => {} });
+        expect(results.map(kinds)[0]?.slice(0, 3)).toEqual(["claim", "prepare", "block"]);
+        const a = store.getSlice("m", "a");
+        expect(a?.status).toBe("blocked");
+        expect(a?.lastError).toContain(`integration worktree ${path.join(drive, "integration")}`);
+        expect(fs.readdirSync(away)).toEqual([]);
+        expect(host.started.length).toBe(0);
+      } finally {
+        fs.rmSync(away, { recursive: true, force: true });
       }
     }),
   );
