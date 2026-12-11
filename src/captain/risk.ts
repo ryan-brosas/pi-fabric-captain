@@ -4,6 +4,10 @@ import type { RiskClassification } from "./types.js";
 const SECURITY_PATH_PATTERN =
   /(?:^|\/)(?:auth|login|session|token|jwt|oauth|secret|crypto|password|key|middleware|rbac|permission|billing|stripe|payment|webhook|sql|migration|schema|security|policy|sandbox|eval|exec)/i;
 
+/** Code that keeps workers in bounds: the service-only actions, the spawn fence and the runners that honor it. */
+const BOUNDARY_PATH_PATTERN =
+  /(?:^|\/)(?:captain\/provider|herdr\/spawn-fence|herdr\/runner-factory|herdr-runners)\.ts$/;
+
 /**
  * Bend and law files, Captain's own gate code (kernel wrapper, compiled kernel, proof gate, lens table,
  * caps, scope leases, the store's claims and transitions, the merge gate, the step core), and stateful names.
@@ -24,7 +28,9 @@ export const LENS_TEMPLATES: Record<Lens, { template: string; runner: string }> 
 
 /** The kernel risk facts for a diff, the paths behind each, and the lenses the kernel requires. */
 export function classifyRisk(changedFiles: string[], diffLines: number): RiskClassification {
-  const securityPaths = changedFiles.filter((f) => SECURITY_PATH_PATTERN.test(f));
+  const securityPaths = changedFiles.filter(
+    (f) => SECURITY_PATH_PATTERN.test(f) || BOUNDARY_PATH_PATTERN.test(f),
+  );
   const formalPaths = changedFiles.filter((f) => FORMAL_PATH_PATTERN.test(f));
   const bendPaths = formalPaths.filter((f) => f.endsWith(".bend"));
   const statefulPaths = formalPaths.filter((f) => !f.endsWith(".bend"));

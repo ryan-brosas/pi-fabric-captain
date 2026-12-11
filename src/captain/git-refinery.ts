@@ -44,13 +44,29 @@ function gitDiff(cwd: string, args: string[]): string {
   return res.stdout;
 }
 
+/** `[major, minor]` from `git --version` output, or null when it doesn't parse. */
+export function parseGitVersion(text: string): [number, number] | null {
+  const m = /git version (\d+)\.(\d+)/.exec(text);
+  return m ? [Number(m[1]), Number(m[2])] : null;
+}
+
+/** Patch-ids count file modes only from git 2.41, so an older git could keep a review across a `chmod`. */
+function requireModeAwareGit(cwd: string): void {
+  const text = git(cwd, ["--version"]);
+  const v = parseGitVersion(text);
+  if (!v || v[0] < 2 || (v[0] === 2 && v[1] < 41)) {
+    throw new Error(`Captain needs git 2.41 or later, which counts file modes in patch-ids; found "${text}"`);
+  }
+}
+
 /**
  * `git patch-id --verbatim` of the full diff from `base` to HEAD, or "" when the diff is empty.
  * `--verbatim` is the stable patch-id with whitespace kept, so an indentation change needs new reviews.
  * `--binary --full-index` hash binary content in full, not by abbreviated blob IDs.
- * git 2.41 and later count file-mode changes in the patch-id.
+ * git 2.41 and later count file-mode changes in the patch-id, so older git is refused.
  */
 function patchIdSince(cwd: string, base: string): string {
+  requireModeAwareGit(cwd);
   const diff = gitDiff(cwd, ["--binary", "--full-index", base, "HEAD"]);
   if (!diff) return "";
   const id = spawnSync("git", ["patch-id", "--verbatim"], { cwd, encoding: "utf8", input: diff });

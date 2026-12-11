@@ -28,6 +28,6 @@ Run all commands from `/mnt/hdd2/projects/pi-fabric-captain`.
 
 ## Conventions
 
-- Target Node 24+ and Bun 1.4+ ESM with zero native C++ addons (`node:sqlite` built-in).
+- Target Node 24+ and Bun 1.4+ ESM with zero native C++ addons (`node:sqlite` built-in). The Refinery refuses git older than 2.41, whose patch-ids skip file modes.
 - Keep every source file under 650 lines (enforced by `biome.json`).
 - Keep secrets out of the repo; never commit `.env*` or `.pi/captains/` runtime databases.
