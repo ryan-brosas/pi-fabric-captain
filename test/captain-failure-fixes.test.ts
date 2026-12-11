@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
+import type { FabricInvocationContext } from "pi-fabric/protocol";
+import { createCaptainProvider } from "../src/captain/provider.js";
 import { partScopeRefusal, sliceOutcomes } from "../src/captain/scope.js";
 import { decide } from "../src/captain/step/decide.js";
 import { resolveFailure } from "../src/captain/step/failure.js";
 import { runMission } from "../src/captain/step/runner.js";
 import type { SplitPart } from "../src/captain/store-failures.js";
 import { main } from "../src/cli.js";
+import type { HerdrClient } from "../src/herdr/types.js";
 import {
   commitFile,
   FakeHost,
@@ -69,8 +72,12 @@ describe("a split slice's outcome", () => {
         out: (l) => more.push(l),
         wait: async () => {},
       });
-      expect(more).toContain("split b (failed): b.1 blocked, b.2 integrated");
-      expect(more).toContain("blocked b.1: Builder failed: b.1 failed");
+      // Exact lines: the split parent fails only through its part, so it is not listed as unmerged itself.
+      expect(more.slice(-3)).toEqual([
+        "mission n: 1 split, 1 blocked, 1 integrated",
+        "split b (failed): b.1 blocked, b.2 integrated",
+        "blocked b.1: Builder failed: b.1 failed",
+      ]);
       expect(failed).toBe(1);
     }),
   );
@@ -105,6 +112,27 @@ describe("a split slice's outcome", () => {
     }),
   );
 });
+
+test(
+  "a slice added after a split finished, that depends on the split slice, is ready, in the store and in the provider's status",
+  withRepo(async (repo, store) => {
+    store.initMission({ slug: "m", goal: "Dependant after split" });
+    store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+    const judge = new FakeJudge([{ answer: "split", parts: parts(["a/x/**"], ["a/y/**"]) }]);
+    await runMission(store, "m", { host: new FakeHost({ a: { builder: "failed" } }), judge, ...run });
+    expect(store.listSlices("m").map((s) => [s.id, s.status])).toEqual([
+      ["a", "split"],
+      ["a.1", "integrated"],
+      ["a.2", "integrated"],
+    ]);
+    store.addSlice({ missionSlug: "m", id: "d", title: "D", scopeGlobs: ["d/**"], dependsOn: ["a"] });
+    expect(store.listReadySlices("m").map((s) => s.id)).toEqual(["d"]);
+    const provider = createCaptainProvider({ herdrClient: {} as HerdrClient });
+    const ctx = { cwd: repo, update: () => {}, activity: () => {} } as unknown as FabricInvocationContext;
+    const status = (await provider.invoke("status", { slug: "m" }, ctx)) as { readySlices: string[] };
+    expect(status.readySlices).toEqual(["d"]);
+  }),
+);
 
 describe("split parts stay inside the slice's scope", () => {
   test("a part glob must be relative, without '..', and inside one of the parent's globs", () => {

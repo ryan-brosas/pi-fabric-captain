@@ -110,6 +110,30 @@ describe("the pi-fabric judge process", () => {
     expect(fs.existsSync((argv.at(-2) as string).slice(1))).toBe(false);
   });
 
+  test("the prompt file is 0600 in a 0700 dir, and the dir is gone after the run, even when the run throws", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-judge-host-tmp-"));
+    dirs.push(tmp);
+    const { dir, file } = script(
+      (dir) =>
+        `for a in "$@"; do case "$a" in @*) stat -c '%a' "\${a#@}" "$(dirname "\${a#@}")" > '${dir}/modes';; esac; done\nprintf '%s\\n' '${answer}'`,
+    );
+    const host = new PiFabricJudgeHost({ command: file });
+    const before = process.env.TMPDIR;
+    process.env.TMPDIR = tmp;
+    try {
+      const reply = await host.ask({ missionSlug: "m", sliceId: "a", cwd: dir, prompt: "judge" });
+      expect(reply).toMatchObject({ answer: "retry", error: null });
+      expect(fs.readFileSync(path.join(dir, "modes"), "utf8").trim().split("\n")).toEqual(["600", "700"]);
+      expect(fs.readdirSync(tmp)).toEqual([]);
+      // A cwd with a NUL byte makes spawn throw mid-run, after the prompt file is written.
+      await expect(host.ask({ missionSlug: "m", sliceId: "a", cwd: `${dir}\0x`, prompt: "judge" })).rejects.toThrow();
+      expect(fs.readdirSync(tmp)).toEqual([]);
+    } finally {
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
+    }
+  });
+
   test("a judge that prints more than the output cap is stopped as too much output, not as timed out", async () => {
     const { dir, file } = script(() => "head -c 5000 /dev/zero | tr '\\0' x");
     const host = new PiFabricJudgeHost({ command: file, maxOutputBytes: 1000, killGraceMs: 200 });
