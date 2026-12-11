@@ -118,6 +118,8 @@ export function checkNode(versionText: string, packageJson: string): Refusal[] {
 /**
  * systemd applies `EnvironmentFile=` after `Environment=`, so a `PATH` in the env file would replace the
  * pinned one, in the probes and in the unit alike. Refusing it keeps the unit on the PATH start probed.
+ * A file that exists but can't be read (or is a directory) is `env-file-unreadable`: systemd would skip
+ * it, but start can't tell what it holds, so it fails closed.
  */
 export function checkEnvFile(envFile: string): Refusal[] {
   let text: string;
@@ -127,7 +129,10 @@ export function checkEnvFile(envFile: string): Refusal[] {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
     const why = e instanceof Error ? e.message : String(e);
     return [
-      { rule: "env-sets-path", reason: `could not read ${envFile} to check it leaves PATH alone: ${why}` },
+      {
+        rule: "env-file-unreadable",
+        reason: `could not read ${envFile} to check it leaves PATH alone: ${why}`,
+      },
     ];
   }
   if (!/^[ \t]*(export[ \t]+)?PATH[ \t]*=/m.test(text)) return [];

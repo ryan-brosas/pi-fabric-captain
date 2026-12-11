@@ -19,6 +19,7 @@ export type PreflightRule =
   | "repo-mismatch"
   | "bad-build"
   | "env-sets-path"
+  | "env-file-unreadable"
   | "other-mission-running";
 
 /**

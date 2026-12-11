@@ -7,7 +7,7 @@ import { RUN_EXIT } from "../src/captain/service/types.js";
 import { renderUnit, unitSlug } from "../src/captain/service/unit.js";
 import { runMission } from "../src/captain/step/runner.js";
 import { main } from "../src/cli.js";
-import { harness, plan } from "./service-harness.js";
+import { harness, plan, refusedWith } from "./service-harness.js";
 import { FakeHost, fast, kinds, withRepo } from "./step-fixtures.js";
 
 /** Runs `fn` with `XDG_CONFIG_HOME` set to `value`, then puts the old value back. */
@@ -115,4 +115,60 @@ describe("fix8 layering: prepareBaseWorktree re-checks the integration worktree 
       }
     }),
   );
+});
+
+/** Makes `p` unreadable in one of two ways: a directory there, or a file with mode 000. */
+function unreadable(p: string, how: "directory" | "mode 000"): void {
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  if (how === "directory") fs.mkdirSync(p);
+  else fs.writeFileSync(p, "FOO=1\n", { mode: 0o000 });
+}
+
+describe("fix8 nit 1: an env file that exists but can't be read is env-file-unreadable", () => {
+  for (const how of ["directory", "mode 000"] as const) {
+    test(
+      `start refuses an env file that is a ${how} as env-file-unreadable and writes nothing`,
+      withRepo(async (repo, store) => {
+        plan(store);
+        const h = harness();
+        try {
+          unreadable(h.deps.paths.envFile, how);
+          const r = await refusedWith(h, repo, "env-file-unreadable");
+          expect(r.refusals.map((x) => x.rule)).not.toContain("env-sets-path");
+          const reason = r.refusals.find((x) => x.rule === "env-file-unreadable")?.reason ?? "";
+          expect(reason).toContain(`could not read ${h.deps.paths.envFile}`);
+        } finally {
+          fs.rmSync(h.deps.paths.envFile, { recursive: true, force: true });
+          h.cleanup();
+        }
+      }),
+    );
+
+    test(
+      `run --env-file at a ${how} exits RUN_EXIT.blocked as env-file-unreadable before any worker starts`,
+      withRepo(async (repo, store) => {
+        store.initMission({ slug: "m", goal: "g" });
+        store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-fix8-unreadable-"));
+        const envFile = path.join(tmp, "env");
+        try {
+          unreadable(envFile, how);
+          const host = new FakeHost();
+          const errs: string[] = [];
+          const code = await main(["run", "--env-file", envFile, repo, "m"], {
+            host,
+            out: () => {},
+            err: (l) => errs.push(l),
+            wait: async () => {},
+          });
+          expect(code).toBe(RUN_EXIT.blocked);
+          expect(errs.join("\n")).toContain(`run refused: env-file-unreadable: could not read ${envFile}`);
+          expect(host.started).toEqual([]);
+          expect(store.listSlices("m").map((s) => s.status)).toEqual(["pending"]);
+        } finally {
+          fs.rmSync(tmp, { recursive: true, force: true });
+        }
+      }),
+    );
+  }
 });
