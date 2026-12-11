@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 import { CARDS_USAGE, cardsCommand } from "./captain/cards-cli.js";
 import { refuseMissionFolder } from "./captain/control-guard.js";
 import { commandNotifier, type Notifier } from "./captain/notify.js";
-import { sweepProofBases } from "./captain/proof-base.js";
 import {
   type DriverLock,
   drivenBy,
@@ -14,7 +13,13 @@ import {
   waitForDriverLock,
 } from "./captain/service/driver-lock.js";
 import { type CommandRunner, runCommand } from "./captain/service/exec.js";
-import { closeOnSignal, driveRepo, missionExit, UNIT_NAME } from "./captain/service/lifecycle.js";
+import {
+  closeOnSignal,
+  driveRepo,
+  missionExit,
+  sweepAtBoot,
+  UNIT_NAME,
+} from "./captain/service/lifecycle.js";
 import { defaultServicePaths } from "./captain/service/paths.js";
 import { checkEnvFile } from "./captain/service/preflight.js";
 import { type StartDeps, startMission } from "./captain/service/start.js";
@@ -292,11 +297,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     if (!lock) return RUN_EXIT.blocked;
     store = new CaptainStore(root);
     // N4: this process holds the driver lock, so no verify of another driver is using a proof-base checkout.
-    for (const dir of sweepProofBases(
-      root,
-      store.listMissions().map((m) => m.driveDir),
-    ))
-      out(`removed ${dir}, a proof check's checkout a stopped Captain left`);
+    sweepAtBoot(store, root, out, err);
     const labels: Record<string, string> =
       args.slug === undefined ? { repo: repoLabel(root) } : { mission: args.slug };
     wake = deps.wake ?? (deps.host ? undefined : new HcEventWake({ labels }));

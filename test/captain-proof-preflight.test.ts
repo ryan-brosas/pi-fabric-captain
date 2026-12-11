@@ -1,10 +1,19 @@
 import { describe, expect, test } from "bun:test";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startMission } from "../src/captain/service/start.js";
 import { resolveTools, toolNames } from "../src/captain/service/tools.js";
-import { harness, plan, refusedWith, rules, systemctlCalls, writeTools } from "./service-harness.js";
+import {
+  harness,
+  override,
+  plan,
+  refusedWith,
+  rules,
+  systemctlCalls,
+  writeTools,
+} from "./service-harness.js";
 import { commitFile, git, withRepo } from "./step-fixtures.js";
 
 const tmpPreflights = () =>
@@ -233,5 +242,132 @@ describe("start checks every law and PROOF.bend once, at the base (Q49 B, 4.6b)"
       }
     }),
     180_000,
+  );
+
+  test(
+    "MF2: a toolchain found in a folder inside the repo is refused, so it never joins the unit's PATH",
+    withRepo(async (repo, store) => {
+      plan(store);
+      commitFile(repo, "go/go.mod", "module lim\n\ngo 1.22\n");
+      commitFile(repo, "go/lim.go", GO_LAW);
+      const inRepo = path.join(repo, "tools", "bin");
+      writeTools(inRepo, ["go"]);
+      fs.appendFileSync(path.join(repo, ".git", "info", "exclude"), "tools/\n");
+      const h = harness();
+      writeTools(h.bin, ["gdp-wired"]);
+      h.deps.searchPath = `${inRepo}:${h.bin}`;
+      try {
+        const r = await refusedWith(h, repo, "unit-code-in-repo");
+        const root = fs.realpathSync(repo);
+        expect(r.refusals).toContainEqual({
+          rule: "unit-code-in-repo",
+          reason: `go ${path.join(root, "tools", "bin", "go")} is inside the mission repo ${root}`,
+        });
+      } finally {
+        h.cleanup();
+      }
+    }),
+    60_000,
+  );
+
+  test(
+    "nit 2, 3: the base is checked out with the repo's own filters, runs no hook, and writes nothing in .git",
+    withRepo(async (repo, store) => {
+      plan(store);
+      git(repo, ["config", "filter.up.smudge", "tr a-z A-Z"]);
+      commitFile(repo, ".gitattributes", "*.bend filter=up\n");
+      commitFile(repo, "k/PROOF.bend", "# proofs\n");
+      const h = harness(toolNames(true));
+      const [seen, hooked, hooks] = ["seen", "hooked", "hooks"].map((n) => path.join(h.tmp, n));
+      fs.mkdirSync(hooks as string);
+      for (const hook of ["post-checkout", "post-index-change", "reference-transaction"])
+        tool(hooks as string, hook, `echo ${hook} >> '${hooked}'`);
+      git(repo, ["config", "core.hooksPath", hooks as string]);
+      tool(h.bin, "bend", `[ "$2" = --verdict ] || { echo Bend; exit 0; }\ncat "$1" > '${seen}'\nexit 1`);
+      const gitDir = () =>
+        spawnSync("find", [".", "-printf", "%P %s %T@\\n"], {
+          cwd: path.join(repo, ".git"),
+          encoding: "utf8",
+        })
+          .stdout.split("\n")
+          .sort()
+          .join("\n");
+      const before = gitDir();
+      try {
+        const r = await refusedWith(h, repo, "proof-fails");
+        expect(fs.readFileSync(seen as string, "utf8")).toBe("# PROOFS\n");
+        expect(fs.existsSync(hooked as string)).toBe(false);
+        expect(gitDir()).toBe(before);
+        const log = /\(log: (.+)\)$/.exec(r.refusals[0]?.reason ?? "")?.[1] ?? "";
+        fs.rmSync(path.dirname(path.dirname(log)), { recursive: true, force: true });
+      } finally {
+        h.cleanup();
+      }
+    }),
+    60_000,
+  );
+
+  test(
+    "nit 5: it says it is checking before the checkout, and a failed checkout leaves no temp folder",
+    withRepo(async (repo, store) => {
+      plan(store);
+      commitFile(repo, "k/PROOF.bend", "# proofs\n");
+      const h = harness(toolNames(true));
+      h.deps.run = override(h.deps.run, (_f, args) => (args.includes("read-tree") ? "!boom" : null));
+      const before = tmpPreflights();
+      try {
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(2);
+        const sha = git(repo, ["rev-parse", "HEAD"]).slice(0, 12);
+        const at = h.lines.indexOf(`checking proofs at main (${sha}): 1 check(s), each stopped after 10 min`);
+        expect(at).toBeGreaterThanOrEqual(0);
+        expect(h.lines.slice(at + 1).join("\n")).toContain("git read-tree");
+        expect(tmpPreflights()).toEqual(before);
+        expect(systemctlCalls(h)).toEqual([]);
+      } finally {
+        h.cleanup();
+      }
+    }),
+    60_000,
+  );
+
+  test(
+    "nit 4: a later start removes earlier starts' temp folders whose process is gone, and only those",
+    withRepo(async (repo, store) => {
+      plan(store);
+      commitFile(repo, "k/PROOF.bend", "# proofs\n");
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-tmp-"));
+      const was = process.env.TMPDIR;
+      const sleeper = spawn("sleep", ["30"], { stdio: "ignore" });
+      const dead = spawnSync("true").pid;
+      const dir = (name: string) => path.join(tmp, `captain-proof-preflight-${name}`);
+      const target = path.join(tmp, "elsewhere");
+      for (const name of [
+        `${dead}-aaaaaa`,
+        `${sleeper.pid}-bbbbbb`,
+        `${process.pid}-cccccc`,
+        "dddddd",
+        target,
+      ])
+        fs.mkdirSync(path.join(name === target ? target : dir(name), "logs"), { recursive: true });
+      fs.symlinkSync(target, dir(`${dead}-eeeeee`));
+      process.env.TMPDIR = tmp;
+      const h = harness(toolNames(true));
+      try {
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(0);
+        expect(fs.existsSync(dir(`${dead}-aaaaaa`))).toBe(false);
+        for (const kept of [`${sleeper.pid}-bbbbbb`, `${process.pid}-cccccc`, "dddddd", `${dead}-eeeeee`])
+          expect(fs.existsSync(dir(kept))).toBe(true);
+        expect(fs.existsSync(path.join(target, "logs"))).toBe(true);
+      } finally {
+        process.env.TMPDIR = was;
+        if (was === undefined) delete process.env.TMPDIR;
+        sleeper.kill("SIGKILL");
+        h.cleanup();
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }),
+    60_000,
   );
 });

@@ -379,8 +379,10 @@ function takeForMoves(run: StartRun): boolean {
  */
 function sweepStaleProofBase(run: StartRun, mission: MissionRecord, git: string): void {
   if (!run.lock && !takeForMoves(run)) return;
-  for (const dir of sweepProofBases(run.root, [mission.driveDir], git))
+  const r = sweepProofBases(run.root, [mission.driveDir], git);
+  for (const dir of r.removed)
     run.deps.out(`removed ${dir}, a proof check's checkout a stopped Captain left`);
+  for (const line of r.failed) run.deps.err(`warning: ${line}`);
 }
 
 /** The driver holding the lock owns the slice worktrees: start moves none of them, and says so. */

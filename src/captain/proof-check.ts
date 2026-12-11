@@ -183,14 +183,15 @@ export function planProofs(
   changedFiles: readonly string[],
   bendTouched: boolean,
 ): ProofPlan[] {
-  const plans: ProofPlan[] = [];
-  if (bendTouched) {
-    for (const file of trackedProofs(worktree))
-      plans.push({ tool: "bend", lens: "bend-prover", files: [file] });
-  }
-  if (!changedFiles.some(lawSource)) return plans;
-  const laws = [...lawLines(worktree, "HEAD").keys()].sort();
-  if (laws.length > 0) plans.push({ tool: "gdp-wired", lens: "law-guard", files: laws });
+  const proofs = bendTouched ? trackedProofs(worktree) : [];
+  const laws = changedFiles.some(lawSource) ? [...lawLines(worktree, "HEAD").keys()].sort() : [];
+  return plansFor(proofs, laws);
+}
+
+/** One `bend --verdict` per `PROOF.bend`, then one `gdp-wired check` on every law file, when there is one. */
+export function plansFor(proofs: readonly string[], laws: readonly string[]): ProofPlan[] {
+  const plans: ProofPlan[] = proofs.map((file) => ({ tool: "bend", lens: "bend-prover", files: [file] }));
+  if (laws.length > 0) plans.push({ tool: "gdp-wired", lens: "law-guard", files: [...laws] });
   return plans;
 }
 
@@ -412,6 +413,8 @@ export interface ProofContext {
   /** Each check's log is `<logPrefix>-<n>.log`. */
   logPrefix: string;
   options?: ProofOptions;
+  /** The law lines a gdp-wired check is matched against; default `lawLineAt(worktree, "HEAD")`. */
+  lawLines?: Map<string, LawLine[]>;
 }
 
 /** A check's receipt, and what it found wrong (empty when it passed). */
@@ -431,7 +434,8 @@ export async function runProofs(plans: readonly ProofPlan[], ctx: ProofContext):
  */
 export async function checkProofs(plans: readonly ProofPlan[], ctx: ProofContext): Promise<ProofRun[]> {
   const o = ctx.options ?? {};
-  const at = plans.some((p) => p.tool === "gdp-wired") ? lawLineAt(ctx.worktree, "HEAD") : new Map();
+  const gdp = plans.some((p) => p.tool === "gdp-wired");
+  const at = gdp ? (ctx.lawLines ?? lawLineAt(ctx.worktree, "HEAD")) : new Map();
   const want = (f: string): number[] => (at.get(f) ?? []).map((l: LawLine) => l.line);
   const runs: ProofRun[] = [];
   for (const [i, plan] of plans.entries()) {

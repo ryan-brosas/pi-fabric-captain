@@ -10,13 +10,15 @@ export interface CommandResult {
 export type CommandRunner = (
   file: string,
   args: readonly string[],
-  opts?: { timeoutMs?: number },
+  /** `env` is added to this process's environment. */
+  opts?: { timeoutMs?: number; env?: Record<string, string> },
 ) => CommandResult;
 
 export const runCommand: CommandRunner = (file, args, opts = {}) => {
   const r = spawnSync(file, [...args], {
     encoding: "utf8",
     timeout: opts.timeoutMs ?? 60_000,
+    ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
     maxBuffer: 16 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });

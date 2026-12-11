@@ -137,13 +137,12 @@ describe("review S3: the wake's hc events child never outlives run", () => {
     }),
   );
 
-  test("closeOnSignal: the returned function removes both handlers", () => {
-    const before = [process.listenerCount("SIGTERM"), process.listenerCount("SIGINT")];
+  test("closeOnSignal: the returned function removes its SIGTERM, SIGINT and SIGHUP handlers", () => {
+    const count = () => ["SIGTERM", "SIGINT", "SIGHUP"].map((s) => process.listenerCount(s));
+    const before = count();
     const remove = closeOnSignal(() => {});
-    expect([process.listenerCount("SIGTERM"), process.listenerCount("SIGINT")]).toEqual(
-      before.map((n) => n + 1),
-    );
+    expect(count()).toEqual(before.map((n) => n + 1));
     remove();
-    expect([process.listenerCount("SIGTERM"), process.listenerCount("SIGINT")]).toEqual(before);
+    expect(count()).toEqual(before);
   });
 });

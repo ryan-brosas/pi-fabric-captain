@@ -16,6 +16,41 @@ export function signalGroup(pid: number | undefined, signal: NodeJS.Signals): vo
   }
 }
 
+/** The groups `runInGroup` started whose command has not finished: a signal or exit of this process kills them. */
+const live = new Set<number>();
+let exitHooked = false;
+
+/** SIGKILLs every group `runInGroup` started that is still running, so none outlives this process. */
+export function killLiveGroups(): void {
+  for (const pid of live) signalGroup(pid, "SIGKILL");
+  live.clear();
+}
+
+/** The signals a terminal or a service manager sends to stop this process. */
+export const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+/**
+ * Until the returned function is called: on SIGINT, SIGTERM or SIGHUP, kills every live group (`runInGroup`
+ * starts each detached, so a terminal's signal never reaches it), runs `close`, removes these handlers and
+ * raises the signal again, so the process exits with that signal's usual code (128 + its number).
+ */
+export function onStopSignal(close: () => void, proc: NodeJS.Process = process): () => void {
+  const remove = () => {
+    for (const s of STOP_SIGNALS) proc.removeListener(s, onSignal);
+  };
+  function onSignal(signal: NodeJS.Signals): void {
+    remove();
+    try {
+      killLiveGroups();
+      close();
+    } finally {
+      proc.kill(proc.pid, signal);
+    }
+  }
+  for (const s of STOP_SIGNALS) proc.on(s, onSignal);
+  return remove;
+}
+
 /** How long a command may run and print. */
 export interface GroupLimits {
   timeoutMs: number;
@@ -62,9 +97,15 @@ export function runInGroup(cmd: GroupCommand, o: GroupLimits): Promise<GroupRun>
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    if (child.pid !== undefined) live.add(child.pid);
+    if (!exitHooked) {
+      exitHooked = true;
+      process.on("exit", killLiveGroups);
+    }
     const finish = (exitCode: number | null, signal: NodeJS.Signals | null = null): void => {
       if (done) return;
       done = true;
+      if (child.pid !== undefined) live.delete(child.pid);
       clearTimeout(timer);
       resolve({
         exitCode,

@@ -2,14 +2,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { unreadCause } from "../gdp-report.js";
+import { onStopSignal } from "../process-group.js";
 import {
   checkProofs,
+  lawLineAt,
   lawLines,
+  lawSource,
   PROOF_TIMEOUT_MS,
   type ProofFault,
   type ProofOptions,
   type ProofRun,
-  planProofs,
+  plansFor,
 } from "../proof-check.js";
 import type { MissionRecord } from "../types.js";
 import { type CommandRunner, firstLine } from "./exec.js";
@@ -147,12 +150,77 @@ export interface ProofCheckDeps {
 /** At most ten faults per check, then how many more. */
 const MAX_LISTED = 10;
 
+/** The folder name's start: `captain-proof-preflight-<pid>-`, so a later start knows whose it was. */
+const TMP_PREFIX = "captain-proof-preflight-";
+
 /**
- * Q49 B: the same checks verify runs, once, on every law file and `PROOF.bend` at `scope.base`, in a
- * `git clone --shared` of the repo in a temp folder (nothing is written in the repo), with the unit's `PATH`.
+ * The environment the pre-flight's checks run in: the caller's, with the unit's `PATH`, so every tool resolves as
+ * the unit resolves it. One function, so the rest of the unit's environment (Q53) can join it here.
+ */
+export function preflightEnv(pathEnv: string): NodeJS.ProcessEnv {
+  return { ...process.env, PATH: pathEnv };
+}
+
+/**
+ * Nit 4: removes the temp folders of earlier starts whose process is gone (a refused start keeps its logs
+ * there for the user to read). Only plain folders this user owns, named with a pid that no longer runs.
+ */
+export function sweepOldPreflights(tmpRoot: string = os.tmpdir()): string[] {
+  let names: string[];
+  try {
+    names = fs.readdirSync(tmpRoot);
+  } catch {
+    return [];
+  }
+  return names.filter((name) => {
+    const pid = Number(/^captain-proof-preflight-(\d+)-/.exec(name)?.[1]);
+    if (!(pid > 0) || pid === process.pid || alive(pid)) return false;
+    const dir = path.join(tmpRoot, name);
+    try {
+      const st = fs.lstatSync(dir);
+      if (!st.isDirectory() || st.uid !== process.getuid?.()) return false;
+      fs.rmSync(dir, { recursive: true, force: true });
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/**
+ * Nit 2, 3: the files of `sha` in `dir`, written by the repo's own git with its own config, attributes and
+ * filters (as verify's `git worktree add` checks out), through a temp index: nothing is written in the repo
+ * (no index, ref or object) and no hook runs.
+ */
+function checkOut(root: string, sha: string, tmp: string, dir: string, deps: ProofCheckDeps): void {
+  const env = { GIT_INDEX_FILE: path.join(tmp, "index") };
+  const git = ["-c", "core.hooksPath=/dev/null", "-C", root];
+  for (const args of [
+    [...git, "read-tree", sha],
+    [...git, "checkout-index", "--all", `--prefix=${dir}${path.sep}`],
+  ]) {
+    const r = deps.run(deps.git, args, { timeoutMs: 600_000, env });
+    if (r.status !== 0) throw new Error(`git ${args.slice(4).join(" ")} failed: ${firstLine(r)}`);
+  }
+}
+
+/**
+ * Q49 B: the same checks verify runs, once, on every law file and `PROOF.bend` at `scope.base`, in a checkout
+ * of it in a temp folder (`checkOut`: nothing is written in the repo), with the unit's `PATH`.
  * Each problem becomes one refusal that says what to do: a law gdp-wired 0.66.0 can't read where it sits
  * (`law-unread`), a Python or Go law file with a BOM (`law-bom`), and each fault of a failing check
- * (`proof-fails`). The clone is removed; a failing check's logs stay in the temp folder the refusal names.
+ * (`proof-fails`). The checkout is removed; a failing check's logs stay in the temp folder the refusal names,
+ * until a later start finds its process gone. On SIGINT, SIGTERM or SIGHUP the running check's group is
+ * killed and the whole temp folder removed before the process ends by that signal (MF1).
  */
 export async function checkProofsAtStart(
   root: string,
@@ -160,32 +228,29 @@ export async function checkProofsAtStart(
   deps: ProofCheckDeps,
 ): Promise<Refusal[]> {
   if (!scope) return [];
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-proof-preflight-"));
+  sweepOldPreflights();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `${TMP_PREFIX}${process.pid}-`));
   const dir = path.join(tmp, "repo");
   let keep = false;
+  const unhook = onStopSignal(() => fs.rmSync(tmp, { recursive: true, force: true }));
   try {
-    for (const args of [
-      ["clone", "--quiet", "--shared", "--no-checkout", "--", root, dir],
-      ["-C", dir, "checkout", "--quiet", "--detach", scope.base],
-    ]) {
-      const r = deps.run(deps.git, args, { timeoutMs: 600_000 });
-      if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${firstLine(r)}`);
-    }
-    const found = staticProblems(scope.laws, dir);
-    const refusals = found.map((p) => p.refusal);
-    const flagged = new Set(found.map((p) => `${p.file}#read`));
-    const plans = planProofs(dir, scope.laws, scope.proofs.length > 0);
+    const plans = plansFor(scope.proofs, scope.laws.some(lawSource) ? scope.laws : []);
     const sha = scope.base.slice(0, 12);
     const minutes = Math.ceil((deps.options?.timeoutMs ?? PROOF_TIMEOUT_MS) / 60_000);
     deps.out(
       `checking proofs at ${scope.ref} (${sha}): ${plans.length} check(s), each stopped after ${minutes} min`,
     );
+    checkOut(root, scope.base, tmp, dir, deps);
+    const found = staticProblems(scope.laws, dir);
+    const refusals = found.map((p) => p.refusal);
+    const flagged = new Set(found.map((p) => `${p.file}#read`));
     const started = Date.now();
     const runs = await checkProofs(plans, {
       worktree: dir,
       repoRoot: root,
       logPrefix: path.join(tmp, "logs", "proof"),
-      options: { ...deps.options, env: { ...process.env, PATH: deps.pathEnv } },
+      options: { ...deps.options, env: preflightEnv(deps.pathEnv) },
+      lawLines: plans.some((p) => p.tool === "gdp-wired") ? lawLineAt(root, scope.base) : undefined,
     });
     const failed = runs.flatMap((r) => checkProblems(r, flagged, `${scope.ref} (${sha})`));
     keep = failed.length > 0;
@@ -193,7 +258,9 @@ export async function checkProofsAtStart(
     if (failed.length === 0) deps.out(`proofs at ${scope.ref} checked in ${took} s`);
     return [...refusals, ...failed];
   } finally {
+    unhook();
     fs.rmSync(keep ? dir : tmp, { recursive: true, force: true });
+    if (keep) fs.rmSync(path.join(tmp, "index"), { force: true });
   }
 }
 
