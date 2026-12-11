@@ -20,11 +20,11 @@ Run all commands from `/mnt/hdd2/projects/pi-fabric-captain`.
 ## Architecture rules
 
 - `src/herdr/` and `src/herdr-runners.ts` own the `herdr-core` (`hc`) template runner bridge (`FabricHostedRunner`). Keep them decoupled from Captain state so `./herdr-runners` works for any `pi-fabric` workflow.
-- `src/captain/` owns the SQLite WAL store (`node:sqlite`), pure law-proven gate transitions (`gate-laws.ts`), repo-agnostic git Refinery (`git-refinery.ts`), and `captain.*` `FabricProvider` (`provider.ts`).
+- `src/captain/` owns the SQLite WAL store (`node:sqlite`), caps (`caps.ts`), scope and risk rules (`scope.ts`, `risk.ts`), the repo-agnostic git Refinery (`git-refinery.ts`), and the `captain.*` `FabricProvider` (`provider.ts`). Every gate decision goes through `kernel.ts`.
 - `src/captain/kernel/` is the proven gate kernel. `SPEC.bend`, `LAWS.bend` and `laws/*.laws.ts` belong to the user: never edit or weaken them. Change a decision in `main.bend`, prove it in `PROOF.bend`, rebuild and commit `kernel.mjs`. `src/captain/kernel.ts` only converts values; keep decision logic out of it.
 - Never modify user templates in `~/.config/herdr-core/templates/` automatically. Built-in templates in `templates/` install only missing files when requested.
 - Never run `hc server stop`, `hc server restart`, or touch non-test terminals during tests. Always isolate `hc` tests under a temporary `HC_SESSION`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, and `XDG_RUNTIME_DIR`.
-- Any change to slice state transitions, lease locking, budget ceilings, or merge/revert gates in `src/captain/gate-laws.ts` must keep its `mcp__gdp_wired` laws verified before review.
+- Any change to slice transitions, leases, caps, or merge and revert gates goes through the kernel. Keep `bun run check` (proofs and broken kernels) and the `laws/*.laws.ts` tests passing before review.
 
 ## Conventions
 

@@ -22,7 +22,7 @@
     "orchestrator"
   ],
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=24"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
