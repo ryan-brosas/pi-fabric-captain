@@ -2,7 +2,12 @@ import { afterConflict } from "../kernel.js";
 import type { MissionRecord, RebaseRecord, SliceRecord } from "../types.js";
 import type { Effect, EffectResult, Snapshot } from "./types.js";
 
-/** How many builders one slice may get to resolve a conflicted rebase (spec Q25: one retry). */
+/**
+ * How many builders one slice may get to resolve a conflicted rebase (spec Q25: one retry).
+ * This limit stays in TypeScript for v0.2 (Q37 = A): a kernel decision needs a law in the user-owned
+ * SPEC.bend. The kernel's `afterConflict` still decides reverify vs rebuild; this count only turns a rebuild
+ * into a block, which escalates the slice to a human. v0.3: move it into SPEC.bend with the user.
+ */
 export const MAX_REBUILDS = 1;
 
 /** Every reason that blocks a slice on a second conflicted rebase starts with this. */

@@ -10,9 +10,14 @@ import {
   recoverSliceRebase,
   sliceWorktree,
 } from "../src/captain/git-rebase.js";
-import { mergeConflicts, prepareSliceWorktree, verifySlice } from "../src/captain/git-refinery.js";
+import {
+  MERGE_TREE_MAX_BUFFER,
+  mergeConflicts,
+  prepareSliceWorktree,
+  verifySlice,
+} from "../src/captain/git-refinery.js";
 import { decide } from "../src/captain/step/decide.js";
-import { fileList } from "../src/captain/step/rebase.js";
+import { fileList, MAX_NAMED_FILES } from "../src/captain/step/rebase.js";
 import { runMission, runStep } from "../src/captain/step/runner.js";
 import type { Snapshot } from "../src/captain/step/types.js";
 import type { CaptainStore } from "../src/captain/store.js";
@@ -320,4 +325,50 @@ describe("Captain rebase path: guards pinned by tests (4.4a fix review)", () => 
       }
     }),
   );
+
+  test("mergeConflicts reports a conflict, not an error, when the conflicted names pass its output cap", () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "captain-merge-tree-"));
+    try {
+      const sh = (args: string[], opts: { input?: string; env?: NodeJS.ProcessEnv } = {}): string => {
+        const res = spawnSync("git", args, { cwd: repo, encoding: "utf8", maxBuffer: 64 << 20, ...opts });
+        if (res.status !== 0) throw new Error(`git ${args[0]}: ${res.stderr}`);
+        return res.stdout.trim();
+      };
+      sh(["init", "-q", "-b", "main"]);
+      // About 3,800-character paths sharing one deep folder, so few files pass the cap; the trees are built
+      // straight from blobs through a scratch index, with no files on disk.
+      const dir = Array.from({ length: 18 }, (_, i) => `${i}${"d".repeat(199)}`).join("/");
+      const paths = Array.from(
+        { length: Math.ceil(MERGE_TREE_MAX_BUFFER / dir.length) + 50 },
+        (_, i) => `${dir}/${String(i).padStart(5, "0")}${"f".repeat(150)}`,
+      );
+      expect(paths.reduce((n, p) => n + p.length + 1, 0)).toBeGreaterThan(MERGE_TREE_MAX_BUFFER);
+      const env = { ...process.env, GIT_INDEX_FILE: path.join(repo, ".git", "scratch-index") };
+      const ident = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
+      const commit = (content: string, parent?: string): string => {
+        const blob = sh(["hash-object", "-w", "--stdin"], { input: content });
+        fs.rmSync(env.GIT_INDEX_FILE, { force: true });
+        sh(["update-index", "--index-info"], {
+          input: paths.map((p) => `100644 ${blob}\t${p}\n`).join(""),
+          env,
+        });
+        const tree = sh(["write-tree"], { env });
+        return sh([...ident, "commit-tree", tree, "-m", content, ...(parent ? ["-p", parent] : [])]);
+      };
+      const base = commit("base\n");
+      sh(["update-ref", "refs/heads/b", commit("ours\n", base)]);
+      const head = commit("theirs\n", base);
+
+      const probe = mergeConflicts(repo, "b", head);
+      expect(probe.error).toBeUndefined();
+      const files = probe.files ?? [];
+      expect(files.length).toBeGreaterThan(MAX_NAMED_FILES);
+      expect(files.length).toBeLessThan(paths.length);
+      const known = new Set(paths);
+      expect(files.every((f) => known.has(f))).toBe(true);
+      expect(fileList(files)).toMatch(/ and \d+ more$/);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
 });

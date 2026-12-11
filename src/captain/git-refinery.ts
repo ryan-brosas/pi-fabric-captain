@@ -336,7 +336,17 @@ function gateReasons(
 }
 
 /**
+ * Output cap for the `merge-tree` probe. A clean merge prints only a tree id; a conflicted one prints every
+ * conflicted name, and the gate reason names at most `MAX_NAMED_FILES`. 4 MiB holds every name of any
+ * realistic conflict (about 20,000 paths of 200 characters), so the "and N more" count stays exact there,
+ * and keeps the probe's memory bounded on a pathological one.
+ */
+export const MERGE_TREE_MAX_BUFFER = 4 * 1024 * 1024;
+
+/**
  * The files a merge of `head` into `branch` would conflict in, or null files when it merges clean.
+ * Output past `MERGE_TREE_MAX_BUFFER` means conflicts (a clean merge prints only a tree id): git is killed
+ * and the probe reports a conflict in the names read so far, dropping the last one, which may be cut off.
  * `git merge-tree --write-tree` writes only objects: no ref, index or worktree changes.
  * `core.fsmonitor=false` is belt and braces: merge-tree reads trees from the object store and never the
  * index or worktree, which is the only thing a monitor speeds up, so git never starts one here (a mutation
@@ -360,8 +370,13 @@ export function mergeConflicts(
       `refs/heads/${branch}`,
       head,
     ],
-    { cwd, encoding: "utf8" },
+    { cwd, encoding: "utf8", maxBuffer: MERGE_TREE_MAX_BUFFER },
   );
+  const overflow = (res.error as NodeJS.ErrnoException | undefined)?.code === "ENOBUFS";
+  if (overflow) {
+    const [, ...names] = (res.stdout ?? "").split("\0");
+    return { files: [...new Set(names.slice(0, -1).filter(Boolean))] };
+  }
   if (res.status === 0) return { files: null };
   if (res.status !== 1) return { files: null, error: (res.stderr ?? "").trim() || `exit ${res.status}` };
   const [, ...names] = (res.stdout ?? "").split("\0");

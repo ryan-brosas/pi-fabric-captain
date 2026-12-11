@@ -24,8 +24,15 @@ const NO_FSMONITOR = ["-c", "core.fsmonitor=false"];
 /** Hooks off for git calls that move HEAD or write commits. */
 const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
 
+/**
+ * Output cap for git calls here. A rebase prints a CONFLICT line per file and `diff --name-only` lists every
+ * conflicted name; Node's default 1 MiB would kill git on a big conflict. 64 MiB is far above any realistic
+ * repo and still bounded. Past it git is killed, the call fails, and its partial stdout is kept.
+ */
+const MAX_BUFFER = 64 * 1024 * 1024;
+
 function run(cwd: string, args: string[]): Run {
-  const res = spawnSync("git", [...NO_FSMONITOR, ...args], { cwd, encoding: "utf8" });
+  const res = spawnSync("git", [...NO_FSMONITOR, ...args], { cwd, encoding: "utf8", maxBuffer: MAX_BUFFER });
   return { ok: res.status === 0, stdout: res.stdout ?? "", stderr: (res.stderr ?? "").trim() };
 }
 
