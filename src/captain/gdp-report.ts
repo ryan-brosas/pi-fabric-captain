@@ -114,15 +114,37 @@ export function gdpFaults(
     const at = unread.slice(0, 5).map((l) => `${file}:${l}`);
     const more = unread.length > 5 ? `, and ${unread.length - 5} more` : "";
     const named = at.length > 0 ? `, not ${at.join(", ")}${more}` : "";
-    const refused = why.get(file);
+    const causes = [unreadCause(file, worktree), why.get(file)].filter(Boolean).join("; ");
     faults.push({
       key: `${file}#read`,
       text: clip(
-        `${file}: gdp-wired read ${wanted.length - unread.length} of its ${n} laws${named}${refused ? ` (${refused})` : ""}`,
+        `${file}: gdp-wired read ${wanted.length - unread.length} of its ${n} laws${named}${causes ? ` (${causes})` : ""}`,
       ),
     });
   }
-  return faults;
+  // gdp-wired checks a Go package or Rust crate once per target file, so one refusal can repeat (N9).
+  const seen = new Set<string>();
+  return faults.filter((f) => !seen.has(f.text) && seen.add(f.text));
+}
+
+/**
+ * Why gdp-wired 0.66.0 never reads a law in `file`, or null: `targetsOf` drops Go test and spec files
+ * (`/_test\.go$|\.test\.|_spec\./`), and a Rust crate reads only `<crate>/src/*.rs` (N9).
+ */
+export function unreadCause(file: string, worktree: string): string | null {
+  const name = path.basename(file);
+  if (path.extname(file) === ".go" && /_test\.go$|\.test\.|_spec\./.test(name)) {
+    return "gdp-wired doesn't read laws in Go test files; move the law";
+  }
+  if (path.extname(file) !== ".rs") return null;
+  const dir = path.dirname(path.join(worktree, file));
+  for (let up = dir; ; up = path.dirname(up)) {
+    if (fs.existsSync(path.join(up, "Cargo.toml"))) {
+      if (dir === path.join(up, "src")) return null;
+      return "gdp-wired doesn't read laws in nested Rust modules, only in its crate's src/*.rs; move the law";
+    }
+    if (path.dirname(up) === up) return null;
+  }
 }
 
 function realpath(p: string): string {

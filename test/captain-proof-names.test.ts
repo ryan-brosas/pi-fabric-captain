@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { type GdpReport, gdpFaults } from "../src/captain/gdp-report.js";
+import { type GdpReport, gdpFaults, unreadCause } from "../src/captain/gdp-report.js";
 import { lawLines, planProofs, runProofs } from "../src/captain/proof-check.js";
 import { commitFile, withRepo } from "./step-fixtures.js";
 
@@ -129,4 +129,59 @@ describe("a law line is what gdp-wired's FORMS read, plus a nameless law it drop
     }),
     180_000,
   );
+});
+
+describe("a law is matched by its line, not by a count (4.6 N6)", () => {
+  test("gdp-wired reads lines 4 and 7, Captain wants 4 and 9: the check fails naming line 9", () => {
+    const law = (where: string) => ({ name: "capped", where, verdict: "proven" });
+    const report = { rules: [{ file: "trail.py", laws: [law("trail.py:4"), law("trail.py:7")] }], exit: 0 };
+    expect(
+      gdpFaults(report as GdpReport, os.tmpdir(), ["trail.py"], () => [4, 9]).map((f) => f.text),
+    ).toEqual(["trail.py: gdp-wired read 1 of its 2 laws, not trail.py:9"]);
+  });
+});
+
+describe("a law gdp-wired can never read says why, and a refusal appears once (4.6 N9)", () => {
+  const MOVE_GO = "gdp-wired doesn't read laws in Go test files; move the law";
+  const MOVE_RS =
+    "gdp-wired doesn't read laws in nested Rust modules, only in its crate's src/*.rs; move the law";
+
+  test(
+    "Go: a law in x_test.go or y_spec.go fails naming its line and the cause",
+    withRepo(async (repo) => {
+      commitFile(repo, "go.mod", "module trail\n\ngo 1.22\n");
+      commitFile(repo, "pkg/x.go", goFile("pkg"));
+      const side = "package pkg\n\n// gdp: law capped: Used <= Limit\nfunc helper() {}\n";
+      commitFile(repo, "pkg/x_test.go", side);
+      commitFile(repo, "pkg/y_spec.go", side);
+      expect(await realCheck(repo)).toMatchObject({
+        passed: false,
+        reason: `exited 0 but pkg/x_test.go: gdp-wired read 0 of its 1 laws, not pkg/x_test.go:3 (${MOVE_GO}); pkg/y_spec.go: gdp-wired read 0 of its 1 laws, not pkg/y_spec.go:3 (${MOVE_GO})`,
+      });
+      expect(unreadCause("pkg/z.test.go", repo)).toBe(MOVE_GO);
+      expect(unreadCause("pkg/x.go", repo)).toBeNull();
+    }),
+    180_000,
+  );
+
+  test("Rust: a nested module's law says why; the crate's refusal, repeated per target, appears once", () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "captain-names-"));
+    try {
+      fs.writeFileSync(path.join(repo, "Cargo.toml"), "[package]\n");
+      const rule = {
+        file: ".",
+        lang: "Rust",
+        refusals: [{ where: "src/lib.rs", what: "cargo: E0583" }],
+        laws: [{ name: "capped", where: "lib.rs:5", verdict: "not read", why: "the rule was refused" }],
+      };
+      const report = { rules: [rule, rule], exit: 2 } as GdpReport;
+      expect(gdpFaults(report, repo, ["src/a/lib.rs", "src/lib.rs"], () => [5]).map((f) => f.text)).toEqual([
+        "src/lib.rs capped: not read (cargo: E0583)",
+        `src/a/lib.rs: gdp-wired read 0 of its 1 laws, not src/a/lib.rs:5 (${MOVE_RS})`,
+      ]);
+      expect(unreadCause("src/lib.rs", repo)).toBeNull();
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
 });

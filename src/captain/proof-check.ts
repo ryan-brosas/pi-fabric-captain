@@ -338,11 +338,12 @@ function verdict(
   worktree: string,
   want: (f: string) => readonly number[],
 ): Verdict {
+  // A fault with no report behind it is keyed by the files its plan checked, so a base run on another
+  // PROOF.bend, or on another set of law files, never excuses it (4.6 MF10).
+  const key = (reason: string) => `${plan.tool}:${JSON.stringify(plan.files)}:${reason}`;
   const plain = (reason: string, inconclusive = false): Verdict => ({
     reason,
-    faults: [
-      { key: `${plan.tool}:${reason}`, text: reason, ...(inconclusive ? { inconclusive: true } : {}) },
-    ],
+    faults: [{ key: key(reason), text: reason, ...(inconclusive ? { inconclusive: true } : {}) }],
   });
   // Stopped at a limit or killed by a signal, a check says nothing about the laws (N3).
   if (r.stopped) return plain(r.stopped, r.cut !== undefined);

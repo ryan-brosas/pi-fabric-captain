@@ -27,6 +27,8 @@ const git = (cwd: string, args: string[]) => spawnSync("git", args, { cwd, encod
  * fails, and escalates. When the checkout can't be made, the reason says so and nothing else changes.
  * A fault that proves nothing (`inconclusive`: timed out, killed by a signal, past the output cap) is never
  * excused, and a run with only those is not run again; a base run cut short excuses nothing and says so (N3).
+ * A bend run says only `already fails at integration`, never `not caused by this slice`: bend 2.0.41 stops at
+ * the first failing proof in a file, so a slice that breaks a second proof prints what the base printed (MF10).
  */
 export async function blameIntegration(
   runs: readonly ProofRun[],
@@ -60,10 +62,8 @@ export async function blameIntegration(
     const known = faults.filter((f) => !f.inconclusive && old.has(`${receipt.tool} ${f.key}`));
     if (known.length === 0) return receipt;
     if (known.length === faults.length) {
-      return {
-        ...receipt,
-        reason: `${receipt.reason}; already fails at integration ${sha}: not caused by this slice`,
-      };
+      const why = receipt.tool === "bend" ? "" : ": not caused by this slice";
+      return { ...receipt, reason: `${receipt.reason}; already fails at integration ${sha}${why}` };
     }
     const names = known.slice(0, 5).map((f) => f.text);
     const more = known.length > 5 ? `; and ${known.length - 5} more` : "";
