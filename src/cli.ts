@@ -170,7 +170,13 @@ async function lockRepo(
       out(`waiting for the Captain driving this repo (pid ${h?.pid ?? "unknown"})`);
     },
   });
-  if (waited) out("the other Captain ended; driving this repo now");
+  try {
+    if (waited) out("the other Captain ended; driving this repo now");
+  } catch (e) {
+    // Re-check 2 MF1: main only releases a lock this returned, so let go of it before throwing.
+    lock.release();
+    throw e;
+  }
   return lock;
 }
 

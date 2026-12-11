@@ -56,8 +56,13 @@ const infoPath = (lockFile: string) => path.join(path.dirname(lockFile), DRIVER_
 
 function writeInfo(file: string, holder: DriverHolder): void {
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(holder)}\n`);
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, `${JSON.stringify(holder)}\n`);
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 function readInfo(file: string): DriverHolder | null {
@@ -81,10 +86,15 @@ function release(lockFile: string): void {
   if (!entry) return;
   entry.refs -= 1;
   if (entry.refs > 0) return;
-  // Still holding the lock here, so no other driver's driver.json can be removed.
-  if (readInfo(infoPath(lockFile))?.pid === process.pid) fs.rmSync(infoPath(lockFile), { force: true });
-  held.delete(lockFile);
-  entry.db.close();
+  try {
+    // Still holding the lock here, so no other driver's driver.json can be removed.
+    if (readInfo(infoPath(lockFile))?.pid === process.pid) fs.rmSync(infoPath(lockFile), { force: true });
+  } catch {
+    // Best effort (re-check 2 MF1): a driver.json left behind counts only while its pid holds the lock.
+  } finally {
+    held.delete(lockFile);
+    entry.db.close();
+  }
 }
 
 /** A release that counts once however often it is called. */
@@ -113,7 +123,12 @@ export function takeDriverLock(repoRoot: string, role: DriverRole, opts: TakeOpt
   const holderNow = () => driverHolder(repoRoot, { settleMs: opts.settleMs });
   // A second take in this process is refused: the first one's owner releases it.
   if (held.has(file)) return { ok: false, holder: holderNow() };
-  const db = new DatabaseSync(file);
+  let db: DatabaseSync;
+  try {
+    db = new DatabaseSync(file);
+  } catch (err) {
+    throw cannotLock(file, err);
+  }
   try {
     db.exec("PRAGMA busy_timeout = 0");
     db.exec("PRAGMA locking_mode = EXCLUSIVE");
@@ -122,13 +137,29 @@ export function takeDriverLock(repoRoot: string, role: DriverRole, opts: TakeOpt
     db.exec("COMMIT");
   } catch (err) {
     db.close();
-    if (!isBusy(err) && !/database is locked/i.test(String(err))) throw err;
+    if (!isBusy(err) && !/database is locked/i.test(String(err))) throw cannotLock(file, err);
     return { ok: false, holder: holderNow() };
   }
   held.set(file, { db, refs: 1, loops: 0 });
   const holder: DriverHolder = { pid: process.pid, ...role, since: (opts.now ?? Date.now)() };
-  writeInfo(infoPath(file), holder);
+  try {
+    writeInfo(infoPath(file), holder);
+  } catch (err) {
+    // Re-check 2 MF1: no caller got a release yet, so a throw here must let go (a full disk, say), or this
+    // process (Pi, for captain.start) would hold the repo's lock until it exits.
+    held.delete(file);
+    db.close();
+    throw err;
+  }
   return { ok: true, lock: { path: file, holder, release: once(file) } };
+}
+
+/** Re-check 2 N2: an error opening driver.lock names the file and what to do, not only SQLite's line. */
+function cannotLock(file: string, err: unknown): Error {
+  const why = err instanceof Error ? err.message : String(err);
+  return new Error(
+    `can't take the driver lock ${file}: ${why}; make sure this user can read and write it and its folder`,
+  );
 }
 
 /**

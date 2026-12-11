@@ -35,9 +35,9 @@ export interface DriveResult {
 
 /**
  * Runs steps for one mission until it has nothing left to do (`driveMissions` with that one slug). Like
- * `driveMissions`, it holds the repo's driver lock while it runs (ADR 0001), and throws
- * `another Captain is driving this repo (pid N)` when another process holds it, or when another loop runs in
- * this one.
+ * `driveMissions`, it holds the repo's driver lock while it runs (ADR 0001). It throws
+ * `another Captain is driving this repo (pid N)` when another process holds it, and
+ * `a step loop in this process (pid N) is already driving this repo` while another loop runs in this one.
  */
 export async function runMission(
   store: CaptainStore,

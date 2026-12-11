@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { type DriverHolder, driverHolder, lagging, PI_SETTLE_MS } from "./driver-lock.js";
 import { type CommandRunner, firstLine, runCommand } from "./exec.js";
+import type { ServiceDrive } from "./lifecycle.js";
 import { defaultServicePaths } from "./paths.js";
 import type { ServicePaths } from "./types.js";
 import { unitName, unitSlug } from "./unit.js";
@@ -15,10 +16,10 @@ export interface WakeResult {
 }
 
 /**
- * Starts the repo's Captain service after an answer or a resume, so it applies it. Tests pass a fake. `drives`
- * is `serviceDrives(store, slug)` from a caller with the store; undefined when unknown.
+ * Starts the repo's Captain service after an answer or a resume, so it applies it. Tests pass a fake. `drive`
+ * is `serviceDrive(store, slug)` from a caller with the store; undefined when unknown.
  */
-export type Wake = (repoRoot: string, slug: string, drives?: boolean) => WakeResult;
+export type Wake = (repoRoot: string, slug: string, drive?: ServiceDrive) => WakeResult;
 
 export interface WakeDeps {
   run?: CommandRunner;
@@ -29,15 +30,18 @@ export interface WakeDeps {
 
 /**
  * Who drives `slug` once the unit is started (Q48): a manual `run` of this very mission drives it now; a mission
- * the unit won't drive (`drives` false, re-check N1) needs a `start`; else, beside another manual run, the
- * service drives it once that run ends, the unit waiting for the lock meanwhile. A `driver.json` that lags
- * may be the unit or a manual run, so it reads as "another Captain" (re-check N4).
+ * not started (re-check N1) needs a `start`; one whose slices are all done, or that ended, has nothing left
+ * for the service (re-check 2 N1); else, beside another manual run, the service drives it once that run ends,
+ * the unit waiting for the lock meanwhile. A `driver.json` that lags may be the unit or a manual run, so it
+ * reads as "another Captain" (re-check N4).
  */
-function driverNote(d: DriverHolder | null, slug: string, drives: boolean | undefined): string {
+function driverNote(d: DriverHolder | null, slug: string, drive: ServiceDrive | undefined): string {
   const manual = d && !d.unit ? d : null;
   if (manual?.slug === slug)
     return `; the manual run (pid ${manual.pid}) drives ${slug} now and picks this up itself, and the service waits until it ends`;
-  if (drives === false) return `; run start ${slug} to have the service drive it`;
+  if (drive === "not-started") return `; run start ${slug} to have the service drive it`;
+  if (drive === "done") return `; every slice of ${slug} is done, so the service has nothing left to drive`;
+  if (drive === "ended") return `; mission ${slug} has ended, so the service has nothing left to drive`;
   if (!manual) return "";
   if (lagging(manual))
     return `; it waits for another Captain (pid ${manual.pid}) and drives ${slug} when that one ends`;
@@ -55,7 +59,7 @@ function driverNote(d: DriverHolder | null, slug: string, drives: boolean | unde
  */
 export function systemdWake(deps: WakeDeps = {}): Wake {
   const run = deps.run ?? runCommand;
-  return (repoRoot, slug, drives) => {
+  return (repoRoot, slug, drive) => {
     const paths = deps.paths ?? defaultServicePaths();
     let root: string;
     try {
@@ -85,7 +89,7 @@ export function systemdWake(deps: WakeDeps = {}): Wake {
     const r = run("systemctl", ["--user", "start", name], { timeoutMs: 30_000 });
     if (r.status !== 0)
       return { woke: false, unit: name, reason: `systemctl --user start ${name} failed: ${firstLine(r)}` };
-    const note = driverNote(driver, slug, drives);
+    const note = driverNote(driver, slug, drive);
     return { woke: true, unit: name, reason: `started ${name} (a no-op if it was running)${note}` };
   };
 }

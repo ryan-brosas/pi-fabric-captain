@@ -12,7 +12,12 @@ import {
   takeDriverLock,
 } from "../src/captain/service/driver-lock.js";
 import type { CommandRunner } from "../src/captain/service/exec.js";
-import { serviceDrives, unfinishedMissions } from "../src/captain/service/lifecycle.js";
+import {
+  type ServiceDrive,
+  serviceDrive,
+  serviceDrives,
+  unfinishedMissions,
+} from "../src/captain/service/lifecycle.js";
 import { startFromPi } from "../src/captain/service/pi-start.js";
 import { startMission } from "../src/captain/service/start.js";
 import { systemdWake } from "../src/captain/service/wake.js";
@@ -292,15 +297,15 @@ describe("the wake's note follows the unit's own mission rule (re-check N1)", ()
       await runMission(store, "m", { host, judge, ...fast, wait: async () => {} });
       const card = store.cards.open("m")[0];
       if (!card) throw new Error("expected a card");
-      const seen: (boolean | undefined)[] = [];
-      const wake = (_root: string, _slug: string, drives?: boolean) => {
-        seen.push(drives);
+      const seen: (ServiceDrive | undefined)[] = [];
+      const wake = (_root: string, _slug: string, drive?: ServiceDrive) => {
+        seen.push(drive);
         return { woke: true, unit: UNIT, reason: "ok" };
       };
       const input = { slug: "m", cardId: card.id, option: "retry", answeredBy: "t", via: "cli" as const };
       expect(answerCard(store, input, wake).ok).toBe(true);
-      expect(seen).toEqual([serviceDrives(store, "m")]);
-      expect(seen).toEqual([true]);
+      expect(seen).toEqual([serviceDrive(store, "m")]);
+      expect(seen).toEqual(["drives"]);
     }),
     60_000,
   );
