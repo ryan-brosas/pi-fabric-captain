@@ -96,6 +96,8 @@ export interface Snapshot {
   tokenFailures?: Record<string, number>;
   /** Patch-ids whose law edits you approved on a card, by slice id. Absent: none. */
   lawApproved?: Record<string, string[]>;
+  /** Live workers whose slot lease was reclaimed and found no free slot (4.3b): they run unleased. */
+  leasesLost?: readonly string[];
 }
 
 /**
@@ -115,8 +117,18 @@ export type Effect =
     }
   /** Records the terminal a host found for a worker recorded without one. */
   | { kind: "attach"; sliceId: string; workerId: string; terminal: string }
-  /** Stops a live worker whose slice is no longer in progress or completed, and settles it blocked. */
-  | { kind: "stopWorker"; sliceId: string; workerId: string; terminal: string; reason: string }
+  /**
+   * Stops a live worker and settles it blocked, its result acted on. With `outcome: "failed"` (a lost slot lease)
+   * it settles failed and its result is left for the failure path: retry and the judge.
+   */
+  | {
+      kind: "stopWorker";
+      sliceId: string;
+      workerId: string;
+      terminal: string;
+      reason: string;
+      outcome?: "failed";
+    }
   | {
       kind: "recordReview";
       sliceId: string;

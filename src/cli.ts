@@ -12,6 +12,7 @@ import { checkEnvFile } from "./captain/service/preflight.js";
 import { type StartDeps, startMission } from "./captain/service/start.js";
 import { RUN_EXIT } from "./captain/service/types.js";
 import { systemdWake, type Wake } from "./captain/service/wake.js";
+import { defaultSlotsPath, SlotPool } from "./captain/slots.js";
 import { HcWorkerHost } from "./captain/step/hc-host.js";
 import { type JudgeHost, PiFabricJudgeHost } from "./captain/step/judge.js";
 import { runMission } from "./captain/step/runner.js";
@@ -43,6 +44,8 @@ export interface CliDeps {
   wake?: Wake;
   /** The caller's cwd, for the guard of `cards answer`. Default: `process.cwd()`. */
   cwd?: string;
+  /** The machine slot pool. Default: the one at `defaultSlotsPath()`, but only with the default host. */
+  slots?: SlotPool;
 }
 
 /** Like `judgeFor`: a caller that brings its own worker host brings its own notifier, or none (tests never notify). */
@@ -181,6 +184,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     return RUN_EXIT.error;
   }
   let store: CaptainStore | undefined;
+  let ownPool: SlotPool | undefined;
   try {
     store = new CaptainStore(root);
     if (!store.getMission(slug)) {
@@ -188,6 +192,9 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
       return RUN_EXIT.error;
     }
     const host = deps.host ?? new HcWorkerHost({ client: new CliHerdrClient() });
+    // Like the judge: a caller that brings its own host brings its own pool, or none.
+    if (!deps.host && !deps.slots) ownPool = new SlotPool({ path: defaultSlotsPath() });
+    const slots = deps.slots ?? ownPool;
     await runMission(store, slug, {
       host,
       judge: judgeFor(deps),
@@ -195,8 +202,10 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
       wait: deps.wait,
       tokenSources: deps.tokenSources,
       notify: notifierFor(deps),
+      slots,
       onStep: (r) => {
         for (const e of r.tokenErrors) out(`step ${r.step} tokens - ${e.source} refused: ${e.error}`);
+        for (const id of r.leasesLost) out(`step ${r.step} slots - lease lost for worker ${id}: stopping it`);
         for (const a of r.applied) out(formatEffect(r.step, a));
       },
     });
@@ -226,6 +235,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     return RUN_EXIT.error;
   } finally {
     store?.close();
+    ownPool?.close();
   }
 }
 

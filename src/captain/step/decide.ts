@@ -62,9 +62,14 @@ interface Step {
   canStart: boolean;
 }
 
-/** Settles finished workers, records terminals a host found, and stops workers of inactive slices. */
+/**
+ * Settles finished workers, records terminals a host found, and stops workers of inactive slices and workers
+ * running unleased: a lost lease with no free slot would break "live workers <= slot cap", so that worker is a
+ * failed attempt, like one `hc --keep` can't resume.
+ */
 function settlePhase(st: Step): void {
   const byId = new Map(st.s.observations.map((o) => [o.workerId, o]));
+  const lost = new Set(st.s.leasesLost ?? []);
   for (const worker of st.s.workers) {
     const obs = byId.get(worker.id);
     const { id: workerId, sliceId } = worker;
@@ -91,6 +96,11 @@ function settlePhase(st: Step): void {
     if (terminal !== null && !(status && ACTIVE.includes(status))) {
       const reason = `slice ${sliceId} is ${status ?? "gone"}`;
       st.effects.push({ kind: "stopWorker", sliceId, workerId, terminal, reason });
+      continue;
+    }
+    if (terminal !== null && lost.has(workerId)) {
+      const reason = "its slot lease was lost and no slot is free";
+      st.effects.push({ kind: "stopWorker", sliceId, workerId, terminal, reason, outcome: "failed" });
       continue;
     }
     st.live.push(worker);
