@@ -312,3 +312,189 @@ describe("build refusals", () => {
     }
   });
 });
+
+/** Installs the unit, then edits its file so the next start sees a changed unit; returns the old text. */
+async function installedThenChanged(h: Harness, repo: string): Promise<{ unitPath: string; old: string }> {
+  const first = await startMission(repo, "m", h.deps);
+  expect(first.code).toBe(0);
+  const unitPath = first.unitPath ?? "";
+  fs.writeFileSync(unitPath, `${fs.readFileSync(unitPath, "utf8")}# old\n`);
+  return { unitPath, old: fs.readFileSync(unitPath, "utf8") };
+}
+
+describe("fix4 should-fix 4: the common upgrade (changed, active, no moves) rolls back", () => {
+  test(
+    "restart fails: the old file is back, the old unit is started, unitState says so",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      try {
+        const { unitPath, old } = await installedThenChanged(h, repo);
+        h.state.active = true;
+        const log = systemctlLog(h, (v) => v === "restart");
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(2);
+        expect(r.unitState).toBe("running");
+        expect(fs.readFileSync(unitPath, "utf8")).toBe(old);
+        expect(log.map((a) => a[0])).toEqual([
+          "is-active",
+          "daemon-reload",
+          "enable",
+          "reset-failed",
+          "restart",
+          "daemon-reload",
+          "reset-failed",
+          "start",
+        ]);
+        expect(h.lines.join("\n")).toContain("is running again on its old unit");
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+});
+
+describe("fix4 should-fix 3: the rollback's own failures leave the unit stopped and say why", () => {
+  test(
+    "M5: the rollback's daemon-reload fails; unitState is stopped and the message names the reload",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      try {
+        await installedThenChanged(h, repo);
+        h.state.active = true;
+        let reloads = 0;
+        const log = systemctlLog(h, (v) => v === "restart" || (v === "daemon-reload" && ++reloads === 2));
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(2);
+        expect(r.unitState).toBe("stopped");
+        expect(log.map((a) => a[0])).not.toContain("start");
+        const text = h.lines.join("\n");
+        expect(text).toContain("could not start it again (systemctl --user daemon-reload failed");
+        expect(text).not.toContain("is running again");
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+
+  test(
+    "M6: the old unit file can't be put back; unitState is stopped and the message names the failure",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      const unitDir = h.deps.paths.unitDir;
+      try {
+        await installedThenChanged(h, repo);
+        h.state.active = true;
+        const log = systemctlLog(h, (v) => {
+          if (v !== "restart") return false;
+          fs.chmodSync(unitDir, 0o500);
+          return true;
+        });
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(2);
+        expect(r.unitState).toBe("stopped");
+        expect(log.map((a) => a[0])).not.toContain("start");
+        const text = h.lines.join("\n");
+        expect(text).toContain("could not put the old unit file back: EACCES");
+        expect(text).not.toContain("is running again");
+      } finally {
+        fs.chmodSync(unitDir, 0o700);
+        h.cleanup();
+      }
+    }),
+  );
+});
+
+describe("fix4 nit 1: a recovery that fails after the move says where the folder went", () => {
+  test(
+    "prune fails after the rename; the refusal names recovered/a-<now>",
+    withRepo(async (repo, store) => {
+      plan(store);
+      halfMade(repo);
+      const h = harness();
+      h.deps.run = override(h.deps.run, (_f, a) =>
+        a.includes("prune") ? "!fatal: index.lock exists" : null,
+      );
+      try {
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(1);
+        const moved = path.join(fs.realpathSync(repo), ".pi", "captains", "m", "recovered", "a-1000");
+        expect(r.refusals[0]?.reason).toContain(`the folder was already moved to ${moved}`);
+        expect(fs.existsSync(path.join(moved, "README.md"))).toBe(true);
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+});
+
+describe("fix4 build refusals before any copy", () => {
+  test(
+    "should-fix 2: a dist/ that is itself a symlink is refused with exit 1 and the build text",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      try {
+        const pkg = stampedPkg(h.tmp);
+        fs.renameSync(path.join(pkg, "dist"), path.join(pkg, "real"));
+        fs.symlinkSync("real", path.join(pkg, "dist"));
+        h.deps.packageRoot = pkg;
+        const r = await refusedWith(h, repo, "bad-build");
+        expect(r.refusals[0]?.reason).toContain(`${path.join(pkg, "dist")} is a symlink`);
+        expect(r.refusals[0]?.reason).toContain("run `bun run build` again");
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+
+  test(
+    "should-fix 2: a package.json that is a symlink is refused with exit 1 and the build text",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      try {
+        const pkg = stampedPkg(h.tmp);
+        fs.renameSync(path.join(pkg, "package.json"), path.join(pkg, "real.json"));
+        fs.symlinkSync("real.json", path.join(pkg, "package.json"));
+        h.deps.packageRoot = pkg;
+        const r = await refusedWith(h, repo, "bad-build");
+        expect(r.refusals[0]?.reason).toContain(`${path.join(pkg, "package.json")} is a symlink`);
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+
+  for (const [label, make] of [
+    ["is `{`", (f: string) => fs.writeFileSync(f, "{")],
+    ["is empty", (f: string) => fs.writeFileSync(f, "")],
+    [
+      "is a directory",
+      (f: string) => {
+        fs.rmSync(f);
+        fs.mkdirSync(f);
+      },
+    ],
+  ] as const) {
+    test(
+      `should-fix 1: a stamp that ${label} is refused with exit 1 and the build text`,
+      withRepo(async (repo, store) => {
+        plan(store);
+        const h = harness();
+        try {
+          const pkg = stampedPkg(h.tmp);
+          make(path.join(pkg, "dist", STAMP_FILE));
+          h.deps.packageRoot = pkg;
+          const r = await refusedWith(h, repo, "bad-build");
+          expect(r.refusals[0]?.reason).toContain("is not a build stamp");
+          expect(r.refusals[0]?.reason).toContain("run `bun run build` again");
+        } finally {
+          h.cleanup();
+        }
+      }),
+    );
+  }
+});

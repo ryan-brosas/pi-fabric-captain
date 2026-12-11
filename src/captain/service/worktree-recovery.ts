@@ -112,10 +112,12 @@ export function applyRecovery(
   const refusals: Refusal[] = [];
   for (const m of moves) {
     const movedTo = path.join(mission.driveDir, "recovered", `${m.sliceId}-${now}`);
+    let moved = false;
     try {
       run(git, ["-C", mission.repoRoot, "worktree", "unlock", m.dir]);
       fs.mkdirSync(path.dirname(movedTo), { recursive: true });
       fs.renameSync(m.dir, movedTo);
+      moved = true;
       const prune = run(git, ["-C", mission.repoRoot, "worktree", "prune"]);
       if (prune.status !== 0) throw new Error(`git worktree prune failed: ${firstLine(prune)}`);
       if (stillRegistered(mission.repoRoot, m.dir, run, git))
@@ -124,7 +126,7 @@ export function applyRecovery(
     } catch (e) {
       refusals.push({
         rule: "broken-worktree",
-        reason: `slice ${m.sliceId} worktree ${m.dir}: ${m.detail}; recovery failed: ${e instanceof Error ? e.message : String(e)}`,
+        reason: `slice ${m.sliceId} worktree ${m.dir}: ${m.detail}; recovery failed: ${e instanceof Error ? e.message : String(e)}${moved ? `; the folder was already moved to ${movedTo}` : ""}`,
       });
     }
   }

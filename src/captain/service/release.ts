@@ -41,6 +41,14 @@ function hashTree(root: string, hash: crypto.Hash): void {
 
 /** A short hash of `<root>/dist/` and `<root>/package.json`. `dist/` is gitignored, so the SHA alone can't name it. */
 export function contentHash(root: string): string {
+  // A linked dist/ or package.json would be copied as a link that still points into the checkout.
+  for (const name of ["dist", "package.json"]) {
+    const p = path.join(root, name);
+    if (fs.lstatSync(p).isSymbolicLink())
+      throw new BuildRefusal(
+        `${p} is a symlink, which a release can't hold; remove it and run \`bun run build\` again`,
+      );
+  }
   const hash = crypto.createHash("sha256");
   hashTree(path.join(root, "dist"), hash);
   hash.update("\0package.json\0");
@@ -59,7 +67,14 @@ export const STAMP_FILE = "build-stamp.json";
 export function readStamp(packageRoot: string): BuildStamp | null {
   const file = path.join(packageRoot, "dist", STAMP_FILE);
   if (!fs.existsSync(file)) return null;
-  const v = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<BuildStamp> | null;
+  let v: Partial<BuildStamp> | null;
+  try {
+    v = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<BuildStamp> | null;
+  } catch (e) {
+    // A build killed while writing the stamp, or a folder in its place: the user rebuilds.
+    const why = e instanceof Error ? e.message : String(e);
+    throw new BuildRefusal(`${file} is not a build stamp (${why}); run \`bun run build\` again`);
+  }
   if (!v || !(v.sha === null || typeof v.sha === "string") || typeof v.dirty !== "boolean")
     throw new BuildRefusal(`${file} is not a build stamp; run \`bun run build\` again`);
   return { sha: v.sha, dirty: v.dirty };

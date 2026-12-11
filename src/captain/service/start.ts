@@ -165,7 +165,7 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     return { code: 1, refusals, recovered };
   };
   const systemctl = (...args: string[]) => deps.run("systemctl", ["--user", ...args]);
-  /** Set once start stopped an active unit; a later failure must bring the old unit back. */
+  /** Set once start stops an active unit, or is about to restart it on a new unit file; a later failure must bring the old unit back. */
   let undo: { name: string; unitPath: string; current: string | null; wrote: boolean } | null = null;
   let recovered: Recovery[] = [];
   const rollback = (line: string, refusals: Refusal[] = []): StartResult => {
@@ -191,7 +191,7 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     const unitState = why === null ? "running" : "stopped";
     deps.err(
       why === null
-        ? `${u.name} was stopped for this start and is running again on its old unit`
+        ? `${u.name} is running again on its old unit`
         : `${u.name} is stopped: start stopped it, then failed, and could not start it again (${why})`,
     );
     return { code: 2, refusals, recovered, unitState };
@@ -264,6 +264,9 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
         return refuse(done.refusals, recovered);
       }
     }
+    // The common upgrade: restart stops the old driver, so its old unit file must come back on any failure.
+    if (changed && current !== null && moves.length === 0 && isActive())
+      undo = { name, unitPath, current, wrote: false };
     if (changed) {
       writeUnitFile(unitPath, text);
       if (undo) undo.wrote = true;
