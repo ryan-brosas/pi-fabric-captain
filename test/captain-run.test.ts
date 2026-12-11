@@ -3,10 +3,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { RUN_EXIT } from "../src/captain/service/types.js";
 import { runStep } from "../src/captain/step/runner.js";
 import type { WorkerHost } from "../src/captain/step/types.js";
-import { main } from "../src/cli.js";
+import { type CliDeps, main as cliMain } from "../src/cli.js";
 import { FakeHost, fast, git, kinds, withRepo } from "./step-fixtures.js";
+
+/** A missing env file: a developer's real ~/.config/pi-fabric-captain/env must not change these tests. */
+const NO_ENV_FILE = path.join(os.tmpdir(), `captain-run-no-env-${process.pid}`, "env");
+
+/** `main` with the env file defaulted to NO_ENV_FILE; a test that sets `envFile` still wins. */
+const main = (argv: readonly string[], deps: CliDeps = {}) =>
+  cliMain(argv, { envFile: NO_ENV_FILE, ...deps });
 
 /**
  * A `wait` that fails the run after 100 idle waits, so a run that never ends (for example a regression in
@@ -118,6 +126,62 @@ describe("pi-fabric-captain run", () => {
     }),
   );
 
+  test(
+    "a mission that pauses at a token cap mid-run exits RUN_EXIT.paused, which the unit does not restart",
+    withRepo(async (repo, store) => {
+      store.initMission({ slug: "m", goal: "Capped", caps: { tokens: 100 } });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      store.addSlice({ missionSlug: "m", id: "b", title: "B", scopeGlobs: ["b/**"], dependsOn: ["a"] });
+      const host = new FakeHost();
+      const lines: string[] = [];
+      const code = await main(["run", repo, "m"], {
+        host,
+        out: (l) => lines.push(l),
+        wait: async () => {},
+        tokenSources: [
+          { name: "ledger", read: async (ws) => new Map(ws.map((w) => [w.id, 1_000] as [string, number])) },
+        ],
+      });
+      expect(code).toBe(RUN_EXIT.paused);
+      expect(RUN_EXIT.paused).not.toBe(RUN_EXIT.error);
+      expect(store.getMission("m")?.status).toBe("paused");
+      expect(lines.at(-1)).toMatch(/^paused m: Cap reached: tokens /);
+      expect(host.started.filter((r) => r.sliceId === "b")).toEqual([]);
+    }),
+  );
+
+  test(
+    "should-fix 5: run (what start's unit execs) on a paused mission starts no worker and exits RUN_EXIT.paused",
+    withRepo(async (repo, store) => {
+      store.initMission({ slug: "m", goal: "Paused" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      expect(store.meter.pause("m", "caps", "Cap reached: tokens 1000/1000", Date.now())).toBe(true);
+      const host = new FakeHost();
+      const lines: string[] = [];
+      const code = await main(["run", repo, "m"], { host, out: (l) => lines.push(l), wait: async () => {} });
+      expect(host.started).toEqual([]);
+      expect(lines.some((l) => / startWorker /.test(l))).toBe(false);
+      expect(code).toBe(RUN_EXIT.paused);
+      expect(lines.at(-1)).toBe("paused m: Cap reached: tokens 1000/1000");
+      expect(store.listSlices("m").map((s) => s.status)).toEqual(["pending"]);
+    }),
+  );
+
+  test(
+    "a failing token source does not change a blocked run's exit code",
+    withRepo(async (repo, store) => {
+      store.initMission({ slug: "m", goal: "One bad slice" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      const code = await main(["run", repo, "m"], {
+        host: new FakeHost({ a: { builder: "failed" } }),
+        out: () => {},
+        wait: async () => {},
+        tokenSources: [{ name: "ledger", read: async () => Promise.reject(new Error("ledger down")) }],
+      });
+      expect(code).toBe(RUN_EXIT.blocked);
+    }),
+  );
+
   test("usage and unknown repos exit 2 without creating a store", async () => {
     const errs: string[] = [];
     const err = (l: string) => errs.push(l);
@@ -133,6 +197,36 @@ describe("pi-fabric-captain run", () => {
       fs.rmSync(empty, { recursive: true, force: true });
     }
   });
+});
+
+describe("fix7: run re-checks the env file at boot", () => {
+  test(
+    "an env file that sets PATH makes run exit RUN_EXIT.blocked with the reason, before any worker starts",
+    withRepo(async (repo, store) => {
+      store.initMission({ slug: "m", goal: "g" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-run-env-"));
+      const envFile = path.join(tmp, "env");
+      try {
+        fs.writeFileSync(envFile, "FOO=1\n  export PATH=/tmp/evil:/usr/bin\n");
+        const host = new FakeHost();
+        const errs: string[] = [];
+        const opts = { host, envFile, out: () => {}, err: (l: string) => errs.push(l), wait: async () => {} };
+        const code = await main(["run", repo, "m"], opts);
+        expect(code).toBe(RUN_EXIT.blocked);
+        expect(errs.join("\n")).toContain(`run refused: env-sets-path: ${envFile} sets PATH`);
+        expect(host.started).toEqual([]);
+        expect(store.listSlices("m").map((s) => s.status)).toEqual(["pending"]);
+
+        fs.writeFileSync(envFile, "FOO=1\nMYPATH=/x\n");
+        errs.length = 0;
+        expect(await main(["run", repo, "m"], { ...opts, host: new FakeHost() })).toBe(RUN_EXIT.merged);
+        expect(errs).toEqual([]);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }),
+  );
 });
 
 describe("pi-fabric-captain run, store errors", () => {

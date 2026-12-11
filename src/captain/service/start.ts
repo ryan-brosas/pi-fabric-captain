@@ -1,0 +1,391 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { CaptainStore } from "../store.js";
+import type { MissionRecord, SliceRecord } from "../types.js";
+import { type CommandRunner, firstLine } from "./exec.js";
+import { realish } from "./paths.js";
+import {
+  checkDrivePaths,
+  checkEnvFile,
+  checkGit,
+  checkNode,
+  checkPlan,
+  checkPlatform,
+  checkUnitCode,
+} from "./preflight.js";
+import { BuildRefusal, planRelease, type Release, writeRelease } from "./release.js";
+import { mayRun, type RollbackScope, rollback, writeUnitFile } from "./start-rollback.js";
+import {
+  fixedPath,
+  PROOF_TOOLS,
+  probeTools,
+  REQUIRED_TOOLS,
+  repoHasProofBend,
+  resolveTools,
+  toolHomeDirs,
+} from "./tools.js";
+import type { Refusal, ServicePaths, ToolPin, UnitEnv } from "./types.js";
+import { renderUnit, unitName, unitSlug, verifyUnit } from "./unit.js";
+import { applyRecovery, type PlannedMove, planRecovery, type Recovery } from "./worktree-recovery.js";
+
+export interface StartDeps {
+  paths: ServicePaths;
+  run: CommandRunner;
+  platform: NodeJS.Platform;
+  /** The `PATH` tools are pinned from: the caller's. */
+  searchPath: string;
+  /** Where `~/.bend/bin` and `~/.elan/bin` are looked for. Default: `os.homedir()`. */
+  home?: string;
+  /** The pi-fabric-captain checkout or install whose `dist/` becomes the release. */
+  packageRoot: string;
+  /** `--yes`: install a new or changed unit without asking. */
+  yes: boolean;
+  /** Asks on a terminal; absent when the shell is non-interactive. */
+  confirm?: (question: string) => Promise<boolean>;
+  out: (line: string) => void;
+  err: (line: string) => void;
+  now: () => number;
+}
+
+/** 0 started, 1 refused or not confirmed, 2 usage or run error. */
+export interface StartResult {
+  code: 0 | 1 | 2;
+  refusals: Refusal[];
+  recovered: Recovery[];
+  unitPath?: string;
+  /**
+   * Set when start had to roll back an active unit: `running` once the old unit started again, else
+   * what `systemctl --user is-active` said at the end (`unknown` when that could not run).
+   */
+  unitState?: "running" | "stopped" | "unknown";
+}
+
+interface Ready {
+  pins: ToolPin[];
+  release: Release;
+  env: UnitEnv;
+  moves: PlannedMove[];
+}
+
+/** The mission rules: still open, made in this very repo, plan and drive paths sound, on Linux. */
+function checkMission(
+  root: string,
+  mission: MissionRecord,
+  slices: SliceRecord[],
+  platform: NodeJS.Platform,
+) {
+  const out: Refusal[] = [];
+  if (mission.status === "completed" || mission.status === "aborted")
+    out.push({ rule: "mission-finished", reason: `mission ${mission.slug} is ${mission.status}` });
+  if (realish(mission.repoRoot) !== root)
+    out.push({
+      rule: "repo-mismatch",
+      reason: `mission ${mission.slug} was made in ${mission.repoRoot}, not ${root}; start it from there`,
+    });
+  return [
+    ...out,
+    ...checkPlatform(platform),
+    ...checkPlan(mission, slices),
+    ...checkDrivePaths(mission, slices),
+  ];
+}
+
+/** Pins tools; refuses missing ones and any code inside the repo before anything runs. */
+function pinTools(root: string, names: readonly string[], deps: StartDeps, extra: ToolPin[] = []) {
+  const { pins, missing } = resolveTools(names, deps.searchPath, toolHomeDirs(deps.home ?? os.homedir()));
+  const refusals: Refusal[] = [
+    ...missing.map((name) => ({ rule: "tool-missing" as const, reason: `${name} is not on PATH` })),
+    ...checkUnitCode(root, [
+      { label: "releases folder", path: deps.paths.releasesRoot },
+      ...[...extra, ...pins].map((p) => ({ label: p.name, path: p.path })),
+    ]),
+  ];
+  return { pins: [...extra, ...pins], refusals };
+}
+
+/** Every read-only rule. Writes nothing; runs nothing from inside the repo. */
+function preflight(root: string, mission: MissionRecord, slices: SliceRecord[], deps: StartDeps) {
+  const refusals = checkMission(root, mission, slices, deps.platform);
+  if (deps.platform !== "linux") return { refusals };
+  refusals.push(...checkEnvFile(deps.paths.envFile));
+  let tools = pinTools(root, REQUIRED_TOOLS, deps);
+  if (tools.refusals.length > 0) return { refusals: [...refusals, ...tools.refusals] };
+  const git = tools.pins.find((p) => p.name === "git")?.path as string;
+  if (repoHasProofBend(root, deps.run, git)) {
+    tools = pinTools(root, PROOF_TOOLS, deps, tools.pins);
+    if (tools.refusals.length > 0) return { refusals: [...refusals, ...tools.refusals] };
+  }
+  let release: Release;
+  try {
+    release = planRelease(deps.packageRoot, deps.paths.releasesRoot, deps.run, git);
+  } catch (e) {
+    // A stale or missing build stamp, or a symlink in dist/, is the user's to fix: refuse, don't fail.
+    if (!(e instanceof BuildRefusal)) throw e;
+    return { refusals: [...refusals, { rule: "bad-build" as const, reason: e.message }] };
+  }
+  const env: UnitEnv = {
+    workingDirectory: release.dir,
+    envFile: deps.paths.envFile,
+    pathEnv: fixedPath(tools.pins),
+  };
+  // The release folder may not exist yet, so probes run from an empty temp folder outside the repo.
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "captain-probe-"));
+  try {
+    const probe = probeTools(tools.pins, { ...env, workingDirectory: cwd }, deps.run);
+    refusals.push(...probe.refusals);
+    const gitVersion = probe.versions.get("git");
+    if (gitVersion !== undefined) refusals.push(...checkGit(gitVersion));
+    const nodeVersion = probe.versions.get("node");
+    if (nodeVersion !== undefined)
+      refusals.push(...checkNode(nodeVersion, path.join(deps.packageRoot, "package.json")));
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+  const plan = planRecovery(mission, slices, deps.run, git);
+  refusals.push(...plan.refusals);
+  const ready: Ready = { pins: tools.pins, release, env, moves: plan.moves };
+  return { refusals, ready };
+}
+
+function warnEnvFile(envFile: string, err: (line: string) => void): void {
+  if (!fs.existsSync(envFile)) return;
+  const mode = fs.statSync(envFile).mode & 0o777;
+  if ((mode & 0o077) !== 0)
+    err(`warning: ${envFile} is mode ${mode.toString(8)}, readable beyond you; run chmod 600 on it`);
+}
+
+/** One start's state, passed through its phases; `undo` and `recovered` grow as it goes. */
+interface StartRun extends RollbackScope {
+  slug: string;
+  deps: StartDeps;
+}
+
+/** The rendered unit and what is installed at its path now. */
+interface UnitPlan {
+  ready: Ready;
+  git: string;
+  name: string;
+  text: string;
+  unitPath: string;
+  current: string | null;
+  changed: boolean;
+}
+
+function fail(run: StartRun, line: string): StartResult {
+  run.deps.err(line);
+  return { code: 2, refusals: [], recovered: [] };
+}
+
+function refuse(run: StartRun, refusals: Refusal[], recovered: Recovery[] = []): StartResult {
+  run.deps.err(`start ${run.slug} refused:`);
+  for (const r of refusals) run.deps.err(`  ${r.rule}: ${r.reason}`);
+  return { code: 1, refusals, recovered };
+}
+
+/** The unit may run: active, or exit 3 while still changing state (auto-restart). */
+const isActive = (run: StartRun, name: string) => mayRun(run.systemctl("is-active", name));
+
+/** Renders and verifies the unit, then reads what is installed at its path. */
+function planUnit(run: StartRun, root: string, ready: Ready): UnitPlan | StartResult {
+  const { deps, slug } = run;
+  const node = ready.pins.find((p) => p.name === "node")?.path as string;
+  const git = ready.pins.find((p) => p.name === "git")?.path as string;
+  const name = unitName(root, deps.run);
+  const text = renderUnit({ repoRoot: root, slug, node, releaseDir: ready.release.dir, env: ready.env });
+  const invalid = verifyUnit(name, text, deps.run);
+  if (invalid) return refuse(run, [{ rule: "unit-invalid", reason: invalid }]);
+  warnEnvFile(deps.paths.envFile, deps.err);
+
+  const unitPath = path.join(deps.paths.unitDir, name);
+  const current = fs.existsSync(unitPath) ? fs.readFileSync(unitPath, "utf8") : null;
+  return { ready, git, name, text, unitPath, current, changed: current !== text };
+}
+
+/** ADR 0001: one unit drives a repo. Never swap the mission under a unit that is running or starting. */
+function otherMissionRunning(run: StartRun, root: string, u: UnitPlan): StartResult | null {
+  const driving = u.current === null ? null : unitSlug(u.current);
+  if (driving === null || driving === run.slug) return null;
+  const r = run.systemctl("is-active", u.name);
+  const said = r.stdout.trim();
+  if (r.status !== 0 && r.status !== 3)
+    return refuse(run, [
+      {
+        rule: "other-mission-running",
+        reason: `mission ${driving} owns ${u.name}, and start could not tell whether it runs (${firstLine(r)}); check \`systemctl --user status ${u.name}\`, or remove ${u.unitPath} if it is stale, then start ${run.slug}`,
+      },
+    ]);
+  if (!mayRun(r)) return null;
+  const how = said || "active";
+  return refuse(run, [
+    {
+      rule: "other-mission-running",
+      reason: `mission ${driving} is driving ${root} through ${u.name} (${how}); one unit drives a repo, so stop it first with \`systemctl --user stop ${u.name}\`, then start ${run.slug}`,
+    },
+  ]);
+}
+
+/** How the unit may run, for the "left alone" line, or null when it is stopped. */
+function runsHow(run: StartRun, name: string): string | null {
+  const r = run.systemctl("is-active", name);
+  if (!mayRun(r)) return null;
+  return r.status === 0 ? "is running" : `may run (systemd says ${r.stdout.trim()})`;
+}
+
+/** Shows the new or changed unit and the worktrees start will move; `left` says how a unit left running runs. */
+function announce(run: StartRun, u: UnitPlan, left: string | null): void {
+  if (u.changed) {
+    run.deps.out(`${u.current === null ? "New" : "Changed"} unit ${u.unitPath}:`);
+    run.deps.out(u.text);
+  }
+  if (left !== null)
+    run.deps.out(`${u.name} ${left}, so half-made worktrees were left alone; stop it and start again`);
+  else
+    for (const m of u.ready.moves)
+      run.deps.out(`will move half-made slice ${m.sliceId} worktree aside (${m.detail})`);
+}
+
+/** Ask before anything changes: a new or changed unit, or a worktree to move, even under an unchanged unit. */
+async function confirmChanges(run: StartRun, u: UnitPlan, leaveMoves: boolean): Promise<StartResult | null> {
+  const { deps } = run;
+  if (!u.changed && (u.ready.moves.length === 0 || leaveMoves)) return null;
+  const question = u.changed
+    ? `Install and start ${u.name}?`
+    : `Move those worktrees aside and start ${u.name}?`;
+  const ok = deps.yes || (deps.confirm ? await deps.confirm(`${question} [y/N] `) : false);
+  if (ok) return null;
+  const what = u.changed ? "install this unit" : "move half-made worktrees";
+  const reason = deps.confirm
+    ? "you did not confirm; nothing was changed"
+    : `a non-interactive start needs --yes to ${what}`;
+  return refuse(run, [{ rule: "not-confirmed", reason }]);
+}
+
+/** Moves half-made worktrees aside; under a changed, active unit it stops the driver first and re-plans. */
+function moveHalfMade(
+  run: StartRun,
+  mission: MissionRecord,
+  store: CaptainStore,
+  u: UnitPlan,
+  leaveMoves: boolean,
+): StartResult | null {
+  const { moves } = u.ready;
+  if (moves.length === 0 || leaveMoves) return null;
+  let todo = moves;
+  if (u.changed && isActive(run, u.name)) {
+    // The unit restarts anyway, so stop the driver first, then move only what is still half-made.
+    const stop = run.systemctl("stop", u.name);
+    if (stop.status !== 0) return fail(run, `systemctl --user stop ${u.name} failed: ${firstLine(stop)}`);
+    run.undo = {
+      name: u.name,
+      unitPath: u.unitPath,
+      current: u.current,
+      wrote: false,
+      stopped: true,
+      loaded: false,
+    };
+    const again = planRecovery(mission, store.listSlices(run.slug), run.deps.run, u.git).moves;
+    todo = again.filter((m) => moves.some((p) => p.sliceId === m.sliceId && p.dir === m.dir));
+  }
+  const done = applyRecovery(mission, todo, run.deps.run, run.deps.now(), u.git);
+  run.recovered = done.recovered;
+  for (const r of run.recovered)
+    run.deps.out(`recovered slice ${r.sliceId} worktree (${r.detail}): moved to ${r.movedTo}`);
+  if (done.refusals.length === 0) return null;
+  if (run.undo) return rollback(run, `start ${run.slug} failed after stopping ${u.name}:`, done.refusals);
+  return refuse(run, done.refusals, run.recovered);
+}
+
+/** Runs the systemctl steps in order; returns the first real failure's line, else null. */
+function runSteps(run: StartRun, name: string, changed: boolean): string | null {
+  // reset-failed first: a user who runs start asked for a start, and a tripped start limit refuses one.
+  const steps = [
+    ["daemon-reload"],
+    ["enable", name],
+    ["reset-failed", name],
+    [changed ? "restart" : "start", name],
+  ];
+  for (const args of steps) {
+    if (run.undo && args[0] === "restart") run.undo.stopped = true;
+    const r = run.systemctl(...args);
+    if (run.undo && args[0] === "daemon-reload" && r.status === 0) run.undo.loaded = true;
+    if (r.status === 0 || args[0] === "reset-failed") continue;
+    return `systemctl --user ${args.join(" ")} failed: ${firstLine(r)}`;
+  }
+  return null;
+}
+
+/** Writes the unit file and starts or restarts the unit; a failure once `undo` is set rolls back. */
+function activate(run: StartRun, u: UnitPlan): StartResult {
+  const { name, changed } = u;
+  // The common upgrade: restart stops the old driver, so its old unit file must come back on any failure.
+  if (changed && u.current !== null && u.ready.moves.length === 0 && isActive(run, name))
+    run.undo = {
+      name,
+      unitPath: u.unitPath,
+      current: u.current,
+      wrote: false,
+      stopped: false,
+      loaded: false,
+    };
+  if (changed) {
+    writeUnitFile(u.unitPath, u.text);
+    if (run.undo) run.undo.wrote = true;
+  }
+  const failed = runSteps(run, name, changed);
+  if (failed !== null) return run.undo ? rollback(run, failed) : fail(run, failed);
+  run.deps.out(`started ${name} for mission ${run.slug} from release ${u.ready.release.id}`);
+  return { code: 0, refusals: [], recovered: run.recovered, unitPath: u.unitPath };
+}
+
+/** The phases after the store is open, in order; each returns a result to stop the start. */
+async function startIn(run: StartRun, root: string, store: CaptainStore): Promise<StartResult> {
+  const { slug, deps } = run;
+  const mission = store.getMission(slug);
+  if (!mission) return fail(run, `No mission ${slug} in ${root}`);
+  const { refusals, ready } = preflight(root, mission, store.listSlices(slug), deps);
+  if (refusals.length > 0 || !ready) return refuse(run, refusals);
+  const u = planUnit(run, root, ready);
+  if ("code" in u) return u;
+  const busy = otherMissionRunning(run, root, u);
+  if (busy) return busy;
+  // An active, unchanged unit is not stopped, so its half-made worktrees stay: nothing to ask about.
+  const left = ready.moves.length > 0 && !u.changed ? runsHow(run, u.name) : null;
+  const leaveMoves = left !== null;
+  announce(run, u, left);
+  const declined = await confirmChanges(run, u, leaveMoves);
+  if (declined) return declined;
+  writeRelease(ready.release);
+  const stuck = moveHalfMade(run, mission, store, u, leaveMoves);
+  if (stuck) return stuck;
+  return activate(run, u);
+}
+
+/**
+ * `start <repo> <slug>`: pre-flight, unit generation, confirmation, then release snapshot, worktree
+ * recovery, install and start. A refused or declined start changes nothing. Once start has stopped an
+ * active unit, any later failure starts the old unit again and says whether it runs (exit 2).
+ */
+export async function startMission(repo: string, slug: string, deps: StartDeps): Promise<StartResult> {
+  const given = path.resolve(repo);
+  const run: StartRun = {
+    slug,
+    deps,
+    err: (line) => deps.err(line),
+    systemctl: (...args) => deps.run("systemctl", ["--user", ...args]),
+    undo: null,
+    recovered: [],
+  };
+  if (!fs.existsSync(path.join(given, ".pi", "captains", "captain.sqlite")))
+    return fail(run, `No Captain store in ${given}`);
+  const root = fs.realpathSync(given);
+  const store = new CaptainStore(root);
+  try {
+    return await startIn(run, root, store);
+  } catch (e) {
+    const line = `start ${slug} failed: ${e instanceof Error ? e.message : String(e)}`;
+    return run.undo ? rollback(run, line) : fail(run, line);
+  } finally {
+    store.close();
+  }
+}
