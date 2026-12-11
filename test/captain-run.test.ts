@@ -8,6 +8,17 @@ import type { WorkerHost } from "../src/captain/step/types.js";
 import { main } from "../src/cli.js";
 import { FakeHost, fast, git, kinds, withRepo } from "./step-fixtures.js";
 
+/**
+ * A `wait` that fails the run after 100 idle waits, so a run that never ends (for example a regression in
+ * `awaitingTokens`) fails its test instead of spinning: these waits never yield to the test timeout.
+ */
+const bounded =
+  (waits: number[] = []) =>
+  async (ms: number) => {
+    waits.push(ms);
+    if (waits.length > 100) throw new Error("runMission did not end after 100 waits");
+  };
+
 describe("pi-fabric-captain run", () => {
   test(
     "runs the mission to the end, prints one line per applied effect, and exits 0",
@@ -21,9 +32,7 @@ describe("pi-fabric-captain run", () => {
       const code = await main(["run", repo, "m", "--interval", "2"], {
         host: new FakeHost(),
         out: (l) => lines.push(l),
-        wait: async (ms) => {
-          waits.push(ms);
-        },
+        wait: bounded(waits),
       });
       expect(code).toBe(0);
       expect(lines.filter((l) => / merge [ab] ok$/.test(l)).length).toBe(2);
@@ -45,7 +54,7 @@ describe("pi-fabric-captain run", () => {
       const code = await main(["run", repo, "m"], {
         host: new FakeHost(),
         out: (l) => lines.push(l),
-        wait: async () => {},
+        wait: bounded(),
         tokenSources: [
           {
             name: "ledger",
@@ -84,7 +93,7 @@ describe("pi-fabric-captain run", () => {
       const code = await main(["run", repo, "m"], {
         host: new FakeHost({ b: { builder: "failed" } }),
         out: (l) => lines.push(l),
-        wait: async () => {},
+        wait: bounded(),
       });
       expect(code).toBe(1);
       expect(lines).toContain("blocked b: Builder failed: b failed");
@@ -102,7 +111,7 @@ describe("pi-fabric-captain run", () => {
       const code = await main(["run", repo, "m"], {
         host: new FakeHost({ a: { builder: "failed" } }),
         out: (l) => lines.push(l),
-        wait: async () => {},
+        wait: bounded(),
       });
       expect(code).toBe(1);
       expect(lines).toContain("pending b: no reason recorded");

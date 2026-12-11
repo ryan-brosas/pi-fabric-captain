@@ -76,14 +76,16 @@ export interface Snapshot {
   usage?: Record<string, number>;
   /** Settled workers whose tokens are not final yet: a step reads them again until a read succeeds. */
   pending?: WorkerRecord[];
+  /** Settled workers charged fewer whole seconds than they ran, `endedAt` minus `startedAt` (4.3). */
+  unmetered?: WorkerRecord[];
   /**
    * There is a token source and every read this step succeeded. Only then do a settled worker's tokens
    * become final. With no source, nothing is pending and no worker is marked final.
    */
   tokensReadOk?: boolean;
   /** Sources whose read failed this step (4.3). */
-  tokenErrors?: readonly { source: string }[];
-  /** Failed token reads in a row since each settled worker settled, by worker id (4.3). */
+  tokenErrors?: readonly { source: string; error?: string }[];
+  /** Failed token reads in a row of each worker, running or settled, by worker id (4.3). */
   tokenFailures?: Record<string, number>;
 }
 
@@ -143,8 +145,13 @@ export type Effect =
       seconds: number;
       tokens: number;
       final?: true;
-      /** The settled worker's token reads failed this many times in a row. */
+      /** The worker's token reads failed this many times in a row, as this step saw it (for the trace). */
       failedReads?: number;
+      /**
+       * This step read the worker's tokens: `failed` adds one to its stored count, `ok` resets it to 0.
+       * The store does the arithmetic, so overlapping steps add up instead of overwriting each other.
+       */
+      tokenRead?: "ok" | "failed";
     }
   /** Pauses the active mission: no worker starts until it resumes. */
   | { kind: "pause"; cause: PauseCause; reason: string };

@@ -218,6 +218,14 @@ function $may_start(_t_0, _m_0, _d_0) {
   return $Bool_and($$Bool_and($$room(_t_0), $$room(_m_0)), $$room(_d_0));
 }
 
+function $may_start_read(_t_0, _m_0, _d_0, _read_failed_0) {
+  return $Bool_and($$may_start(_t_0, _m_0, _d_0), $$Bool_not($$Bool_and($$set(_t_0), _read_failed_0)));
+}
+
+function $blind_pause(_t_0, _blind_0) {
+  return $Bool_and($$set(_t_0), _blind_0);
+}
+
 function $must_stop(_t_0, _m_0, _d_0) {
   const _x_0 = $$over(_t_0);
   const _x_1 = $$over(_m_0);
@@ -438,6 +446,14 @@ function $Bool_and(_a_0, _b_0) {
   }
 }
 
+function $Bool_not(_b_0) {
+  if (!_b_0) {
+    return true;
+  } else {
+    return false;
+  }
+}
+
 function $Nat_div(_a_0, _b_0) {
   return $Nat_div_go(nat_divmod(_a_0, _b_0));
 }
@@ -447,14 +463,6 @@ function $SPEC_implies(_a_0, _b_0) {
     return _b_0;
   } else {
     return true;
-  }
-}
-
-function $Bool_not(_b_0) {
-  if (!_b_0) {
-    return true;
-  } else {
-    return false;
   }
 }
 
@@ -474,6 +482,8 @@ function $Nat_div_go(_p_0) {
 const $$set = $set;
 const $$room = $room;
 const $$Bool_and = $Bool_and;
+const $$may_start = $may_start;
+const $$Bool_not = $Bool_not;
 const $$over = $over;
 const $$same_lens = $same_lens;
 const $$has_pass = $has_pass;
@@ -481,7 +491,6 @@ const $$lens_required = $lens_required;
 const $$lens_ok = $lens_ok;
 const $$verified = $verified;
 const $$too_big = $too_big;
-const $$Bool_not = $Bool_not;
 const $$laws_ok = $laws_ok;
 const $$lenses_ok = $lenses_ok;
 const $$hard = $hard;
@@ -491,6 +500,8 @@ const $$judged = $judged;export default {
   "over": run_lib((a0) => run_loop($over(a0)), 1),
   "caps_set": run_lib((a0,a1) => run_loop($caps_set(a0,a1)), 2),
   "may_start": run_lib((a0,a1,a2) => run_loop($may_start(a0,a1,a2)), 3),
+  "may_start_read": run_lib((a0,a1,a2,a3) => run_loop($may_start_read(a0,a1,a2,a3)), 4),
+  "blind_pause": run_lib((a0,a1) => run_loop($blind_pause(a0,a1)), 2),
   "must_stop": run_lib((a0,a1,a2) => run_loop($must_stop(a0,a1,a2)), 3),
   "grace_for": run_lib((a0,a1) => run_loop($grace_for(nat_in(a0),nat_in(a1))), 2),
   "may_take_slot": run_lib((a0,a1) => run_loop($may_take_slot(nat_in(a0),nat_in(a1))), 2),

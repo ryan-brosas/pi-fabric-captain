@@ -130,15 +130,16 @@ describe("Captain caps metering (4.3a)", () => {
   test("S2 fix2: the 5th failed read of a settled worker pauses with no start in the same step; the 4th does not", () => {
     const ended = worker("wz", "z", "builder", null, { startedAt: 0, endedAt: 1 });
     const base = { now: 0, pending: [ended], tokenErrors: [{ source: "ledger" }] };
-    const fifth = decide(snap(capped({}), { ...base, tokenFailures: { wz: 4 } }));
-    expect(fifth.map((e) => e.kind)).toEqual(["meter", "pause"]);
-    expect(fifth[1]).toEqual({
+    const fifth = decide(snap(capped({ tokens: 1_000_000 }), { ...base, tokenFailures: { wz: 4 } }));
+    expect(fifth.map((e) => e.kind)).toEqual(["meter", "meter", "pause"]);
+    expect(fifth[0]).toMatchObject({ kind: "meter", workerId: "wa", failedReads: 1 });
+    expect(fifth[2]).toEqual({
       kind: "pause",
       cause: "caps",
       reason: "token source ledger failed 5 times for worker wz; caps can't be enforced",
     });
-    const fourth = decide(snap(capped({}), { ...base, tokenFailures: { wz: 3 } }));
-    expect(fourth.map((e) => e.kind)).toEqual(["meter", "claim", "prepare", "startWorker"]);
+    const fourth = decide(snap(capped({ tokens: 1_000_000 }), { ...base, tokenFailures: { wz: 3 } }));
+    expect(fourth.map((e) => e.kind)).toEqual(["meter", "meter"]);
   });
 
   test("at cap plus grace every live worker stops (kernel.mustStop), including one found by label", () => {
@@ -450,7 +451,7 @@ describe("Captain caps metering (4.3a)", () => {
     "S2 fix2: a token source that always fails pauses the mission after 5 failed reads of a settled worker, starts nothing, and stops reading it until resumed",
     withRepo(async (_repo, store) => {
       let t = 1_000_000;
-      store.initMission({ slug: "m", goal: "m" });
+      store.initMission({ slug: "m", goal: "m", caps: { tokens: 1_000_000 } });
       addSlices(store, "m", 1);
       const host = new ClockHost(
         () => t,

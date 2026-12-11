@@ -212,8 +212,17 @@ describe("Captain step: claim to merge against fake workers", () => {
     ]);
     expect(source).not.toMatch(/\bDate\b|Math\.random|crypto|performance|process\./);
     const meter = read("meter.ts");
-    expect(importsOf(meter)).toEqual(["../caps.js", "../kernel.js", "../types.js", "./types.js"]);
+    expect(importsOf(meter)).toEqual([
+      "../caps.js",
+      "../kernel.js",
+      "../types.js",
+      "./token-skip.js",
+      "./types.js",
+    ]);
     expect(meter).not.toMatch(/\bDate\b|Math\.random|crypto|performance|process\./);
+    const skip = read("token-skip.ts");
+    expect(importsOf(skip)).toEqual([]);
+    expect(skip).not.toMatch(/\bDate\b|Math\.random|crypto|performance|process\.|setTimeout/);
     const phase = read("rebase.ts");
     expect(importsOf(phase)).toEqual(["../kernel.js", "../types.js", "./types.js"]);
     expect(phase).not.toMatch(/\bDate\b|Math\.random|crypto|performance|process\./);
