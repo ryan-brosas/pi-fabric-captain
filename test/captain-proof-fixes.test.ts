@@ -197,6 +197,21 @@ describe("verify commands are bounded (4.6 S4b)", () => {
   );
 
   test(
+    "a verify command killed by a signal says which in its receipt, not a bare exited 1 (S2)",
+    withRepo(async (_repo, store) => {
+      store.initMission({ slug: "m", goal: "Signal" });
+      prepareBaseWorktree(store, "m");
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      expect(store.claimSlice("m", "a").ok).toBe(true);
+      const wt = prepareSliceWorktree(store, "m", "a");
+      commitFile(wt.worktreePath, "a/x.txt", "x\n");
+      const r = await verifySlice(store, "m", "a", { commands: ["kill -TERM $$"] });
+      expect(r.commands[0]).toMatchObject({ exitCode: 1, reason: "killed by SIGTERM" });
+      expect(fs.readFileSync(r.commands[0]?.logPath ?? "", "utf8")).toContain("STOPPED: killed by SIGTERM");
+    }),
+  );
+
+  test(
     "a timed-out verify is routed like any failed verify: failed work, reason names the timeout",
     withRepo(async (_repo, store) => {
       const host = oneSlice(store, "a/x.txt", "x\n");

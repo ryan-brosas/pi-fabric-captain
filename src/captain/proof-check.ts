@@ -200,6 +200,7 @@ function command(plan: ProofPlan, worktree: string, repoRoot: string, env: NodeJ
 /** Why a finished check failed, or null when it passed: a zero exit, and for bend `ALL PROOFS CHECK` too. */
 function failure(plan: ProofPlan, r: GroupRun): string | null {
   if (r.stopped) return r.stopped;
+  if (r.signal) return `killed by ${r.signal}`;
   if (r.exitCode !== 0) return `exited ${r.exitCode ?? "by a signal"}`;
   if (plan.tool === "bend" && !r.output.includes(PROOF_PASS)) return `did not print ${PROOF_PASS}`;
   return null;
@@ -229,7 +230,9 @@ export async function runProofs(plans: readonly ProofPlan[], ctx: ProofContext):
     const started = Date.now();
     const cmd = command(plan, ctx.worktree, ctx.repoRoot, o.env ?? process.env);
     const r: GroupRun =
-      "missing" in cmd ? { exitCode: null, output: "", stopped: cmd.missing } : await runInGroup(cmd, limits);
+      "missing" in cmd
+        ? { exitCode: null, signal: null, output: "", stopped: cmd.missing }
+        : await runInGroup(cmd, limits);
     const reason = failure(plan, r);
     const argv = "missing" in cmd ? null : cmd.argv;
     const durationMs = Date.now() - started;

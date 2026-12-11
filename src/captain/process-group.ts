@@ -33,6 +33,8 @@ export interface GroupCommand {
 
 export interface GroupRun {
   exitCode: number | null;
+  /** The signal that ended the command, when it exited by one (not one Captain sent at a stop). */
+  signal: NodeJS.Signals | null;
   output: string;
   /** Why Captain stopped it or it never ran: a timeout, too much output, or a failed start. */
   stopped: string | null;
@@ -57,11 +59,11 @@ export function runInGroup(cmd: GroupCommand, o: GroupLimits): Promise<GroupRun>
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    const finish = (exitCode: number | null): void => {
+    const finish = (exitCode: number | null, signal: NodeJS.Signals | null = null): void => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      resolve({ exitCode, output: Buffer.concat(chunks).toString("utf8"), stopped });
+      resolve({ exitCode, signal, output: Buffer.concat(chunks).toString("utf8"), stopped });
     };
     const stop = (why: string): void => {
       if (stopped) return;
@@ -92,11 +94,11 @@ export function runInGroup(cmd: GroupCommand, o: GroupLimits): Promise<GroupRun>
       stopped ??= `did not start (${err.code ?? err.message})`;
       finish(null);
     });
-    child.on("close", (code) => {
+    child.on("close", (code, signal) => {
       if (stopped) return;
       signalGroup(child.pid, "SIGTERM");
       setTimeout(() => signalGroup(child.pid, "SIGKILL"), o.killGraceMs).unref();
-      finish(code);
+      finish(code, signal);
     });
   });
 }

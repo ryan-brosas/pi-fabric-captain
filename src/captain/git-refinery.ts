@@ -179,10 +179,12 @@ async function runVerifyCommand(
   const r = await runInGroup({ argv: ["sh", "-c", cmd], cwd, env: process.env }, limits);
   const durationMs = Date.now() - started;
   const exitCode = r.stopped ? 1 : (r.exitCode ?? 1);
+  // `exitCode` is 1 for a signal too; `reason` says which, so a receipt never reads a bare "exited 1".
+  const reason = r.stopped ?? (r.signal ? `killed by ${r.signal}` : null);
   const head = [`COMMAND: ${cmd}`, `CWD: ${cwd}`, `DURATION_MS: ${durationMs}`, `EXIT_CODE: ${exitCode}`];
-  const body = [...head, `STOPPED: ${r.stopped ?? "no"}`, "--- OUTPUT ---", r.output].join("\n");
+  const body = [...head, `STOPPED: ${reason ?? "no"}`, "--- OUTPUT ---", r.output].join("\n");
   fs.writeFileSync(logPath, body, "utf8");
-  return { cmd, exitCode, reason: r.stopped, logPath, durationMs };
+  return { cmd, exitCode, reason, logPath, durationMs };
 }
 
 /**

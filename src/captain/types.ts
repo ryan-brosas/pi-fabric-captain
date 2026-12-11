@@ -57,9 +57,9 @@ export interface RiskClassification extends Risk {
 
 export interface CommandReceipt {
   cmd: string;
-  /** Its exit code; 1 when Captain stopped it or it never started (`reason` says why). */
+  /** Its exit code; 1 when Captain stopped it, it never started, or a signal ended it (`reason` says why). */
   exitCode: number;
-  /** Why Captain stopped it: a timeout, too much output, or a failed start. Absent or null when it exited. */
+  /** Why it failed without an exit code: a timeout, too much output, a failed start, or `killed by <SIGNAL>`. Absent or null when it exited. */
   reason?: string | null;
   logPath: string;
   durationMs: number;
