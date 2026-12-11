@@ -125,7 +125,11 @@ export function parsePiJsonOutput(stdout: string): {
     } catch {
       continue;
     }
-    if (event && typeof event === "object" && (event as Record<string, unknown>).kind === "submission_settled")
+    if (
+      event &&
+      typeof event === "object" &&
+      (event as Record<string, unknown>).kind === "submission_settled"
+    )
       last = event as Record<string, unknown>;
   }
   if (!last) return { text: null, tokens: 0, error: "The judge gave no answer" };

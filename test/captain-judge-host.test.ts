@@ -80,7 +80,8 @@ describe("the pi-fabric judge process", () => {
 
   test("a judge that answers and exits leaves nothing in its group: a child that ignores SIGTERM is SIGKILLed after the grace, and the answer does not wait for it", async () => {
     const { dir, file } = script(
-      (dir) => `(trap '' TERM; exec sleep 20) >/dev/null &\necho "$!" > '${dir}/pids'\nprintf '%s\\n' '${answer}'`,
+      (dir) =>
+        `(trap '' TERM; exec sleep 20) >/dev/null &\necho "$!" > '${dir}/pids'\nprintf '%s\\n' '${answer}'`,
     );
     const host = new PiFabricJudgeHost({ command: file, killGraceMs: 400 });
     const started = performance.now();
@@ -126,7 +127,9 @@ describe("the pi-fabric judge process", () => {
       expect(fs.readFileSync(path.join(dir, "modes"), "utf8").trim().split("\n")).toEqual(["600", "700"]);
       expect(fs.readdirSync(tmp)).toEqual([]);
       // A cwd with a NUL byte makes spawn throw mid-run, after the prompt file is written.
-      await expect(host.ask({ missionSlug: "m", sliceId: "a", cwd: `${dir}\0x`, prompt: "judge" })).rejects.toThrow();
+      await expect(
+        host.ask({ missionSlug: "m", sliceId: "a", cwd: `${dir}\0x`, prompt: "judge" }),
+      ).rejects.toThrow();
       expect(fs.readdirSync(tmp)).toEqual([]);
     } finally {
       if (before === undefined) delete process.env.TMPDIR;

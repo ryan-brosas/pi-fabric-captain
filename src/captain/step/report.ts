@@ -88,7 +88,12 @@ export function readWorkerReport(reportPath: string, tokenHash: string | null): 
 export const MAX_SCREEN_CHARS = 1200;
 
 /** ANSI escapes: CSI (`ESC [ ... final`), OSC (`ESC ] ... BEL|ST`), and two-byte `ESC x`. */
-const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-Z\\-_]/g;
+const ESC = String.fromCharCode(0x1b);
+const BEL = String.fromCharCode(0x07);
+const ANSI = new RegExp(
+  `${ESC}\\[[0-?]*[ -/]*[@-~]|${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)?|${ESC}[@-Z\\\\-_]`,
+  "g",
+);
 
 const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

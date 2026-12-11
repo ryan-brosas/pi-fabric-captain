@@ -69,7 +69,10 @@ function observeTerminal(
 }
 
 /** report.json text becomes the summary too: a worker that echoes its prompt there must not store its token. */
-function cleanReport(report: HerdrReportPayload | null, token: string | undefined): HerdrReportPayload | null {
+function cleanReport(
+  report: HerdrReportPayload | null,
+  token: string | undefined,
+): HerdrReportPayload | null {
   if (!report) return null;
   const clean = { ...report };
   for (const key of ["summary", "output", "blockedReason"] as const) {

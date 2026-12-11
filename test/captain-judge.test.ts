@@ -94,12 +94,19 @@ describe("judge answers", () => {
       type: "message_end",
       message: { role: "assistant", content: [{ type: "text", text: '{"next":"retry"}' }] },
     });
-    expect(parsePiJsonOutput(messageEnd)).toEqual({ text: null, tokens: 0, error: "The judge gave no answer" });
+    expect(parsePiJsonOutput(messageEnd)).toEqual({
+      text: null,
+      tokens: 0,
+      error: "The judge gave no answer",
+    });
     expect(parsePiJsonOutput("")).toMatchObject({ text: null, error: "The judge gave no answer" });
   });
 
   test("a recorded live pi-fabric -p --mode json run parses to its answer and a token count above 0", () => {
-    const live = fs.readFileSync(path.join(import.meta.dir, "fixtures", "pi-fabric-judge-live.jsonl"), "utf8");
+    const live = fs.readFileSync(
+      path.join(import.meta.dir, "fixtures", "pi-fabric-judge-live.jsonl"),
+      "utf8",
+    );
     const out = parsePiJsonOutput(live);
     expect(out).toEqual({ text: "quizzlewhomp", tokens: 3565 + 23, error: null });
     expect(out.tokens).toBeGreaterThan(0);
