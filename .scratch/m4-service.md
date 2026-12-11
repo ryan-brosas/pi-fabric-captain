@@ -58,7 +58,7 @@ Build split (child turn cap is 40): **4.1a** step core, store table, runner, tra
 - [ ] Trace JSONL written
 - [ ] Offline: step tests against fake `hc`; two independent slices and one dependent slice merge in order
 - [ ] Live: isolated `HC_SESSION` and `XDG_*`, toy repo, fake templates that commit and write `report.json`; two slices merged, `main` SHA unchanged
-- [ ] Speed: one step on a 20-slice mission with fake hosts under 500 ms (new code, no baseline)
+- [ ] Speed: one step on a 20-slice mission with fake hosts spends under 50 ms in Captain's own work (store reads, deciding, trace); the full step time, including git, is printed but not checked (Q34 A: on CI, git alone took over 500 ms in some steps)
 
 ## 4.2 Failures, judge, Accept Cards, notifications (AFK, one HITL box)
 

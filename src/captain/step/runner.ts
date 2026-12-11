@@ -27,6 +27,11 @@ export interface StepResult {
   progressed: boolean;
   /** Unsettled workers after the step. */
   live: number;
+  /**
+   * Milliseconds for the whole step, and for Captain's own part of it: reading the store, deciding and
+   * writing the trace. Time in the host's observe and in applying effects (git, workers) isn't its own.
+   */
+  ms: { total: number; own: number };
 }
 
 export interface MissionRunOptions extends StepOptions {
@@ -251,18 +256,17 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
  * worktree skips the rest of that slice's effects in this step, except its block.
  */
 export async function runStep(store: CaptainStore, slug: string, options: StepOptions): Promise<StepResult> {
+  const startedAt = performance.now();
   const now = options.now ?? Date.now;
   const mission = store.getMission(slug);
   if (!mission) throw new Error(`Unknown mission: ${slug}`);
   const workers = store.listUnsettledWorkers(slug);
-  const snapshot: Snapshot = {
-    mission,
-    slices: store.listSlices(slug),
-    workers,
-    settled: store.listUnappliedWorkers(slug),
-    observations: await options.host.observe(workers),
-    now: now(),
-  };
+  const slices = store.listSlices(slug);
+  const settled = store.listUnappliedWorkers(slug);
+  const observeAt = performance.now();
+  const observations = await options.host.observe(workers);
+  let elsewhereMs = performance.now() - observeAt;
+  const snapshot: Snapshot = { mission, slices, workers, settled, observations, now: now() };
   const step = store.nextStep(slug);
   const trace = tracePath(mission);
   mendTrace(trace);
@@ -284,19 +288,23 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
       continue;
     }
     let result: EffectResult;
+    const applyAt = performance.now();
     try {
       result = await apply(ctx, effect);
     } catch (err) {
       write(effect, { ok: false, reason: err instanceof Error ? err.message : String(err) });
       throw err;
     }
+    elsewhereMs += performance.now() - applyAt;
     if ((effect.kind === "claim" || effect.kind === "prepare") && !result.ok) refused.add(effect.sliceId);
     write(effect, result);
     applied.push({ effect, result });
     queue.splice(i + 1, 0, ...followUp(effect, result));
   }
   const progressed = applied.some((a) => a.result.ok);
-  return { step, applied, progressed, live: store.listUnsettledWorkers(slug).length };
+  const live = store.listUnsettledWorkers(slug).length;
+  const total = performance.now() - startedAt;
+  return { step, applied, progressed, live, ms: { total, own: total - elsewhereMs } };
 }
 
 /**

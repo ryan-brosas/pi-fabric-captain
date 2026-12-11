@@ -3,8 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { runStep } from "../src/captain/step/runner.js";
+import type { WorkerHost } from "../src/captain/step/types.js";
 import { main } from "../src/cli.js";
-import { FakeHost, fast, git, withRepo } from "./step-fixtures.js";
+import { FakeHost, fast, git, kinds, withRepo } from "./step-fixtures.js";
 
 describe("pi-fabric-captain run", () => {
   test(
@@ -103,7 +104,7 @@ describe("pi-fabric-captain run, store errors", () => {
 
 describe("step speed", () => {
   test(
-    "one step on a 20-slice mission with the fake host takes under 500 ms",
+    "Captain's own work in one step on a 20-slice mission takes under 50 ms (git and the host aren't counted)",
     withRepo(async (_repo, store) => {
       store.initMission({ slug: "m", goal: "Twenty slices" });
       for (let i = 0; i < 20; i += 1) {
@@ -111,15 +112,40 @@ describe("step speed", () => {
         store.addSlice({ missionSlug: "m", id, title: id, scopeGlobs: [`${id}/**`] });
       }
       const host = new FakeHost();
-      const timings: Array<[number, number, number]> = [];
+      const timings: Array<[number, number, number, number]> = [];
       for (let i = 0; i < 4; i += 1) {
-        const t0 = performance.now();
         const r = await runStep(store, "m", { host, ...fast });
-        timings.push([r.step, r.applied.length, Math.round(performance.now() - t0)]);
+        timings.push([r.step, r.applied.length, Math.round(r.ms.total), Math.round(r.ms.own)]);
       }
-      console.log(`step speed, 20 slices [step, effects, ms]: ${JSON.stringify(timings)}`);
+      console.log(`step speed, 20 slices [step, effects, total ms, own ms]: ${JSON.stringify(timings)}`);
       expect(timings[0]?.[1]).toBeGreaterThanOrEqual(60);
-      for (const [, , ms] of timings) expect(ms).toBeLessThan(500);
+      for (const [, , , own] of timings) expect(own).toBeLessThan(50);
+    }),
+  );
+
+  test(
+    "time in the host and in effects isn't counted as Captain's own",
+    withRepo(async (_repo, store) => {
+      store.initMission({ slug: "m", goal: "Slow host" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      const fake = new FakeHost();
+      const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+      const slow: WorkerHost = {
+        start: async (req) => {
+          await sleep(60);
+          return fake.start(req);
+        },
+        observe: async (ws) => {
+          await sleep(60);
+          return fake.observe(ws);
+        },
+        stop: (terminal) => fake.stop(terminal),
+      };
+      const r = await runStep(store, "m", { host: slow, ...fast });
+      expect(kinds(r)).toEqual(["claim", "prepare", "startWorker"]);
+      expect(r.ms.total).toBeGreaterThanOrEqual(110);
+      expect(r.ms.own).toBeLessThan(50);
+      expect(r.ms.own).toBeGreaterThan(0);
     }),
   );
 });
