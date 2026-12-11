@@ -72,6 +72,10 @@ export const LAW_RULES: readonly LawRule[] = [
 /** Every extension gdp-wired 0.66.0 reads, as `git grep` pathspecs. */
 export const LAW_FILES: readonly string[] = LAW_RULES.flatMap((r) => r.files);
 
+const LAW_EXTS = new Set(LAW_FILES.map((f) => f.slice(1)));
+/** True when `file` has an extension gdp-wired reads (`LAW_FILES`), so it can hold or feed a law. */
+export const lawSource = (file: string): boolean => LAW_EXTS.has(path.extname(file));
+
 /**
  * The `git grep` argvs (after `git`) for law lines, one per `LAW_RULES` entry, at `rev` or, when null, in
  * the work tree's tracked files. Callers run each and merge (the file sets are disjoint). `planProofs`,
@@ -96,7 +100,7 @@ export interface ProofPlan {
   tool: ProofTool;
   /** The lens whose failure this check's failure is: a failed one always escalates (`kernel.afterFailure`). */
   lens: ProofLens;
-  /** Paths relative to the worktree: one `PROOF.bend`, or every changed file with a law line (`LAW_RULES`). */
+  /** Paths relative to the worktree: one `PROOF.bend`, or every file with a law line at HEAD (`LAW_RULES`). */
   files: string[];
 }
 
@@ -127,7 +131,10 @@ export function trackedProofs(worktree: string): string[] {
 
 /**
  * The checks a change needs: `bend <PROOF.bend> --verdict` for every tracked `PROOF.bend` when it touches a
- * `.bend` file, and `gdp-wired check` on the changed files that hold a law line (`lawLines`) at HEAD.
+ * `.bend` file, and, when it touches (adds, edits, deletes or renames) a file gdp-wired reads (`lawSource`),
+ * one `gdp-wired check` on every file that holds a law line (`lawLines`) at HEAD: a law can break through a
+ * file it depends on (Go checks the package, Rust the crate, TS the relative imports) (Q46 A).
+ * `changedFiles` must list a rename's old and new paths (`git diff --no-renames`).
  * Throws when git fails, so a verify can't skip the check.
  */
 export function planProofs(
@@ -140,8 +147,8 @@ export function planProofs(
     for (const file of trackedProofs(worktree))
       plans.push({ tool: "bend", lens: "bend-prover", files: [file] });
   }
-  const marked = lawLines(worktree, "HEAD");
-  const laws = changedFiles.filter((f) => marked.has(f));
+  if (!changedFiles.some(lawSource)) return plans;
+  const laws = [...lawLines(worktree, "HEAD").keys()].sort();
   if (laws.length > 0) plans.push({ tool: "gdp-wired", lens: "law-guard", files: laws });
   return plans;
 }

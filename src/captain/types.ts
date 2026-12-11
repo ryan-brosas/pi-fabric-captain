@@ -73,7 +73,7 @@ export type ProofLens = Extract<Lens, "bend-prover" | "law-guard">;
 export interface ProofReceipt {
   tool: ProofTool;
   lens: ProofLens;
-  /** Relative to the worktree: the `PROOF.bend`, or the changed files holding a law line (`proof-check.LAW_RULES`). */
+  /** Relative to the worktree: the `PROOF.bend`, or every file holding a law line (`proof-check.planProofs`). */
   files: string[];
   /** What ran, the tool as an absolute path; null when the tool was not found. */
   argv: string[] | null;

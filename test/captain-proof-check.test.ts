@@ -41,7 +41,9 @@ describe("Captain runs the proof check itself (4.6)", () => {
       ]);
       proofRepo(repo);
       expect(planProofs(repo, ["k/main.bend"], true)).toEqual([bendPlan]);
-      expect(planProofs(repo, ["src/plain.ts", "gone.ts"], false)).toEqual([]);
+      // Q46 A: a change to any file gdp-wired reads, even a deleted one, checks every law file.
+      expect(planProofs(repo, ["src/plain.ts", "gone.ts"], false)).toEqual([gdpPlan]);
+      expect(planProofs(repo, ["README.md", "k/notes.txt"], false)).toEqual([]);
     }),
   );
 

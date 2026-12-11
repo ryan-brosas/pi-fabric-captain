@@ -26,8 +26,10 @@ describe("a law counts only where gdp-wired reads one (4.6 M2)", () => {
     withRepo(async (repo) => {
       for (const [f, body] of Object.entries({ ...NOT_LAWS, ...LAWS })) commitFile(repo, f, body);
       const all = [...Object.keys(NOT_LAWS), ...Object.keys(LAWS)];
-      expect(planProofs(repo, all, false)).toEqual(gdp(Object.keys(LAWS)));
-      expect(planProofs(repo, Object.keys(NOT_LAWS), false)).toEqual([]);
+      expect(planProofs(repo, all, false)).toEqual(gdp(Object.keys(LAWS).sort()));
+      // Q46 A: a change to any file gdp-wired reads checks every law file; one to Markdown only, none.
+      expect(planProofs(repo, ["src/string.ts"], false)).toEqual(gdp(Object.keys(LAWS).sort()));
+      expect(planProofs(repo, ["notes.md"], false)).toEqual([]);
     }),
   );
 
@@ -78,8 +80,9 @@ describe("a law on a code line counts where gdp-wired reads it there (4.6 MF1)",
     withRepo(async (repo) => {
       for (const [f, body] of Object.entries({ ...SAME_LINE, ...STILL_NOT })) commitFile(repo, f, body);
       const all = [...Object.keys(SAME_LINE), ...Object.keys(STILL_NOT)];
-      expect(planProofs(repo, all, false)).toEqual(gdp(Object.keys(SAME_LINE)));
-      expect(planProofs(repo, Object.keys(STILL_NOT), false)).toEqual([]);
+      expect(planProofs(repo, all, false)).toEqual(gdp(Object.keys(SAME_LINE).sort()));
+      expect(planProofs(repo, ["src/jsdoc.ts"], false)).toEqual(gdp(Object.keys(SAME_LINE).sort()));
+      expect(planProofs(repo, ["notes.md"], false)).toEqual([]);
       expect(gdpWiredNeed(repo, runCommand)).toStartWith("the repo tracks laws (");
     }),
   );
