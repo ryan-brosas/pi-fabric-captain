@@ -5,11 +5,15 @@
 // On `answer` with `approve`, `ok` says the slice's verified patch-id is still the one on its card.
 // `blocked` here covers the store's `blocked` and `reverted`: both wait on an open slice card.
 // `lawCard` marks that the open card is a law-edit card, whose options are approve and drop.
-import { bool, choose, nat, no, oneOf, rule, when, yes } from "gdp-wired";
+// `end` is you ending the mission early on a pause card: every slice not merged or split is dropped and its card
+// closes. `ended` marks that the mission has ended; after that, no event changes the slice.
+import { bool, choose, nat, no, oneOf, rule, same, when, yes } from "gdp-wired";
 
 export const name = "slice lifecycle";
 
 const Status = oneOf("pending", "active", "done", "merged", "blocked", "split", "dropped");
+const events = ["dispatch", "finish", "fail", "merge", "answer", "lawEdit", "revert", "end"] as const;
+type Event = (typeof events)[number];
 
 /** The broken variants each law must catch. `none` is the real rule. */
 type Flaw =
@@ -18,32 +22,44 @@ type Flaw =
   | "revert-without-card"
   | "drop-keeps-law-card"
   | "approve-any-patch"
-  | "revert-to-pending";
+  | "revert-to-pending"
+  | "end-keeps-blocked"
+  | "end-keeps-card"
+  | "end-drops-merged"
+  | "steps-after-end";
 
 const build = (flaw: Flaw) =>
   rule(flaw === "none" ? name : `${name} (mutant: ${flaw})`)
     .params({ maxRetries: nat })
     .inputs({
-      event: oneOf("dispatch", "finish", "fail", "merge", "answer", "lawEdit", "revert"),
+      event: oneOf(...events),
       verdict: oneOf("retry", "split", "escalate", "malformed", "approve"),
       ok: bool,
     })
-    .state({ status: Status.from("pending"), card: bool.from(false), lawCard: bool.from(false), retries: 0 })
-    .step(({ maxRetries, event, verdict, ok, status, card, lawCard, retries }) => {
-      const dispatch = event.is("dispatch").and(status.is("pending"), ok);
-      const finish = event.is("finish").and(status.is("active"));
-      const merge = event.is("merge").and(status.is("done"), ok);
-      const failing = event.is("fail").and(status.is("active").or(status.is("done")));
+    .state({
+      status: Status.from("pending"),
+      card: bool.from(false),
+      lawCard: bool.from(false),
+      retries: 0,
+      ended: bool.from(false),
+    })
+    .step(({ maxRetries, event, verdict, ok, status, card, lawCard, retries, ended }) => {
+      const live = flaw === "steps-after-end" ? yes : ended.not();
+      const on = (e: Event) => event.is(e).and(live);
+      const dispatch = on("dispatch").and(status.is("pending"), ok);
+      const finish = on("finish").and(status.is("active"));
+      const merge = on("merge").and(status.is("done"), ok);
+      const failing = on("fail").and(status.is("active").or(status.is("done")));
       const retry = failing.and(verdict.is("retry"), retries.lt(maxRetries), ok);
       const split = failing.and(verdict.is("split"), ok);
       const escalate = failing.and(retry.not(), split.not());
       // A done slice whose change edits law files, with every lens passed, waits on a law-edit card.
-      const lawEdit = event.is("lawEdit").and(status.is("done"));
+      const lawEdit = on("lawEdit").and(status.is("done"));
       // A merged slice whose post-merge check fails is reverted and waits on a slice card.
-      const revert = event.is("revert").and(status.is("merged"));
+      const revert = on("revert").and(status.is("merged"));
       // An answer must be one of its card's options: retry only on a slice card, approve only on a law-edit card.
       const misfit = lawCard.and(verdict.is("retry")).or(lawCard.not().and(verdict.is("approve")));
-      const answer = event.is("answer").and(status.is("blocked"), misfit.not());
+      const answer = on("answer").and(status.is("blocked"), misfit.not());
       const resume = answer.and(verdict.is("retry"));
       const approve = answer.and(verdict.is("approve"));
       // Approve covers one patch-id: a change that moved on approves nothing and a new law-edit card opens.
@@ -54,6 +70,10 @@ const build = (flaw: Flaw) =>
       const revertPends = flaw === "revert-to-pending" ? revert : no;
       const clearsLawCard =
         flaw === "drop-keeps-law-card" ? answer.and(stale.not(), drop.not()) : answer.and(stale.not());
+      const end = on("end");
+      const kept =
+        flaw === "end-drops-merged" ? status.is("split") : status.is("merged").or(status.is("split"));
+      const ends = flaw === "end-keeps-blocked" ? no : end.and(kept.not());
       const next = when(
         dispatch,
         "active",
@@ -75,7 +95,7 @@ const build = (flaw: Flaw) =>
                   when(
                     resume.or(revertPends),
                     "pending",
-                    when(approved, "done", when(drop, "dropped", status)),
+                    when(approved, "done", when(drop.or(ends), "dropped", status)),
                   ),
                 ),
               ),
@@ -88,9 +108,14 @@ const build = (flaw: Flaw) =>
         .or(flaw === "revert-without-card" ? no : revertBlocks);
       return {
         status: next,
-        card: choose(opens, yes, choose(answer, no, card)),
-        lawCard: choose(lawEdit, yes, choose(escalate.or(revert), no, choose(clearsLawCard, no, lawCard))),
+        card: choose(opens, yes, choose(answer.or(flaw === "end-keeps-card" ? no : end), no, card)),
+        lawCard: choose(
+          lawEdit,
+          yes,
+          choose(escalate.or(revert, end), no, choose(clearsLawCard, no, lawCard)),
+        ),
         retries: when(retry, retries.plus(1), when(resume, 0, retries)),
+        ended: ended.or(end),
       };
     });
 
@@ -110,6 +135,16 @@ export const mutants = [
     rule: build("revert-to-pending"),
     refutedBy: "a merged slice leaves merged only by a revert, which blocks it",
   },
+  { rule: build("end-keeps-blocked"), refutedBy: "a blocked slice always has an open Accept Card" },
+  {
+    rule: build("end-keeps-card"),
+    refutedBy: "ending a mission drops every slice not merged or split, and closes its card",
+  },
+  {
+    rule: build("end-drops-merged"),
+    refutedBy: "ending a mission drops every slice not merged or split, and closes its card",
+  },
+  { rule: build("steps-after-end"), refutedBy: "an ended mission stays ended and its slices never change" },
 ];
 
 export const lawsOf = (r: typeof real) => ({
@@ -143,6 +178,34 @@ export const lawsOf = (r: typeof real) => ({
         .is("merged")
         .and(after.status.is("merged").not())
         .implies(before.event.is("revert").and(after.status.is("blocked"))),
+    ),
+    r.stepLaw(
+      "ending a mission drops every slice not merged or split, and closes its card",
+      (before, after) => {
+        const kept = before.status.is("merged").or(before.status.is("split"));
+        return before.event
+          .is("end")
+          .and(before.ended.not())
+          .implies(
+            after.card
+              .not()
+              .and(
+                after.lawCard.not(),
+                kept.implies(after.status.eq(before.status)),
+                kept.not().implies(after.status.is("dropped")),
+              ),
+          );
+      },
+    ),
+    r.stepLaw("an ended mission stays ended and its slices never change", (before, after) =>
+      before.ended.implies(
+        after.ended.and(
+          after.status.eq(before.status),
+          same(after.card, before.card),
+          same(after.lawCard, before.lawCard),
+          after.retries.eq(before.retries),
+        ),
+      ),
     ),
   ],
 });
