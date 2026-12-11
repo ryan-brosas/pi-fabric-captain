@@ -127,6 +127,20 @@ describe("Captain caps metering (4.3a)", () => {
     expect(decide(s).map((e) => e.kind)).toEqual(["meter", "claim", "prepare", "startWorker"]);
   });
 
+  test("S2 fix2: the 5th failed read of a settled worker pauses with no start in the same step; the 4th does not", () => {
+    const ended = worker("wz", "z", "builder", null, { startedAt: 0, endedAt: 1 });
+    const base = { now: 0, pending: [ended], tokenErrors: [{ source: "ledger" }] };
+    const fifth = decide(snap(capped({}), { ...base, tokenFailures: { wz: 4 } }));
+    expect(fifth.map((e) => e.kind)).toEqual(["meter", "pause"]);
+    expect(fifth[1]).toEqual({
+      kind: "pause",
+      cause: "caps",
+      reason: "token source ledger failed 5 times for worker wz; caps can't be enforced",
+    });
+    const fourth = decide(snap(capped({}), { ...base, tokenFailures: { wz: 3 } }));
+    expect(fourth.map((e) => e.kind)).toEqual(["meter", "claim", "prepare", "startWorker"]);
+  });
+
   test("at cap plus grace every live worker stops (kernel.mustStop), including one found by label", () => {
     const grace = graceFor(60, 10);
     const s = snap(capped({ minutes: 1 }, { workerSeconds: 60 + grace - 5 }), {
@@ -397,12 +411,8 @@ describe("Captain caps metering (4.3a)", () => {
     const source: TokenSource = {
       name: "cli",
       read(_ws, signal) {
-        return new Promise((_, reject) => {
-          signal.addEventListener("abort", () => {
-            seen.push(signal.reason instanceof Error ? signal.reason.message : signal.reason);
-            reject(signal.reason);
-          });
-        });
+        signal.addEventListener("abort", () => seen.push((signal.reason as Error).message));
+        return new Promise(() => {});
       },
     };
     const { errors } = await readTokens([source], [worker("wa", "a", "builder", null)], 20);
@@ -423,8 +433,8 @@ describe("Captain caps metering (4.3a)", () => {
       },
     };
     const ws = [worker("wa", "a", "builder", null)];
-    const first = await readTokens([source], ws, 20);
-    expect(first.errors).toEqual([{ source: "stuck", error: "read timed out after 20 ms" }]);
+    const timedOut = [{ source: "stuck", error: "read timed out after 20 ms" }];
+    expect((await readTokens([source], ws, 20)).errors).toEqual(timedOut);
     for (let step = 0; step < 3; step += 1) {
       const r = await readTokens([source], ws, 20);
       expect(r.errors).toEqual([{ source: "stuck", error: "skipped: its previous read is still running" }]);
@@ -432,9 +442,8 @@ describe("Captain caps metering (4.3a)", () => {
     expect(calls).toBe(1);
     finish(new Map([["wa", 7]]));
     await new Promise((r) => setTimeout(r, 0));
-    const after = await readTokens([source], ws, 20);
+    expect((await readTokens([source], ws, 20)).errors).toEqual(timedOut);
     expect(calls).toBe(2);
-    expect(after.errors).toEqual([{ source: "stuck", error: "read timed out after 20 ms" }]);
   });
 
   test(
@@ -469,11 +478,10 @@ describe("Captain caps metering (4.3a)", () => {
       const reason = `token source ledger failed 5 times for worker ${id}; caps can't be enforced`;
       expect(store.meter.lastPause("m")).toMatchObject({ cause: "caps", reason });
       expect(steps.flatMap((s) => kinds(s)).filter((k) => k === "startWorker")).toEqual([]);
-      expect(host.started.map((s) => s.id)).toEqual([id]);
       reads.length = 0;
-      const after = await runStep(store, "m", opts);
+      await runStep(store, "m", opts);
       expect(reads).toEqual([]);
-      expect(kinds(after)).not.toContain("startWorker");
+      expect(host.started.map((s) => s.id)).toEqual([id]);
       // Resuming by hand (4.3b's card; no store call yet) reads it once more; another failure pauses again.
       (store as unknown as { db: import("node:sqlite").DatabaseSync }).db
         .prepare("UPDATE missions SET status = 'active' WHERE slug = 'm'")
@@ -513,8 +521,7 @@ describe("Captain caps metering (4.3a)", () => {
       await runStep(store, "m", opts);
       t += 40_000;
       down = true;
-      const settling = await runStep(store, "m", opts);
-      expect(settling.tokenErrors).toHaveLength(1);
+      expect((await runStep(store, "m", opts)).tokenErrors).toHaveLength(1);
       for (let i = 0; i < 4; i += 1) {
         t += 1_000;
         await runStep(store, "m", opts);
