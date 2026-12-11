@@ -6,10 +6,11 @@ const SECURITY_PATH_PATTERN =
 
 /**
  * Code that keeps workers in bounds: the service-only actions, the spawn fence, the runners that honor it,
- * the hc client and worker host, report.json parsing, and the `run` entry point.
+ * the hc client and worker host, report.json parsing, and the `run` entry point. Also any `.gitattributes`,
+ * which changes what git shows reviewers and checks (`-diff` and `binary` hide a file's diff).
  */
 const BOUNDARY_PATH_PATTERN =
-  /(?:^|\/)(?:captain\/provider|captain\/step\/hc-host|herdr\/spawn-fence|herdr\/runner-factory|herdr\/settlement|herdr\/hc-client|herdr-runners|src\/cli)\.ts$/;
+  /(?:^|\/)(?:captain\/provider|captain\/step\/hc-host|herdr\/spawn-fence|herdr\/runner-factory|herdr\/settlement|herdr\/hc-client|herdr-runners|src\/cli)\.ts$|(?:^|\/)\.gitattributes$/;
 
 /**
  * Bend and law files, Captain's own gate code (kernel wrapper, compiled kernel, proof gate, lens table,

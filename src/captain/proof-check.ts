@@ -15,23 +15,42 @@ export interface LawRule {
   line: string;
 }
 
+/**
+ * Every non-ASCII code point JS `\s` matches, which gdp-wired's `FORMS` read as a space: ECMAScript
+ * WhiteSpace (U+FEFF and each Unicode Zs) and LineTerminator (U+2028, U+2029). The ASCII ones are `[[:space:]]`.
+ */
+export const JS_UNICODE_SPACES: readonly number[] = [
+  ...[0x00a0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a],
+  ...[0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff],
+];
+/**
+ * One JS `\s` for `git grep -E`: `[[:space:]]` misses the Unicode spaces (all of them under `LC_ALL=C`), so
+ * each is a literal alternative; a bracket would read them by byte in a C locale.
+ */
+const SP = `([[:space:]]|${JS_UNICODE_SPACES.map((c) => String.fromCodePoint(c)).join("|")})`;
 /** The law tag after a comment opener, then a word end (`gdp: lawful` is no law). */
-const TAG = "[[:space:]]*gdp:[[:space:]]*law([^[:alnum:]_]|$)";
-/** The `GdpLaw`, `gdp.law` or `gdp_law` annotation, and a Rust `#[doc = "gdp: law ..."]`. */
-const MARKS = ["@(GdpLaw|gdp\\.law|gdp_law)([^[:alnum:]_]|$)", `#\\[doc[[:space:]]*=[[:space:]]*"${TAG}`];
+const TAG = `${SP}*gdp:${SP}*law([^[:alnum:]_]|$)`;
+/**
+ * The `GdpLaw`, `gdp.law` or `gdp_law` annotation with its quoted law (as `FORMS` read it), and a Rust
+ * `#[doc = "gdp: law ..."]`.
+ */
+const MARKS = [
+  `@(GdpLaw|gdp\\.law|gdp_law)${SP}*\\(?${SP}*(value${SP}*=${SP}*)?["']`,
+  `#\\[doc${SP}*=${SP}*"${TAG}`,
+];
 
 /**
  * A law line in a file gdp-wired 0.66.0 reads with its TS/JS reader (`scopedTS`, `cli.js`), which reads a
- * law only on its own line: after leading whitespace, a comment opener (`//`, `/*`, `*`, `#`, `--`, `%`)
- * then the tag, or a mark. A mark inside a string or mid-line in prose is no law there.
+ * law only on its own line: after leading whitespace, a comment opener its standalone check takes (`//`,
+ * `/*`, `*`) then the tag, or a mark. A mark inside a string or mid-line in prose is no law there.
  */
-export const OWN_LINE_LAW = `^[[:space:]]*((//+|/\\*|\\*+|#+|--|%+)${TAG}|${MARKS.join("|")})`;
+export const OWN_LINE_LAW = `^${SP}*((//+|/\\*|\\*)${TAG}|${MARKS.join("|")})`;
 
 /**
  * A law line in every other file gdp-wired 0.66.0 reads: its `laws.js` `FORMS`, which `lawsIn` applies
  * anywhere on a line, so a law trailing a `def` or `fun` line, or an annotation after `public`, counts.
  */
-export const ANY_LINE_LAW = `(#|//|--|%|/\\*|^[[:space:]]*\\*)${TAG}|${MARKS.join("|")}`;
+export const ANY_LINE_LAW = `(#|//|--|%|/\\*|^${SP}*\\*)${TAG}|${MARKS.join("|")}`;
 
 const exts = (list: readonly string[]) => list.map((ext) => `*.${ext}`);
 
@@ -61,7 +80,7 @@ export const LAW_FILES: readonly string[] = LAW_RULES.flatMap((r) => r.files);
 export function lawGrep(rev: string | null, flags: readonly string[] = []): string[][] {
   return LAW_RULES.map((r) => [
     "grep",
-    "-I",
+    "-a",
     ...flags,
     "-E",
     "-e",
@@ -144,7 +163,7 @@ export function lawLines(worktree: string, rev: string): Map<string, string[]> {
 
 /** Adds each `git grep -z` match (`<rev>:<path>\0<line>\n`) to `out`, by path. */
 function addLawLines(out: Map<string, string[]>, text: string, rev: string): void {
-  // A path may hold a newline, a line never holds a NUL (-I).
+  // A path may hold a newline, and a line a NUL (`-a` greps every file as text): it runs to the next newline.
   for (let at = 0; at < text.length; ) {
     const nameEnd = text.indexOf("\0", at);
     if (nameEnd < 0) break;
