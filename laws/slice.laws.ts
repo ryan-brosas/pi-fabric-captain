@@ -12,7 +12,13 @@ export const name = "slice lifecycle";
 const Status = oneOf("pending", "active", "done", "merged", "blocked", "split", "dropped");
 
 /** The broken variants each law must catch. `none` is the real rule. */
-type Flaw = "none" | "escalate-without-card" | "approve-any-patch" | "revert-without-card";
+type Flaw =
+  | "none"
+  | "escalate-without-card"
+  | "revert-without-card"
+  | "drop-keeps-law-card"
+  | "approve-any-patch"
+  | "revert-to-pending";
 
 const build = (flaw: Flaw) =>
   rule(flaw === "none" ? name : `${name} (mutant: ${flaw})`)
@@ -44,6 +50,10 @@ const build = (flaw: Flaw) =>
       const approved = flaw === "approve-any-patch" ? approve : approve.and(ok);
       const stale = approve.and(approved.not());
       const drop = answer.and(resume.not(), approve.not());
+      const revertBlocks = flaw === "revert-to-pending" ? no : revert;
+      const revertPends = flaw === "revert-to-pending" ? revert : no;
+      const clearsLawCard =
+        flaw === "drop-keeps-law-card" ? answer.and(stale.not(), drop.not()) : answer.and(stale.not());
       const next = when(
         dispatch,
         "active",
@@ -60,9 +70,13 @@ const build = (flaw: Flaw) =>
                 split,
                 "split",
                 when(
-                  escalate.or(lawEdit, revert),
+                  escalate.or(lawEdit, revertBlocks),
                   "blocked",
-                  when(resume, "pending", when(approved, "done", when(drop, "dropped", status))),
+                  when(
+                    resume.or(revertPends),
+                    "pending",
+                    when(approved, "done", when(drop, "dropped", status)),
+                  ),
                 ),
               ),
             ),
@@ -71,15 +85,11 @@ const build = (flaw: Flaw) =>
       );
       const opens = (flaw === "escalate-without-card" ? no : escalate)
         .or(lawEdit, stale)
-        .or(flaw === "revert-without-card" ? no : revert);
+        .or(flaw === "revert-without-card" ? no : revertBlocks);
       return {
         status: next,
         card: choose(opens, yes, choose(answer, no, card)),
-        lawCard: choose(
-          lawEdit,
-          yes,
-          choose(escalate.or(revert), no, choose(answer.and(stale.not()), no, lawCard)),
-        ),
+        lawCard: choose(lawEdit, yes, choose(escalate.or(revert), no, choose(clearsLawCard, no, lawCard))),
         retries: when(retry, retries.plus(1), when(resume, 0, retries)),
       };
     });
@@ -87,8 +97,20 @@ const build = (flaw: Flaw) =>
 export const real = build("none");
 /** Negative control: escalation blocks the slice but opens no Accept Card. It must be refuted. */
 export const mutant = build("escalate-without-card");
-/** Every negative control, each refuted by a different law. */
-export const mutants = [mutant, build("approve-any-patch"), build("revert-without-card")];
+/** Every negative control, with the one law that alone must refute it. `test/laws.test.ts` checks both. */
+export const mutants = [
+  { rule: mutant, refutedBy: "a blocked slice always has an open Accept Card" },
+  { rule: build("revert-without-card"), refutedBy: "a blocked slice always has an open Accept Card" },
+  { rule: build("drop-keeps-law-card"), refutedBy: "a law-edit card is always an open card" },
+  {
+    rule: build("approve-any-patch"),
+    refutedBy: "a blocked slice goes to done only when you approve the patch-id on its law-edit card",
+  },
+  {
+    rule: build("revert-to-pending"),
+    refutedBy: "a merged slice leaves merged only by a revert, which blocks it",
+  },
+];
 
 export const lawsOf = (r: typeof real) => ({
   laws: [
