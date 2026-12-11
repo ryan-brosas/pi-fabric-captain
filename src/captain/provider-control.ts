@@ -5,6 +5,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { FabricActionDescriptor, FabricInvocationContext } from "pi-fabric/protocol";
 import { answerCard } from "./cards.js";
 import { refuseMissionFolder } from "./control-guard.js";
+import { serviceDrive } from "./service/lifecycle.js";
 import { type PiConfirm, startFromPi } from "./service/pi-start.js";
 import type { StartDeps } from "./service/start.js";
 import { systemdWake, type Wake } from "./service/wake.js";
@@ -164,7 +165,7 @@ export function resumeFromPi(
   let woke = null;
   if (resumed && wake) {
     try {
-      woke = wake(store.repoRoot, slug);
+      woke = wake(store.repoRoot, slug, serviceDrive(store, slug));
     } catch (err) {
       woke = {
         woke: false,
