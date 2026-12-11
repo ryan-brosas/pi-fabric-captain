@@ -23,7 +23,9 @@ function hashTree(root: string, hash: crypto.Hash): void {
     const p = path.join(root, entry.name);
     // tsc never writes links, and a copied link would still point into the checkout.
     if (entry.isSymbolicLink())
-      throw new BuildRefusal(`${p} is a symlink, which a release can't hold; remove it and run \`bun run build\` again`);
+      throw new BuildRefusal(
+        `${p} is a symlink, which a release can't hold; remove it and run \`bun run build\` again`,
+      );
     // Framed by type and length, so no two different trees feed the hash the same bytes.
     if (entry.isDirectory()) {
       hash.update(`d\0${entry.name}\0`);

@@ -9,8 +9,8 @@ import { contentHash, STAMP_FILE } from "../src/captain/service/release.js";
 import { startMission } from "../src/captain/service/start.js";
 import { unitName } from "../src/captain/service/unit.js";
 import {
-  halfMade,
   type Harness,
+  halfMade,
   harness,
   override,
   plan,
@@ -45,7 +45,9 @@ describe("should-fix 1: a failure after stopping an active unit starts the old u
       const h = harness();
       h.state.active = true;
       const name = unitName(fs.realpathSync(repo), runCommand);
-      h.deps.run = override(h.deps.run, (_f, a) => (a.includes("prune") ? "!fatal: index.lock exists" : null));
+      h.deps.run = override(h.deps.run, (_f, a) =>
+        a.includes("prune") ? "!fatal: index.lock exists" : null,
+      );
       try {
         const r = await startMission(repo, "m", h.deps);
         expect(r.code).toBe(2);
@@ -73,7 +75,9 @@ describe("should-fix 1: a failure after stopping an active unit starts the old u
       halfMade(repo);
       const h = harness();
       h.state.active = true;
-      h.deps.run = override(h.deps.run, (_f, a) => (a.includes("prune") ? "!fatal: index.lock exists" : null));
+      h.deps.run = override(h.deps.run, (_f, a) =>
+        a.includes("prune") ? "!fatal: index.lock exists" : null,
+      );
       const log = systemctlLog(h, (v) => v === "start");
       try {
         const r = await startMission(repo, "m", h.deps);

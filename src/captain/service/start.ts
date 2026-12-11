@@ -227,7 +227,8 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     }
     if (leaveMoves)
       deps.out(`${name} is running, so half-made worktrees were left alone; stop it and start again`);
-    else for (const m of moves) deps.out(`will move half-made slice ${m.sliceId} worktree aside (${m.detail})`);
+    else
+      for (const m of moves) deps.out(`will move half-made slice ${m.sliceId} worktree aside (${m.detail})`);
     // Ask before anything changes: a new or changed unit, or a worktree to move, even under an unchanged unit.
     if (changed || (moves.length > 0 && !leaveMoves)) {
       const question = changed
@@ -268,7 +269,12 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
       if (undo) undo.wrote = true;
     }
     // reset-failed first: a user who runs start asked for a start, and a tripped start limit refuses one.
-    const steps = [["daemon-reload"], ["enable", name], ["reset-failed", name], [changed ? "restart" : "start", name]];
+    const steps = [
+      ["daemon-reload"],
+      ["enable", name],
+      ["reset-failed", name],
+      [changed ? "restart" : "start", name],
+    ];
     for (const args of steps) {
       const r = systemctl(...args);
       if (r.status === 0 || args[0] === "reset-failed") continue;
