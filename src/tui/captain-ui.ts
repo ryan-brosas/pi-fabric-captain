@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { CaptainStore } from "../captain/store.js";
+import type { MissionRecord } from "../captain/types.js";
 import { CliHerdrClient } from "../herdr/hc-client.js";
 import {
   discoverHerdrTemplates,
@@ -12,6 +13,17 @@ import {
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const STARTER_TEMPLATES_DIR = path.resolve(MODULE_DIR, "../../templates");
+
+/** Spend against caps, for example `tokens 1200/50000, minutes 3/120, dollars 0.00/off`. */
+export function formatSpend({ caps, spend }: MissionRecord): string {
+  const cap = (n: number | null, show: (v: number) => string = String) => (n === null ? "off" : show(n));
+  const dollars = (cents: number) => (cents / 100).toFixed(2);
+  return [
+    `tokens ${spend.tokens}/${cap(caps.tokens)}`,
+    `minutes ${Math.floor(spend.workerSeconds / 60)}/${cap(caps.minutes)}`,
+    `dollars ${dollars(spend.dollarCents)}/${cap(caps.dollarCents, dollars)}`,
+  ].join(", ");
+}
 
 function formatMissionSummary(repoRoot: string, slug?: string): string {
   const dbPath = path.join(repoRoot, ".pi", "captains", "captain.sqlite");
@@ -31,7 +43,7 @@ function formatMissionSummary(repoRoot: string, slug?: string): string {
       const slices = store.listSlices(m.slug);
       const openDecisions = store.listDecisions(m.slug).filter((d) => d.status === "open");
       lines.push(
-        `[${m.status}] ${m.slug} — ${m.goal} (dispatches ${m.counters.dispatches}/${m.budget.maxDispatches}, active ${m.counters.active}/${m.budget.maxConcurrent}, integrated ${m.counters.integrated}, open decisions ${openDecisions.length})`,
+        `[${m.status}] ${m.slug} — ${m.goal} (${formatSpend(m)}, open decisions ${openDecisions.length})`,
       );
       for (const s of slices) {
         const seat = s.terminalAddress ? `${s.seatRunner} @ ${s.terminalAddress}` : s.seatRunner;

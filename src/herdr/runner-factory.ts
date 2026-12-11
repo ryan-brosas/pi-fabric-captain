@@ -15,6 +15,7 @@ import {
   readHerdrReport,
   verifyReadOnlyUnchanged,
 } from "./settlement.js";
+import { refuseFencedCwd } from "./spawn-fence.js";
 import type { HerdrClient, HerdrLocator, HerdrTemplate } from "./types.js";
 
 export interface CreateHerdrRunnerOptions {
@@ -253,6 +254,7 @@ export function createHerdrHostedRunner(
     residentModule,
 
     prepare(context: FabricHostedRunContext): HerdrLocator {
+      refuseFencedCwd(context.cwd);
       const readOnly = Boolean(template.readOnly || context.writePolicy?.readOnly);
       const reportPath = path.join(context.runDirectory, "herdr-report.json");
       return {

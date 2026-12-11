@@ -6,6 +6,7 @@ import path from "node:path";
 import type { FabricHostedReporter, FabricHostedRunContext } from "pi-fabric/runners";
 import { getAgentRunner } from "pi-fabric/runners";
 import { createHerdrHostedRunner } from "../src/herdr/runner-factory.js";
+import { SPAWN_FENCE_FILE } from "../src/herdr/spawn-fence.js";
 import type { HerdrClient, HerdrEvent, HerdrRunOptions, HerdrTerminalInfo } from "../src/herdr/types.js";
 import { registerHerdrTemplateRunners } from "../src/herdr-runners.js";
 
@@ -106,6 +107,43 @@ function makeRunContext(cwd: string, runDirectory: string, id = "run-123456"): F
 }
 
 describe("herdr.* FabricHostedRunner", () => {
+  test("refuses to start a worker at or below a spawn fence, through symlinks too", () => {
+    const runner = createHerdrHostedRunner(
+      {
+        name: "builder",
+        runnerId: "herdr.builder",
+        filePath: "/tmp/builder.md",
+        command: "pi",
+        description: "Builder",
+        ready: "status",
+        body: "Work cleanly",
+        readOnly: false,
+      },
+      { client: new FakeHerdrClient() },
+    );
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-fence-"));
+    try {
+      const fenced = path.join(root, "repo", ".pi", "captains");
+      const worktree = path.join(fenced, "m1", "worktrees", "s1");
+      fs.mkdirSync(worktree, { recursive: true });
+      fs.writeFileSync(path.join(fenced, SPAWN_FENCE_FILE), "only the Captain service starts workers here\n");
+      const alias = path.join(root, "alias");
+      fs.symlinkSync(worktree, alias);
+      const unfenced = path.join(root, "other", ".pi", "captains", "m1", "worktrees", "s1");
+      fs.mkdirSync(unfenced, { recursive: true });
+      const prepare = (cwd: string, id: string) => () =>
+        runner.prepare(makeRunContext(cwd, path.join(root, id)));
+
+      expect(prepare(worktree, "run-a")).toThrow("only the Captain service starts workers here");
+      expect(prepare(path.join(worktree, "not-yet"), "run-b")).toThrow("only the Captain service");
+      expect(prepare(alias, "run-c")).toThrow("only the Captain service");
+      expect(prepare(path.join(alias, "not-yet"), "run-d")).toThrow("only the Captain service");
+      expect(prepare(unfenced, "run-e")).not.toThrow();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("settles on dual-condition receipt + OSC idle, handles blocked -> question, and prevents duplicate spawn on idempotencyKey", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-runner-"));
     const client = new FakeHerdrClient();

@@ -1,27 +1,24 @@
-export type AutonomyMode = "integration" | "main" | "manual";
-export type SliceKind = "parallel" | "stacked" | "research" | "formal";
-export type SliceStatus =
-  | "pending"
-  | "in_progress"
-  | "completed"
-  | "integrated"
-  | "reverted"
-  | "failed"
-  | "blocked";
+import type { Lens, Risk } from "./kernel.js";
 
-export interface BudgetPolicy {
-  maxDispatches: number;
-  maxConcurrent: number;
+export type SliceKind = "parallel" | "stacked" | "research" | "formal";
+export type SliceStatus = "pending" | "in_progress" | "completed" | "integrated" | "reverted" | "blocked";
+
+/** Per-mission caps. A null cap is off: it never blocks a start. */
+export interface Caps {
+  tokens: number | null;
+  minutes: number | null;
+  dollarCents: number | null;
+  /** Running workers may go this whole percent past a cap before a hard stop. */
+  gracePercent: number;
   maxRetries: number;
-  maxCostUsd: number;
+  maxSplitDepth: number;
 }
 
-export interface BudgetCounters {
-  dispatches: number;
-  active: number;
-  retries: number;
-  integrated: number;
-  spentUsd: number;
+/** Spend recorded against the caps, all workers combined. */
+export interface Spend {
+  tokens: number;
+  workerSeconds: number;
+  dollarCents: number;
 }
 
 export interface MissionRecord {
@@ -29,26 +26,25 @@ export interface MissionRecord {
   goal: string;
   repoRoot: string;
   baseBranch: string;
-  targetBranch: string;
-  autonomy: AutonomyMode;
+  /** Always `captain/<slug>/integration`. */
+  integrationBranch: string;
   driveDir: string;
   integrationDir: string;
-  budget: BudgetPolicy;
-  counters: BudgetCounters;
+  caps: Caps;
+  spend: Spend;
   status: "active" | "completed" | "paused" | "aborted";
   createdAt: number;
   updatedAt: number;
 }
 
-export interface RiskClassification {
-  diffLines: number;
+/** The kernel risk facts for a diff, the paths behind each, and the lenses it requires. */
+export interface RiskClassification extends Risk {
   changedFiles: string[];
-  reviewLenses: 1 | 2 | 3;
-  securitySensitive: boolean;
   securityPaths: string[];
-  formalSensitive: boolean;
-  formalPaths: string[];
-  recommendedReviewers: string[];
+  statefulPaths: string[];
+  bendPaths: string[];
+  lawPaths: string[];
+  lenses: Lens[];
 }
 
 export interface CommandReceipt {
@@ -60,6 +56,8 @@ export interface CommandReceipt {
 
 export interface VerifyReceipt {
   headSha: string;
+  /** `git patch-id --stable` of the slice's diff from its merge-base with the integration branch. */
+  patchId: string;
   dirty: boolean;
   risk: RiskClassification;
   commands: CommandReceipt[];
@@ -68,9 +66,11 @@ export interface VerifyReceipt {
 }
 
 export interface ReviewVerdict {
-  reviewer: string;
+  lens: Lens;
   runner: string;
   passed: boolean;
+  /** The patch-id of the change this review read. */
+  patchId: string;
   findings: string;
   artifactPath?: string;
   recordedAt: number;
@@ -95,8 +95,6 @@ export interface SliceRecord {
   retryCount: number;
   verifyReceipt: VerifyReceipt | null;
   reviews: ReviewVerdict[];
-  securityReview: ReviewVerdict | null;
-  formalReview: ReviewVerdict | null;
   lastError: string | null;
   createdAt: number;
   updatedAt: number;
@@ -127,7 +125,7 @@ export interface IntegrateResult {
 }
 
 export interface MissionSnapshot {
-  version: 1;
+  version: 2;
   updatedAt: number;
   mission: MissionRecord;
   slices: SliceRecord[];

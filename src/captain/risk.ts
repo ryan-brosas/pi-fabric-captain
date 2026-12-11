@@ -1,0 +1,54 @@
+import { type Lens, type Risk, requiredLenses } from "./kernel.js";
+import type { RiskClassification } from "./types.js";
+
+const SECURITY_PATH_PATTERN =
+  /(?:^|\/)(?:auth|login|session|token|jwt|oauth|secret|crypto|password|key|middleware|rbac|permission|billing|stripe|payment|webhook|sql|migration|schema|security|policy|sandbox|eval|exec)/i;
+
+/** Code that keeps workers in bounds: the service-only actions, the spawn fence and the runners that honor it. */
+const BOUNDARY_PATH_PATTERN =
+  /(?:^|\/)(?:captain\/provider|herdr\/spawn-fence|herdr\/runner-factory|herdr-runners)\.ts$/;
+
+/**
+ * Bend and law files, Captain's own gate code (kernel wrapper, compiled kernel, proof gate, lens table,
+ * caps, scope leases, the store's claims and transitions, the merge gate), and stateful names.
+ */
+const FORMAL_PATH_PATTERN =
+  /(?:\.bend$|\.laws\.ts$|(?:^|\/)kernel(?:\.d)?\.m?[jt]s$|(?:^|\/)check-kernel\.ts$|(?:^|\/)captain\/(?:risk|caps|scope|store|git-refinery)\.ts$|(?:^|\/).*(?:quota|budget|rate[-_]?limit|ledger|state[-_]?machine))/i;
+
+const LAW_PATH_PATTERN = /(?:^|\/)(?:SPEC|LAWS)\.bend$|(?:^|\/)laws\/[^/]+\.laws\.ts$/;
+
+/** Each review lens runs the herdr template of the same name. */
+export const LENS_TEMPLATES: Record<Lens, { template: string; runner: string }> = {
+  reviewer: { template: "reviewer", runner: "herdr.reviewer" },
+  "agy-reviewer": { template: "agy-reviewer", runner: "herdr.agy-reviewer" },
+  "security-reviewer": { template: "security-reviewer", runner: "herdr.security-reviewer" },
+  "law-guard": { template: "law-guard", runner: "herdr.law-guard" },
+  "bend-prover": { template: "bend-prover", runner: "herdr.bend-prover" },
+};
+
+/** The kernel risk facts for a diff, the paths behind each, and the lenses the kernel requires. */
+export function classifyRisk(changedFiles: string[], diffLines: number): RiskClassification {
+  const securityPaths = changedFiles.filter(
+    (f) => SECURITY_PATH_PATTERN.test(f) || BOUNDARY_PATH_PATTERN.test(f),
+  );
+  const formalPaths = changedFiles.filter((f) => FORMAL_PATH_PATTERN.test(f));
+  const bendPaths = formalPaths.filter((f) => f.endsWith(".bend"));
+  const statefulPaths = formalPaths.filter((f) => !f.endsWith(".bend"));
+  const lawPaths = changedFiles.filter((f) => LAW_PATH_PATTERN.test(f));
+  const risk: Risk = {
+    lines: diffLines,
+    security: securityPaths.length > 0,
+    stateful: statefulPaths.length > 0,
+    bend: bendPaths.length > 0,
+    laws: lawPaths.length > 0,
+  };
+  return {
+    ...risk,
+    changedFiles,
+    securityPaths,
+    statefulPaths,
+    bendPaths,
+    lawPaths,
+    lenses: requiredLenses(risk),
+  };
+}

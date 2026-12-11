@@ -17,6 +17,7 @@ export * from "./captain/index.js";
 export * from "./herdr/hc-client.js";
 export * from "./herdr/runner-factory.js";
 export * from "./herdr/settlement.js";
+export * from "./herdr/spawn-fence.js";
 export * from "./herdr/templates.js";
 export * from "./herdr/types.js";
 export { registerHerdrTemplateRunners } from "./herdr-runners.js";

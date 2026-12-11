@@ -39,7 +39,7 @@ function makeFakeContext(cwd: string): FabricInvocationContext {
 }
 
 describe("captain FabricProvider and Pi extension wiring", () => {
-  test("lists typed descriptors and executes full init -> slice -> verify -> integrate + herdr keep/park flow", async () => {
+  test("Pi plans missions; loop actions refuse and name the Captain service", async () => {
     const repo = initTempGitRepo();
     const appCalls: Array<{ cmd: string; payload?: Record<string, unknown> }> = [];
     const fakeHerdr = {
@@ -51,54 +51,59 @@ describe("captain FabricProvider and Pi extension wiring", () => {
 
     const provider = createCaptainProvider({ herdrClient: fakeHerdr });
     const ctx = makeFakeContext(repo);
+    const loopActions = ["slice_claim", "slice_update", "verify", "integrate"];
 
     try {
-      const actions = await provider.list({}, ctx);
-      expect(actions.map((a) => a.name)).toContain("init");
-      expect(actions.map((a) => a.name)).toContain("integrate");
-      expect(actions.map((a) => a.name)).toContain("herdr_keep");
+      const names = (await provider.list({}, ctx)).map((a) => a.name);
+      expect(names).toEqual(
+        expect.arrayContaining(["init", "status", "slice_add", "decision_record", "herdr_keep"]),
+      );
+      for (const action of loopActions) {
+        expect(names).not.toContain(action);
+        expect(await provider.describe(action, ctx)).toBeUndefined();
+        expect(provider.notPermitted(action)).toContain("only by the Captain service");
+      }
+      expect(provider.notPermitted("status")).toBeUndefined();
+      expect(provider.notPermitted("no_such_action")).toBeUndefined();
 
-      await provider.invoke("init", { slug: "m1", goal: "Build v1" }, ctx);
+      const init = (await provider.invoke(
+        "init",
+        { slug: "m1", goal: "Build v1", tokenCap: 50000, minuteCap: 120, dollarCap: 2.5, gracePercent: 5 },
+        ctx,
+      )) as {
+        mission: { integrationBranch: string; caps: Record<string, number | null> };
+        worktree: { integrationBranch: string };
+      };
+      expect(init.mission.integrationBranch).toBe("captain/m1/integration");
+      expect(init.worktree.integrationBranch).toBe("captain/m1/integration");
+      expect(init.mission.caps).toEqual({
+        tokens: 50000,
+        minutes: 120,
+        dollarCents: 250,
+        gracePercent: 5,
+        maxRetries: 2,
+        maxSplitDepth: 2,
+      });
       await provider.invoke(
         "slice_add",
         { slug: "m1", id: "s1", title: "Add file", scopeGlobs: ["foo.txt"] },
         ctx,
       );
-      const claimed = (await provider.invoke("slice_claim", { slug: "m1", sliceId: "s1" }, ctx)) as {
-        ok: boolean;
-        worktree: { worktreePath: string };
+
+      for (const action of loopActions) {
+        await expect(provider.invoke(action, { slug: "m1", sliceId: "s1" }, ctx)).rejects.toThrow(
+          "only by the Captain service",
+        );
+      }
+
+      const status = (await provider.invoke("status", { slug: "m1" }, ctx)) as {
+        found: boolean;
+        readySlices: string[];
+        slices: Array<{ status: string; worktreePath: string | null }>;
       };
-      expect(claimed.ok).toBe(true);
-
-      fs.writeFileSync(path.join(claimed.worktree.worktreePath, "foo.txt"), "hello\n");
-      execFileSync("git", ["add", "."], { cwd: claimed.worktree.worktreePath, stdio: "ignore" });
-      execFileSync("git", ["commit", "-m", "feat"], { cwd: claimed.worktree.worktreePath, stdio: "ignore" });
-
-      await provider.invoke("slice_update", { slug: "m1", sliceId: "s1", action: "complete" }, ctx);
-      const verified = (await provider.invoke(
-        "verify",
-        { slug: "m1", sliceId: "s1", commands: ["true"] },
-        ctx,
-      )) as { passed: boolean };
-      expect(verified.passed).toBe(true);
-
-      await provider.invoke(
-        "slice_update",
-        {
-          slug: "m1",
-          sliceId: "s1",
-          action: "review",
-          verdict: { reviewer: "r1", runner: "herdr.reviewer", passed: true, findings: "PASS" },
-        },
-        ctx,
-      );
-
-      const integrated = (await provider.invoke(
-        "integrate",
-        { slug: "m1", sliceId: "s1", postMergeCommands: ["true"] },
-        ctx,
-      )) as { ok: boolean };
-      expect(integrated.ok).toBe(true);
+      expect(status.found).toBe(true);
+      expect(status.readySlices).toEqual(["s1"]);
+      expect(status.slices[0]).toMatchObject({ status: "pending", worktreePath: null });
 
       await provider.invoke(
         "decision_record",
