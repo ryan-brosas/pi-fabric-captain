@@ -1,4 +1,5 @@
 import type { Lens } from "../kernel.js";
+import type { Charged, PauseCause } from "../store-meter.js";
 import type {
   MissionRecord,
   Role,
@@ -64,6 +65,21 @@ export interface Snapshot {
   settled: WorkerRecord[];
   observations: Observation[];
   now: number;
+  /** What each worker has been charged so far, by worker id (4.3). Absent: nothing yet. */
+  charged?: Record<string, Charged>;
+  /** Tokens each read worker has used since it started, from the token sources (4.3). */
+  usage?: Record<string, number>;
+  /** Settled workers whose tokens are not final yet: a step reads them again until a read succeeds. */
+  pending?: WorkerRecord[];
+  /**
+   * There is a token source and every read this step succeeded. Only then do a settled worker's tokens
+   * become final. With no source, nothing is pending and no worker is marked final.
+   */
+  tokensReadOk?: boolean;
+  /** Sources whose read failed this step (4.3). */
+  tokenErrors?: readonly { source: string }[];
+  /** Failed token reads in a row since each settled worker settled, by worker id (4.3). */
+  tokenFailures?: Record<string, number>;
 }
 
 /**
@@ -107,7 +123,20 @@ export type Effect =
   /** The tracer's stand-in for failure handling; 4.2 replaces it with the judge and an Accept Card. */
   | { kind: "block"; sliceId: string; reason: string; workerId?: string }
   /** Acts on a builder result that has nothing left to do: its slice is no longer in progress. */
-  | { kind: "discard"; sliceId: string; workerId: string; reason: string };
+  | { kind: "discard"; sliceId: string; workerId: string; reason: string }
+  /** Raises a worker's charged totals to these; the runner adds the difference to the mission's spend. */
+  | {
+      kind: "meter";
+      sliceId: string;
+      workerId: string;
+      seconds: number;
+      tokens: number;
+      final?: true;
+      /** The settled worker's token reads failed this many times in a row. */
+      failedReads?: number;
+    }
+  /** Pauses the active mission: no worker starts until it resumes. */
+  | { kind: "pause"; cause: PauseCause; reason: string };
 
 /** What applying one effect did. */
 export type EffectResult =

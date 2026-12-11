@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { runStep } from "../src/captain/step/runner.js";
 import type { WorkerHost } from "../src/captain/step/types.js";
 import { main } from "../src/cli.js";
@@ -32,6 +33,44 @@ describe("pi-fabric-captain run", () => {
       expect(waits.every((ms) => ms === 2000)).toBe(true);
       expect(store.listSlices("m").map((s) => s.status)).toEqual(["integrated", "integrated"]);
       expect(git(repo, ["rev-parse", "main"])).toBe(mainBefore);
+    }),
+  );
+
+  test(
+    "security S1: a failing token source is recorded as a meter.token_error event and printed in the CLI trace",
+    withRepo(async (repo, store) => {
+      store.initMission({ slug: "m", goal: "One slice" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      const lines: string[] = [];
+      const code = await main(["run", repo, "m"], {
+        host: new FakeHost(),
+        out: (l) => lines.push(l),
+        wait: async () => {},
+        tokenSources: [
+          {
+            name: "ledger",
+            async read() {
+              throw new Error(`ledger down ${"x".repeat(1_000)}`);
+            },
+          },
+        ],
+      });
+      expect(code).toBe(0);
+      const printed = lines.filter((l) => / tokens - ledger refused: ledger down x+$/.test(l));
+      expect(printed.length).toBeGreaterThan(0);
+      expect(printed.every((l) => l.length < 260)).toBe(true);
+      const db = new DatabaseSync(store.dbPath);
+      try {
+        const rows = db
+          .prepare("SELECT payload FROM events WHERE mission_slug = 'm' AND kind = 'meter.token_error'")
+          .all() as { payload: string }[];
+        expect(rows.length).toBe(printed.length);
+        const errors = JSON.parse(rows[0]?.payload ?? "{}").errors as { source: string; error: string }[];
+        expect(errors[0]?.source).toBe("ledger");
+        expect(errors[0]?.error.length).toBeLessThanOrEqual(200);
+      } finally {
+        db.close();
+      }
     }),
   );
 

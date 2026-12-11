@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { LENSES } from "./kernel.js";
+import { METER_SCHEMA } from "./store-meter.js";
 import type {
   DecisionCard,
   MissionRecord,
@@ -14,7 +15,8 @@ import type {
   WorkerRecord,
 } from "./types.js";
 
-export const SCHEMA_VERSION = 2;
+/** Bump on every schema change: nothing migrates while v0.2 is a pre-release (guard: test/captain-schema.test.ts). */
+export const SCHEMA_VERSION = 4;
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== "string" || !raw) return fallback;
@@ -174,6 +176,7 @@ function createSchema(db: DatabaseSync): void {
     );
     CREATE INDEX workers_open ON workers (mission_slug, ended_at, applied_at);
 
+    ${METER_SCHEMA}
     CREATE TABLE events (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       mission_slug TEXT NOT NULL,

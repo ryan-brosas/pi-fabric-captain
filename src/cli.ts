@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HcWorkerHost } from "./captain/step/hc-host.js";
 import { runMission } from "./captain/step/runner.js";
+import type { TokenSource } from "./captain/step/tokens.js";
 import type { AppliedEffect, WorkerHost } from "./captain/step/types.js";
 import { CaptainStore } from "./captain/store.js";
 import { CliHerdrClient } from "./herdr/hc-client.js";
@@ -16,17 +17,19 @@ export interface CliDeps {
   out?: (line: string) => void;
   err?: (line: string) => void;
   wait?: (ms: number) => Promise<void>;
+  /** Where worker tokens are read. Default: none. */
+  tokenSources?: readonly TokenSource[];
 }
 
 /** One short line for an applied effect: step, kind, slice, then what happened. */
 export function formatEffect(step: number, { effect, result }: AppliedEffect): string {
-  const parts = [`step ${step}`, effect.kind, effect.sliceId];
+  const parts = [`step ${step}`, effect.kind, "sliceId" in effect ? effect.sliceId : "-"];
   if (effect.kind === "startWorker" || effect.kind === "settle") parts.push(effect.role);
   if (effect.kind === "recordReview") parts.push(effect.lens, effect.passed ? "pass" : "fail");
   if (effect.kind === "settle")
     parts.push(effect.verdict ? `${effect.outcome}/${effect.verdict}` : effect.outcome);
   if ("workerId" in effect && effect.workerId) parts.push(effect.workerId.slice(0, 8));
-  if (effect.kind === "block") parts.push(`(${effect.reason})`);
+  if (effect.kind === "block" || effect.kind === "pause") parts.push(`(${effect.reason})`);
   parts.push(result.ok ? "ok" : `refused: ${result.reason}`);
   return parts.join(" ");
 }
@@ -62,7 +65,9 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
       host,
       intervalMs,
       wait: deps.wait,
+      tokenSources: deps.tokenSources,
       onStep: (r) => {
+        for (const e of r.tokenErrors) out(`step ${r.step} tokens - ${e.source} refused: ${e.error}`);
         for (const a of r.applied) out(formatEffect(r.step, a));
       },
     });

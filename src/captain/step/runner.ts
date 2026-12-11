@@ -7,6 +7,8 @@ import { LENS_TEMPLATES } from "../risk.js";
 import type { CaptainStore } from "../store.js";
 import type { MissionRecord, Role, SliceRecord } from "../types.js";
 import { decide, followUp } from "./decide.js";
+import { TOKEN_READ_FAILURE_LIMIT } from "./meter.js";
+import { readTokens, type TokenReadError, type TokenSource } from "./tokens.js";
 import type { AppliedEffect, Effect, EffectResult, Snapshot, WorkerHost } from "./types.js";
 
 export interface StepOptions {
@@ -18,12 +20,19 @@ export interface StepOptions {
   verifyCommands?: string[];
   /** Post-merge commands; default: detected from the repo or WORKFLOW.md. */
   postMergeCommands?: string[];
+  /** Where worker tokens are read (4.3). Default: none, so workers count toward minutes only. */
+  tokenSources?: readonly TokenSource[];
+  /** How long each token source may take per step; a slower read fails. Default `TOKEN_READ_TIMEOUT_MS`. */
+  tokenReadTimeoutMs?: number;
 }
 
 export interface StepResult {
   step: number;
   applied: AppliedEffect[];
-  /** Whether any effect succeeded. A step whose effects all failed changed nothing and counts as idle. */
+  /**
+   * Whether any effect other than `meter` succeeded. A step whose effects all failed, or that only
+   * metered running workers, changed nothing a next step could act on, and counts as idle.
+   */
   progressed: boolean;
   /** Unsettled workers after the step. */
   live: number;
@@ -32,6 +41,11 @@ export interface StepResult {
    * writing the trace. Time in the host's observe and in applying effects (git, workers) isn't its own.
    */
   ms: { total: number; own: number };
+  /**
+   * Token sources that failed or timed out this step, also recorded as a `meter.token_error` event.
+   * The workers they read, settled ones too, are read again each step until a read succeeds.
+   */
+  tokenErrors: TokenReadError[];
 }
 
 export interface MissionRunOptions extends StepOptions {
@@ -247,6 +261,23 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
       });
     case "discard":
       return consume(ctx, effect.workerId, () => ({ ok: true }));
+    case "meter": {
+      const { seconds, tokens } = effect;
+      const totals = { seconds, tokens };
+      const added = store.meter.charge(
+        slug,
+        effect.workerId,
+        totals,
+        ctx.now(),
+        effect.final,
+        effect.failedReads,
+      );
+      return { ok: true, addedSeconds: added.seconds, addedTokens: added.tokens };
+    }
+    case "pause":
+      return store.meter.pause(slug, effect.cause, effect.reason, ctx.now())
+        ? { ok: true }
+        : { ok: false, reason: `Mission ${slug} is not active` };
   }
 }
 
@@ -263,10 +294,33 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
   const workers = store.listUnsettledWorkers(slug);
   const slices = store.listSlices(slug);
   const settled = store.listUnappliedWorkers(slug);
+  const sources = options.tokenSources ?? [];
+  // With no token source there is nothing to read again, so settled workers are never pending.
+  const failures = sources.length > 0 ? store.meter.tokenFailures(slug) : {};
+  // Past the failure limit a worker is read again only once its mission is active: resumed by hand.
+  const pending = (sources.length > 0 ? store.meter.tokensPending(slug) : []).filter(
+    (w) => mission.status === "active" || (failures[w.id] ?? 0) < TOKEN_READ_FAILURE_LIMIT,
+  );
   const observeAt = performance.now();
   const observations = await options.host.observe(workers);
+  const tokens = await readTokens(sources, [...workers, ...pending], options.tokenReadTimeoutMs);
   let elsewhereMs = performance.now() - observeAt;
-  const snapshot: Snapshot = { mission, slices, workers, settled, observations, now: now() };
+  store.meter.tokenErrors(slug, tokens.errors, now());
+  const charged = store.meter.charged(slug);
+  const snapshot: Snapshot = {
+    mission,
+    slices,
+    workers,
+    settled,
+    observations,
+    now: now(),
+    charged,
+    usage: tokens.usage,
+    pending,
+    tokensReadOk: sources.length > 0 && tokens.errors.length === 0,
+    tokenErrors: tokens.errors,
+    tokenFailures: failures,
+  };
   const step = store.nextStep(slug);
   const trace = tracePath(mission);
   mendTrace(trace);
@@ -278,7 +332,7 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
   const applied: AppliedEffect[] = [];
   for (let i = 0; i < queue.length; i += 1) {
     const effect = queue[i] as Effect;
-    if (refused.has(effect.sliceId) && effect.kind !== "block") {
+    if ("sliceId" in effect && refused.has(effect.sliceId) && effect.kind !== "block") {
       const result: EffectResult = {
         ok: false,
         reason: `Skipped: slice ${effect.sliceId} was not claimed or prepared`,
@@ -301,10 +355,17 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     applied.push({ effect, result });
     queue.splice(i + 1, 0, ...followUp(effect, result));
   }
-  const progressed = applied.some((a) => a.result.ok);
+  const progressed = applied.some((a) => a.result.ok && a.effect.kind !== "meter");
   const live = store.listUnsettledWorkers(slug).length;
   const total = performance.now() - startedAt;
-  return { step, applied, progressed, live, ms: { total, own: total - elsewhereMs } };
+  return {
+    step,
+    applied,
+    progressed,
+    live,
+    ms: { total, own: total - elsewhereMs },
+    tokenErrors: tokens.errors,
+  };
 }
 
 /**

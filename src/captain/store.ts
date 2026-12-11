@@ -5,6 +5,7 @@ import { SPAWN_FENCE_FILE } from "../herdr/spawn-fence.js";
 import { DEFAULT_CAPS, startRefusal } from "./caps.js";
 import { LENSES, MAX_NAT } from "./kernel.js";
 import { findScopeConflicts } from "./scope.js";
+import { MeterTable } from "./store-meter.js";
 import {
   checkBaseBranch,
   checkSliceId,
@@ -12,6 +13,7 @@ import {
   rowToDecision,
   rowToMission,
   rowToSlice,
+  rowToWorker,
   sanitizeSlug,
   writeCapyDrive,
   writeMissionSnapshot,
@@ -31,6 +33,7 @@ import type {
   WorkerRecord,
 } from "./types.js";
 
+export type { Charged, MissionPause, PauseCause } from "./store-meter.js";
 export type { AddWorkerInput, WorkerSettlement } from "./store-workers.js";
 
 export interface InitMissionInput {
@@ -85,6 +88,7 @@ export class CaptainStore {
   readonly dbPath: string;
   private readonly db: DatabaseSync;
   private readonly workers: WorkerTable;
+  readonly meter: MeterTable; // worker metering and cap pauses (4.3)
 
   constructor(repoRoot: string, dbFileName = "captain.sqlite") {
     this.repoRoot = path.resolve(repoRoot);
@@ -107,6 +111,14 @@ export class CaptainStore {
       (slug, kind, payload, sliceId) => this.recordEvent(slug, kind, payload, sliceId),
       wholeNumber,
     );
+    this.meter = new MeterTable(this.db, {
+      recordEvent: (slug, kind, payload) => this.recordEvent(slug, kind, payload),
+      wholeNumber,
+      transaction: (fn) => this.transaction(fn),
+      addSpend: (slug, spend) => this.addSpend(slug, spend),
+      writeSnapshot: (slug) => this.writeSnapshot(slug),
+      toWorker: rowToWorker,
+    });
   }
 
   close(): void {
