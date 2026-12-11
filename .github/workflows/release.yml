@@ -23,6 +23,8 @@ jobs:
         with:
           node-version: "24"
 
+      - uses: ./.github/actions/setup-bend
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 

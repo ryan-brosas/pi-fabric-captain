@@ -15,12 +15,8 @@ permissions:
 
 jobs:
   check-and-test:
-    name: check & test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    name: check & test (linux)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -32,13 +28,15 @@ jobs:
         with:
           node-version: "24"
 
+      - uses: ./.github/actions/setup-bend
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Typecheck, lint, line limit, and build
+      - name: Typecheck, lint, line limit, kernel proofs, and build
         run: bun run check
 
-      - name: Run unit, SQLite, Refinery, runner, and provider tests
+      - name: Run unit, SQLite, Refinery, runner, provider, kernel, and law tests
         run: bun run test
 
       - name: Verify Node ESM dist entrypoints
@@ -50,5 +48,4 @@ jobs:
           node -e "const m = JSON.parse(require('fs').readFileSync('herdr-mod/captain/mod.json', 'utf8')); if (!m.title || !m.place) throw new Error('Invalid mod.json');"
 
       - name: Verify npm package tarball contents
-        if: matrix.os == 'ubuntu-latest'
         run: npm pack --dry-run

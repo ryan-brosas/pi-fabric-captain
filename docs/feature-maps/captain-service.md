@@ -2,6 +2,8 @@
 
 Planned for v0.2 (see `.scratch/v0.2-unattended-captain.md`). Update this map as each milestone lands.
 
+Landed: the kernel (`src/captain/kernel/`, `src/captain/kernel.ts`) and the law files (`laws/*.laws.ts`). Not yet called by any code path.
+
 Role: Runs every mission in one repo without you: slices are built and reviewed by workers, and passing slices merge into the mission's integration branch. It is the repo's only driver.
 
 Interactions:
@@ -15,7 +17,7 @@ Interactions:
 - Calls the Bend kernel (`kernel.mjs`) for every gate decision.
 
 Verification:
-- `bun run check`: typecheck, lint, line guard, build, `bend PROOF.bend --verdict`, kernel rebuild diff, broken-kernel check.
+- `bun run check`: typecheck, lint, line guard, `bun run check:kernel` (`bend PROOF.bend --verdict`, kernel rebuild diff, broken-kernel mutants), build.
 - `bun run test` (including every `laws/*.laws.ts` rule proven and its mutant refuted), and `bun run test:herdr` for the isolated live run with fake workers in a transient `systemd-run --user` unit.
 - `systemd-analyze --user verify` on the generated unit.
 - Dogfood: one real mission on this repo, reviewed by you.
