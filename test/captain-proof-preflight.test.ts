@@ -146,6 +146,36 @@ describe("start checks every law and PROOF.bend once, at the base (Q49 B, 4.6b)"
   );
 
   test(
+    "N2 (Q56 A): a check failing at the integration branch says where it is checked out and to merge from the base",
+    withRepo(async (repo, store) => {
+      plan(store);
+      git(repo, ["checkout", "-q", "-b", "captain/m/integration"]);
+      commitFile(repo, "k/PROOF.bend", "# proofs\n");
+      const sha = git(repo, ["rev-parse", "HEAD"]).slice(0, 12);
+      git(repo, ["checkout", "-q", "main"]);
+      const h = harness(toolNames(true));
+      tool(
+        h.bin,
+        "bend",
+        `[ "$2" = --verdict ] || { echo Bend; exit 0; }\nprintf 'SOME PROOFS FAIL\\nLocation: a_ok\\n'; exit 1`,
+      );
+      const before = tmpPreflights();
+      try {
+        const r = await refusedWith(h, repo, "proof-fails");
+        const dir = store.getMission("m")?.integrationDir;
+        expect(r.refusals[0]?.reason).toStartWith(
+          `bend --verdict on k/PROOF.bend at captain/m/integration (${sha}): exited 1 at a_ok; fix it on captain/m/integration (checked out at ${dir}; commit the fix there, or merge it from main), then start again (log: `,
+        );
+      } finally {
+        for (const d of tmpPreflights().filter((d) => !before.includes(d)))
+          fs.rmSync(path.join(os.tmpdir(), d), { recursive: true, force: true });
+        h.cleanup();
+      }
+    }),
+    60_000,
+  );
+
+  test(
     "a Go law needs go on PATH: refused when missing; pinned and probed with `go version` when found",
     withRepo(async (repo, store) => {
       plan(store);

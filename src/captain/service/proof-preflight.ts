@@ -19,11 +19,16 @@ import { type CommandRunner, firstLine } from "./exec.js";
 import { checkUnitCode } from "./preflight.js";
 import { gdpWiredTool, PROOF_TOOLS, resolveTools, toolHomeDirs } from "./tools.js";
 import type { Refusal, ToolPin } from "./types.js";
+import { unitEnvironment } from "./unit-env.js";
 
 /** What start's proof pre-flight checks (Q49 B, 4.6b), read once from the base start uses. */
 export interface ProofScope {
   /** `captain/<slug>/integration` when it exists, else the mission's base branch: where slices start from. */
   ref: string;
+  /** The mission's base branch. */
+  baseBranch: string;
+  /** The integration worktree, where `ref` is checked out, when `ref` is the integration branch; else null. */
+  integrationDir: string | null;
   /** That branch's commit. */
   base: string;
   /** Every `PROOF.bend` tracked at `base`. */
@@ -83,13 +88,18 @@ export function proofScope(
   if (tree.status !== 0) throw new Error(`git ls-tree ${base} in ${root} failed: ${firstLine(tree)}`);
   const proofs = tree.stdout.split("\0").filter((f) => path.basename(f) === "PROOF.bend");
   const laws = [...lawLines(root, base).keys()].sort();
-  return proofs.length === 0 && laws.length === 0 ? null : { ref, base, proofs, laws };
+  if (proofs.length === 0 && laws.length === 0) return null;
+  const integrationDir = ref === mission.integrationBranch ? mission.integrationDir : null;
+  return { ref, baseBranch: mission.baseBranch, integrationDir, base, proofs, laws };
 }
 
 /** Where start pins tools from: the caller's `PATH` and home. */
 export interface PinFrom {
   searchPath: string;
-  home?: string;
+  /** Where `~/.bend/bin` and `~/.elan/bin` are looked for; null: only `searchPath` counts (resume, Q51). */
+  home?: string | null;
+  /** How `searchPath` is named in a `tool-missing` reason. Default `PATH`. */
+  label?: string;
 }
 
 /**
@@ -121,9 +131,13 @@ export function pinProofTools(
   for (const f of scope.laws) {
     for (const t of LAW_TOOLCHAINS[path.extname(f)] ?? []) need(t, `gdp-wired check runs it for ${f}`);
   }
-  const r = resolveTools([...why.keys()], from.searchPath, toolHomeDirs(from.home ?? os.homedir()));
+  const homeDirs = from.home === null ? {} : toolHomeDirs(from.home ?? os.homedir());
+  const r = resolveTools([...why.keys()], from.searchPath, homeDirs);
   for (const name of r.missing)
-    refusals.push({ rule: "tool-missing", reason: `${name} is not on PATH, but ${why.get(name)}` });
+    refusals.push({
+      rule: "tool-missing",
+      reason: `${name} is not on ${from.label ?? "PATH"}, but ${why.get(name)}`,
+    });
   out.push(...r.pins);
   // The repo's own gdp-wired is the one in-repo program the unit may run (verify finds it by path).
   const own = path.join(root, "node_modules", ".bin", "gdp-wired");
@@ -142,6 +156,8 @@ export interface ProofCheckDeps {
   git: string;
   /** The unit's fixed `PATH`: the checks resolve and run every tool with it, as verify in the unit does. */
   pathEnv: string;
+  /** The env file the unit loads (`EnvironmentFile=`): systemd reads it for the checks' environment (Q53 A). */
+  envFile: string;
   out: (line: string) => void;
   /** Limits per check; default 4.6's (`PROOF_TIMEOUT_MS`, the kill grace, the output caps). */
   options?: Omit<ProofOptions, "env">;
@@ -154,11 +170,27 @@ const MAX_LISTED = 10;
 const TMP_PREFIX = "captain-proof-preflight-";
 
 /**
- * The environment the pre-flight's checks run in: the caller's, with the unit's `PATH`, so every tool resolves as
- * the unit resolves it. One function, so the rest of the unit's environment (Q53) can join it here.
+ * The environment the pre-flight's checks run in (Q53 A, MF1): the unit's, read from a transient unit with the
+ * unit's env file and `PATH` (`unitEnvironment`), so a variable set only in the caller's shell (`GOFLAGS`,
+ * `JAVA_HOME`, `BENDTT`, ...) never reaches the check, and one systemd reads from the env file does. Throws
+ * when the user manager can't run it. The working folder is `/`: it changes no variable.
  */
-export function preflightEnv(pathEnv: string): NodeJS.ProcessEnv {
-  return { ...process.env, PATH: pathEnv };
+export function preflightEnv(deps: Pick<ProofCheckDeps, "run" | "envFile" | "pathEnv">): NodeJS.ProcessEnv {
+  return unitEnvironment({ workingDirectory: "/", envFile: deps.envFile, pathEnv: deps.pathEnv }, deps.run);
+}
+
+/**
+ * systemd gave the unit a `PATH` other than the pinned one (a line `checkEnvFile`'s scan missed): the check
+ * would run other tools than verify's. Names the variable and the file, never a value.
+ */
+function pathRefusal(env: NodeJS.ProcessEnv, deps: ProofCheckDeps): Refusal[] {
+  if (env.PATH === deps.pathEnv) return [];
+  return [
+    {
+      rule: "env-sets-path",
+      reason: `the unit's environment has a PATH other than the one start pins (systemd read ${deps.envFile}); remove the PATH line from it`,
+    },
+  ];
 }
 
 /** This process's pre-flight temp folders whose start has not returned (a long-lived host may run several). */
@@ -203,10 +235,13 @@ function alive(pid: number): boolean {
   }
 }
 
-/** The checkout's git died by a stop signal (a terminal's Ctrl-C reaches it too): start ends by that signal. */
+/** The checkout's git died by a stop signal: a terminal's Ctrl-C to start's group, or a `kill` of git alone. */
 class StoppedBySignal extends Error {
-  constructor(readonly signal: NodeJS.Signals) {
-    super(`git was stopped by ${signal}`);
+  constructor(
+    readonly signal: NodeJS.Signals,
+    what: string,
+  ) {
+    super(`git ${what} was killed by ${signal}, which this process did not get; start stopped`);
   }
 }
 
@@ -226,7 +261,7 @@ function checkOut(root: string, sha: string, tmp: string, dir: string, deps: Pro
   ]) {
     const r = deps.run(deps.git, args, { timeoutMs: 600_000, env });
     const stop = STOP_SIGNALS.find((s) => s === r.signal);
-    if (stop) throw new StoppedBySignal(stop);
+    if (stop) throw new StoppedBySignal(stop, args.slice(5).join(" "));
     if (r.status !== 0) throw new Error(`git ${args.slice(5).join(" ")} failed: ${firstLine(r)}`);
   }
 }
@@ -246,12 +281,15 @@ export async function checkProofsAtStart(
   deps: ProofCheckDeps,
 ): Promise<Refusal[]> {
   if (!scope) return [];
+  // Before the temp folder: a user manager start can't reach leaves nothing behind.
+  const env = preflightEnv(deps);
+  const wrongPath = pathRefusal(env, deps);
+  if (wrongPath.length > 0) return wrongPath;
   sweepOldPreflights();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `${TMP_PREFIX}${process.pid}-`));
   running.add(tmp);
   const dir = path.join(tmp, "repo");
   let keep = false;
-  let stopped: NodeJS.Signals | undefined;
   const unhook = onStopSignal(() => fs.rmSync(tmp, { recursive: true, force: true }));
   try {
     const plans = plansFor(scope.proofs, scope.laws.some(lawSource) ? scope.laws : []);
@@ -269,24 +307,27 @@ export async function checkProofsAtStart(
       worktree: dir,
       repoRoot: root,
       logPrefix: path.join(tmp, "logs", "proof"),
-      options: { ...deps.options, env: preflightEnv(deps.pathEnv) },
+      options: { ...deps.options, env },
       lawLines: plans.some((p) => p.tool === "gdp-wired") ? lawLineAt(root, scope.base) : undefined,
     });
-    const failed = runs.flatMap((r) => checkProblems(r, flagged, `${scope.ref} (${sha})`));
+    const failed = runs.flatMap((r) => checkProblems(r, flagged, `${scope.ref} (${sha})`, fixOn(scope)));
     keep = failed.length > 0;
     const took = ((Date.now() - started) / 1000).toFixed(1);
     if (failed.length === 0) deps.out(`proofs at ${scope.ref} checked in ${took} s`);
     return [...refusals, ...failed];
   } catch (e) {
-    if (e instanceof StoppedBySignal) stopped = e.signal;
+    // Re-check 2 (a): a terminal's Ctrl-C reached this process too, and its handler (still hooked) ends start by
+    // that signal (130) once the loop delivers it. A signal to git alone (`pkill git` beside Pi hosting
+    // `/captain start`) never fires it, so start fails with the line (exit 2) and the host lives on. N3: while
+    // git ran (`spawnSync`) the loop was blocked, so a signal this process got too is already queued; the next
+    // turn's poll phase delivers it, and `setImmediate` runs in the check phase after that poll.
+    if (e instanceof StoppedBySignal) await new Promise((r) => setImmediate(r));
     throw e;
   } finally {
     unhook();
     running.delete(tmp);
     fs.rmSync(keep ? dir : tmp, { recursive: true, force: true });
     if (keep) fs.rmSync(path.join(tmp, "index"), { force: true });
-    // Re-check nit 1: end by the signal that stopped git, as a stop signal during a check does (128 + n).
-    if (stopped) process.kill(process.pid, stopped);
   }
 }
 
@@ -323,12 +364,21 @@ function startsWithBom(file: string): boolean {
   }
 }
 
+/**
+ * N2 (Q56 A): where to fix a failing check. The integration branch is checked out in the mission's integration
+ * worktree (a checkout elsewhere fails), and a fix on the base reaches it only when merged in.
+ */
+function fixOn(scope: ProofScope): string {
+  if (scope.integrationDir === null) return `fix it on ${scope.ref}`;
+  return `fix it on ${scope.ref} (checked out at ${scope.integrationDir}; commit the fix there, or merge it from ${scope.baseBranch})`;
+}
+
 /** One refusal per fault of a failed check (a `<file>#read` already named by `staticProblems` is left out). */
-function checkProblems(r: ProofRun, flagged: ReadonlySet<string>, at: string): Refusal[] {
+function checkProblems(r: ProofRun, flagged: ReadonlySet<string>, at: string, fix: string): Refusal[] {
   if (r.receipt.passed) return [];
   const { tool, files, logPath } = r.receipt;
   const what = tool === "bend" ? `bend --verdict on ${files[0]}` : "gdp-wired check";
-  const todo = `fix it on ${at.split(" ")[0]}, then start again (log: ${logPath})`;
+  const todo = `${fix}, then start again (log: ${logPath})`;
   const left: ProofFault[] = r.faults.filter((f) => !flagged.has(f.key));
   if (left.length === 0 && r.faults.length > 0) return [];
   const texts = left.length > 0 ? left.map((f) => f.text) : [r.receipt.reason ?? "failed"];

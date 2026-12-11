@@ -4,9 +4,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { killLiveGroups, runInGroup } from "../src/captain/process-group.js";
+import { firstLine } from "../src/captain/service/exec.js";
+import { startMission } from "../src/captain/service/start.js";
+import { toolNames } from "../src/captain/service/tools.js";
 import { PiFabricJudgeHost } from "../src/captain/step/judge.js";
 import { type Child, endAll, start, until } from "./driver-lock-harness.js";
-import { plan } from "./service-harness.js";
+import { harness, plan } from "./service-harness.js";
 import { commitFile, withRepo } from "./step-fixtures.js";
 
 afterEach(endAll);
@@ -148,6 +151,71 @@ describe("re-check nits 1, 2 and 4: no group outlives a stop", () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("re-check 2 (a): a stop signal to the checkout's git alone fails start (exit 2) and the host lives on", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-signal-"));
+    const pidfile = path.join(tmp, "git.pid");
+    let pgid = 0;
+    try {
+      await withRepo(async (r, store) => {
+        plan(store);
+        commitFile(r, "k/PROOF.bend", "# proofs\n");
+        // A long-lived host (Pi running /captain start): `pkill git` reaches git, not the host.
+        const proc = spawn(process.execPath, [CHILD, "start-git", r, pidfile], {
+          env: { ...process.env, TMPDIR: tmp },
+          detached: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let out = "";
+        proc.stdout?.on("data", (d) => {
+          out += String(d);
+        });
+        proc.stderr?.on("data", (d) => {
+          out += String(d);
+        });
+        const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+          proc.on("exit", (code, signal) => resolve({ code, signal })),
+        );
+        pgid = proc.pid ?? 0;
+        await until("the checkout's git", () => fs.existsSync(pidfile));
+        process.kill(Number(fs.readFileSync(pidfile, "utf8")), "SIGTERM");
+        expect({ exit: await exit, out }).toEqual({ exit: { code: 0, signal: null }, out });
+        expect(out).toMatch(
+          /start m failed: git read-tree [0-9a-f]{40} was killed by SIGTERM, which this process did not get; start stopped/,
+        );
+        expect(out).toContain("start returned 2");
+        expect(preflights(tmp)).toEqual([]);
+      })();
+    } finally {
+      if (pgid > 0 && groupAlive(pgid)) process.kill(-pgid, "SIGKILL");
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test(
+    "re-check 2 (b): a checkout git killed by a signal names it, not exit null",
+    withRepo(async (repo, store) => {
+      plan(store);
+      commitFile(repo, "k/PROOF.bend", "# proofs\n");
+      expect(firstLine({ status: null, stdout: "", stderr: "", signal: "SIGKILL" })).toBe(
+        "killed by SIGKILL",
+      );
+      const h = harness(toolNames(true));
+      const base = h.deps.run;
+      h.deps.run = (file, args, opts) =>
+        args.includes("checkout-index")
+          ? { status: null, stdout: "", stderr: "", signal: "SIGKILL" }
+          : base(file, args, opts);
+      try {
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(2);
+        expect(h.lines).toContain("start m failed: git checkout-index --all failed: killed by SIGKILL");
+      } finally {
+        h.cleanup();
+      }
+    }),
+    60_000,
+  );
 
   test("nit 2: a member that ignores SIGTERM, left after its leader exits, is still killed by a stop within the grace", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-signal-"));

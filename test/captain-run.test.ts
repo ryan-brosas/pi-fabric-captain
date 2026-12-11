@@ -209,7 +209,7 @@ describe("fix7: run re-checks the env file at boot", () => {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-run-env-"));
       const envFile = path.join(tmp, "env");
       try {
-        fs.writeFileSync(envFile, "FOO=1\n  export PATH=/tmp/evil:/usr/bin\n");
+        fs.writeFileSync(envFile, "FOO=1\n  PATH=/tmp/evil:/usr/bin\n");
         const host = new FakeHost();
         const errs: string[] = [];
         const opts = { host, envFile, out: () => {}, err: (l: string) => errs.push(l), wait: async () => {} };
@@ -219,7 +219,8 @@ describe("fix7: run re-checks the env file at boot", () => {
         expect(host.started).toEqual([]);
         expect(store.listSlices("m").map((s) => s.status)).toEqual(["pending"]);
 
-        fs.writeFileSync(envFile, "FOO=1\nMYPATH=/x\n");
+        // N5: systemd skips `export PATH=...` (an invalid name), so it is no PATH override.
+        fs.writeFileSync(envFile, "FOO=1\nMYPATH=/x\nexport PATH=/x\n");
         errs.length = 0;
         expect(await main(["run", repo, "m"], { ...opts, host: new FakeHost() })).toBe(RUN_EXIT.merged);
         expect(errs).toEqual([]);

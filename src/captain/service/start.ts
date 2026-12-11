@@ -200,6 +200,7 @@ function checkProofsAtBase(root: string, ready: Ready, deps: StartDeps): Promise
     run: deps.run,
     git,
     pathEnv: ready.env.pathEnv,
+    envFile: deps.paths.envFile,
     out: deps.out,
     options: deps.proofOptions,
   });

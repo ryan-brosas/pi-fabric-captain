@@ -36,5 +36,7 @@ export const runCommand: CommandRunner = (file, args, opts = {}) => {
 /** The first non-empty line of a command's error output, for a one-line reason. */
 export function firstLine(r: CommandResult): string {
   const line = `${r.stderr}\n${r.stdout}`.split("\n").find((l) => l.trim() !== "");
-  return line?.trim() ?? `exit ${r.status}`;
+  if (line !== undefined) return line.trim();
+  // Re-check 2: a program killed by a signal has no exit status; name the signal, not `exit null`.
+  return r.status === null && r.signal ? `killed by ${r.signal}` : `exit ${r.status}`;
 }

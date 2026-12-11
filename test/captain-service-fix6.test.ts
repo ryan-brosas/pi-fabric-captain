@@ -142,7 +142,7 @@ describe("codex 3: a healthy worktree must belong to this repo", () => {
 });
 
 describe("codex 4: the env file can't replace the pinned PATH", () => {
-  for (const line of ["PATH=/home/me/bin:/usr/bin", "  export PATH = /x"]) {
+  for (const line of ["PATH=/home/me/bin:/usr/bin", "  PATH = /x"]) {
     test(
       `an env file line ${JSON.stringify(line)} is refused before anything is written`,
       withRepo(async (repo, store) => {
@@ -163,13 +163,13 @@ describe("codex 4: the env file can't replace the pinned PATH", () => {
   }
 
   test(
-    "an env file without PATH (MYPATH= does not count) still starts",
+    "an env file without PATH (MYPATH= and export PATH=, which systemd skips, do not count) still starts",
     withRepo(async (repo, store) => {
       plan(store);
       const h = harness();
       try {
         fs.mkdirSync(path.dirname(h.deps.paths.envFile), { recursive: true });
-        fs.writeFileSync(h.deps.paths.envFile, "MYPATH=/x\n# PATH=/y\n", { mode: 0o600 });
+        fs.writeFileSync(h.deps.paths.envFile, "MYPATH=/x\n# PATH=/y\nexport PATH=/z\n", { mode: 0o600 });
         expect((await startMission(repo, "m", h.deps)).code).toBe(0);
       } finally {
         h.cleanup();

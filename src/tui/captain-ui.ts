@@ -3,7 +3,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { formatSpend } from "../captain/caps.js";
-import { controlRoot, pauseFromPi, piActor, resumeFromPi, wakeFor } from "../captain/provider-control.js";
+import {
+  controlRoot,
+  pauseFromPi,
+  piActor,
+  resumeCheckFor,
+  resumeChecksFor,
+  resumeFromPi,
+  wakeFor,
+} from "../captain/provider-control.js";
 import { startFromPi } from "../captain/service/pi-start.js";
 import type { StartDeps } from "../captain/service/start.js";
 import type { Wake } from "../captain/service/wake.js";
@@ -19,6 +27,9 @@ const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const STARTER_TEMPLATES_DIR = path.resolve(MODULE_DIR, "../../templates");
 
 export { formatSpend } from "../captain/caps.js";
+
+/** Long enough for Pi's TUI to draw a notice (it throttles frames to 16 ms) before a blocking step. */
+const TUI_FRAME_MS = 50;
 
 function formatMissionSummary(repoRoot: string, slug?: string): string {
   const dbPath = path.join(repoRoot, ".pi", "captains", "captain.sqlite");
@@ -93,9 +104,17 @@ async function control(
   try {
     const reason = tokens.slice(2).join(" ") || "no reason given";
     const by = piActor(ctx);
-    const r =
-      sub === "pause" ? pauseFromPi(store, slug, by, reason) : resumeFromPi(store, slug, by, reason, wake);
-    ctx.ui.notify(r.message, "info");
+    if (sub === "pause") ctx.ui.notify(pauseFromPi(store, slug, by, reason).message, "info");
+    else {
+      // N4: resume's probes run synchronously (up to 60 s per tool), so say so and let the TUI draw it first.
+      if (resumeChecksFor(store, slug, startOverrides)) {
+        ctx.ui.notify(`checking tools for ${slug} ...`, "info");
+        await new Promise((r) => setTimeout(r, TUI_FRAME_MS));
+      }
+      const check = resumeCheckFor(startOverrides);
+      const r = resumeFromPi(store, slug, by, reason, wake, Date.now(), check);
+      ctx.ui.notify(r.message, r.refusals.length > 0 ? "error" : "info");
+    }
   } catch (e) {
     ctx.ui.notify(e instanceof Error ? e.message : String(e), "error");
   } finally {
