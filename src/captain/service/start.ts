@@ -15,7 +15,7 @@ import {
   checkUnitCode,
 } from "./preflight.js";
 import { BuildRefusal, planRelease, type Release, writeRelease } from "./release.js";
-import { BUSY_STATES, type RollbackScope, rollback, writeUnitFile } from "./start-rollback.js";
+import { mayRun, type RollbackScope, rollback, writeUnitFile } from "./start-rollback.js";
 import {
   fixedPath,
   PROOF_TOOLS,
@@ -183,7 +183,8 @@ function refuse(run: StartRun, refusals: Refusal[], recovered: Recovery[] = []):
   return { code: 1, refusals, recovered };
 }
 
-const isActive = (run: StartRun, name: string) => run.systemctl("is-active", "--quiet", name).status === 0;
+/** The unit may run: active, or exit 3 while still changing state (auto-restart). */
+const isActive = (run: StartRun, name: string) => mayRun(run.systemctl("is-active", name));
 
 /** Renders and verifies the unit, then reads what is installed at its path. */
 function planUnit(run: StartRun, root: string, ready: Ready): UnitPlan | StartResult {
@@ -207,7 +208,7 @@ function otherMissionRunning(run: StartRun, root: string, u: UnitPlan): StartRes
   if (driving === null || driving === run.slug) return null;
   const r = run.systemctl("is-active", u.name);
   const said = r.stdout.trim();
-  if (r.status === 3 && !BUSY_STATES.includes(said)) return null;
+  if (r.status === 3 && !mayRun(r)) return null;
   const how = r.status === 0 ? said || "active" : said || `is-active: ${firstLine(r)}`;
   return refuse(run, [
     {

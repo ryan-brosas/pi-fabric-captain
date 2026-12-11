@@ -41,7 +41,7 @@ describe("recovery under an unchanged unit", () => {
         expect(touched(h.calls)).toEqual([]);
         // Nit 7: start asks whether the unit runs before asking to move anything; that read is the only call.
         expect(systemctlCalls(h)).toEqual([
-          ["systemctl", "--user", "is-active", "--quiet", unitName(fs.realpathSync(repo), runCommand)],
+          ["systemctl", "--user", "is-active", unitName(fs.realpathSync(repo), runCommand)],
         ]);
 
         h.deps.confirm = undefined;

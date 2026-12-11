@@ -9,6 +9,14 @@ export const BUSY_STATES: readonly string[] = ["activating", "deactivating", "re
 
 export type Systemctl = (...args: string[]) => CommandResult;
 
+/**
+ * Whether the unit may run, from `systemctl --user is-active <unit>` run without `--quiet`: exit 0, or
+ * exit 3 while it is still changing state (a unit waiting out RestartSec exits 3 and prints "activating").
+ */
+export function mayRun(r: CommandResult): boolean {
+  return r.status === 0 || (r.status === 3 && BUSY_STATES.includes(r.stdout.trim()));
+}
+
 /** Set once start stops an active unit, or is about to restart it on a new unit file; a later failure must bring the old unit back. */
 export interface Undo {
   name: string;
@@ -53,8 +61,7 @@ function askState(systemctl: Systemctl, name: string): { state: UnitState; note:
   if (r.status === 0) return { state: "running", note: "" };
   const said = r.stdout.trim();
   // A unit waiting out RestartSec exits 3 too, but prints "activating": systemd will start it again.
-  if (r.status === 3 && BUSY_STATES.includes(said))
-    return { state: "unknown", note: ` (systemd says ${said}, so it may run again)` };
+  if (mayRun(r)) return { state: "unknown", note: ` (systemd says ${said}, so it may run again)` };
   if (r.status === 3) return { state: "stopped", note: "" };
   return { state: "unknown", note: ` (systemctl --user is-active ${name} failed: ${firstLine(r)})` };
 }

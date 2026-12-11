@@ -55,7 +55,7 @@ describe("should-fix 1: a failure after stopping an active unit starts the old u
         expect(r.unitState).toBe("running");
         expect(r.refusals.map((x) => x.rule)).toEqual(["broken-worktree"]);
         expect(verbs(h)).toEqual([
-          ["is-active", "--quiet", name],
+          ["is-active", name],
           ["stop", name],
           ["reset-failed", name],
           ["start", name],
@@ -108,7 +108,7 @@ describe("should-fix 1: a failure after stopping an active unit starts the old u
         expect(r.unitState).toBe("running");
         expect(r.recovered.map((x) => x.sliceId)).toEqual(["a"]);
         expect(verbs(h)).toEqual([
-          ["is-active", "--quiet", name],
+          ["is-active", name],
           ["stop", name],
           ["reset-failed", name],
           ["start", name],
@@ -496,13 +496,12 @@ describe("fix4 build refusals before any copy", () => {
   }
 });
 
-/** Answers the rollback's own `is-active <unit>` (no --quiet) with `answer`; the pre-flight one still asks state. */
+/** Answers the rollback's own `is-active <unit>` with `answer`; start's first one still asks state. */
 function finalIsActive(h: Harness, answer: CommandResult): void {
   const base: CommandRunner = h.deps.run;
+  let seen = 0;
   h.deps.run = (file, args, opts) =>
-    file === "systemctl" && args[1] === "is-active" && !args.includes("--quiet")
-      ? answer
-      : base(file, args, opts);
+    file === "systemctl" && args[1] === "is-active" && ++seen > 1 ? answer : base(file, args, opts);
 }
 
 describe("fix5 should-fix 1: when the rollback can't finish, unitState comes from systemd", () => {
