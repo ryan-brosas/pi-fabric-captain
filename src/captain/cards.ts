@@ -1,3 +1,4 @@
+import { serviceDrives } from "./service/lifecycle.js";
 import type { Wake, WakeResult } from "./service/wake.js";
 import type { CaptainStore } from "./store.js";
 import { type CapsChange, changedCaps } from "./store-meter.js";
@@ -84,7 +85,7 @@ export function answerCard(store: CaptainStore, input: AnswerInput, wake?: Wake)
   let woke: WakeResult | null = null;
   if (wake) {
     try {
-      woke = wake(store.repoRoot, slug);
+      woke = wake(store.repoRoot, slug, serviceDrives(store, slug));
     } catch (err) {
       woke = {
         woke: false,

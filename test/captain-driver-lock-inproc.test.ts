@@ -183,7 +183,7 @@ describe("driverHolder edge cases (N3, N6)", () => {
         const woke = wake(repo, "m");
         expect(performance.now() - t).toBeLessThan(400);
         expect(woke.reason).toContain(
-          `it waits for the manual run (pid ${process.pid}) and drives m when that run ends`,
+          `it waits for another Captain (pid ${process.pid}) and drives m when that one ends`,
         );
       } finally {
         r.lock.release();

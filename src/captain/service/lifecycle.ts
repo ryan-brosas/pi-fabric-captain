@@ -24,15 +24,26 @@ export function unfinishedMissions(store: CaptainStore): string[] {
   const started = store.meter.startedMissions();
   return store
     .listMissions()
-    .filter((m) => started.has(m.slug))
-    .filter((m) => m.status === "active" || m.status === "paused")
-    .filter((m) => {
-      const outcomes = [...sliceOutcomes(store.listSlices(m.slug)).values()];
-      // A slice you dropped from a card counts as accepted, as in `missionExit`.
-      return outcomes.length === 0 || outcomes.some((o) => o !== "done" && o !== "dropped");
-    })
+    .filter((m) => serviceDrives(store, m.slug, started))
     .map((m) => m.slug)
     .sort();
+}
+
+/**
+ * Whether the unit drives `slug`: the one rule `unfinishedMissions` applies to each mission (above). The
+ * wake's note after a card answer or a resume reads this very function, so it stays true if the rule changes
+ * (re-check N1). `started` saves re-reading `startedMissions` per mission.
+ */
+export function serviceDrives(
+  store: CaptainStore,
+  slug: string,
+  started: ReadonlySet<string> = store.meter.startedMissions(),
+): boolean {
+  const m = store.getMission(slug);
+  if (!m || !started.has(m.slug) || (m.status !== "active" && m.status !== "paused")) return false;
+  const outcomes = [...sliceOutcomes(store.listSlices(m.slug)).values()];
+  // A slice you dropped from a card counts as accepted, as in `missionExit`.
+  return outcomes.length === 0 || outcomes.some((o) => o !== "done" && o !== "dropped");
 }
 
 /** One of `RUN_EXIT`'s codes. */

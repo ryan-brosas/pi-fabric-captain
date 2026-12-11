@@ -2,15 +2,18 @@ import { afterEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { answerCard } from "../src/captain/cards.js";
 import { resumeFromPi } from "../src/captain/provider-control.js";
 import { driverHolder } from "../src/captain/service/driver-lock.js";
+import { serviceDrives, unfinishedMissions } from "../src/captain/service/lifecycle.js";
 import type { CommandRunner } from "../src/captain/service/exec.js";
 import { startFromPi } from "../src/captain/service/pi-start.js";
 import { startMission } from "../src/captain/service/start.js";
+import { runMission } from "../src/captain/step/drive.js";
 import { systemdWake } from "../src/captain/service/wake.js";
 import { type Child, captain, end, endAll, holding, until } from "./driver-lock-harness.js";
 import { halfMade, harness, plan, systemctlCalls } from "./service-harness.js";
-import { markStarted, withRepo } from "./step-fixtures.js";
+import { FakeHost, FakeJudge, fast, markStarted, withRepo } from "./step-fixtures.js";
 
 afterEach(endAll);
 
@@ -134,7 +137,8 @@ describe("start, card answers and resume beside a manual run (Q48 A)", () => {
         const other = `started ${UNIT} (a no-op if it was running); it waits for the manual run (pid ${pid}) of mission n and drives m when that run ends`;
         expect(w.wake(repo, "m")).toEqual({ woke: true, unit: UNIT, reason: other });
         expect(w.started()).toBe(2);
-        // Resume goes through the same wake (cards.ts's answerCard does too).
+        // Resume goes through the same wake (cards.ts's answerCard does too); m counts as started here.
+        markStarted(store, "m");
         store.meter.pause("m", "pi", "test", 1, "test");
         const resumed = resumeFromPi(store, "m", "test", "go on", w.wake);
         expect(resumed.resumed).toBe(true);
@@ -146,6 +150,67 @@ describe("start, card answers and resume beside a manual run (Q48 A)", () => {
         await end(holder);
         w.cleanup();
       }
+    }),
+    60_000,
+  );
+});
+
+describe("the wake's note follows the unit's own mission rule (re-check N1)", () => {
+  test(
+    "a resumed mission the unit won't drive says to run start; once started, it says the service drives it after the manual run (P5)",
+    withRepo(async (repo, store) => {
+      store.initMission({ slug: "m", goal: "g" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      store.initMission({ slug: "n", goal: "g" });
+      store.addSlice({ missionSlug: "n", id: "b", title: "B", scopeGlobs: ["b/**"] });
+      const w = unitWake();
+      let holder: Child | undefined;
+      try {
+        holder = await holding(repo, "m");
+        const pid = holder.pid;
+        // Pi pauses n before anyone started it, then resumes it: no mission.started, no workers.
+        expect(store.meter.pause("n", "pi", "hold", 1, "me")).toBe(true);
+        const r = resumeFromPi(store, "n", "me", "go", w.wake);
+        expect(serviceDrives(store, "n")).toBe(false);
+        expect(unfinishedMissions(store)).not.toContain("n");
+        expect(r.wake?.reason).toBe(
+          `started ${UNIT} (a no-op if it was running); run start n to have the service drive it`,
+        );
+        // Started, the same resume says the unit drives n once the manual run of m ends.
+        markStarted(store, "n");
+        expect(store.meter.pause("n", "pi", "hold", 3, "me")).toBe(true);
+        const again = resumeFromPi(store, "n", "me", "go", w.wake);
+        expect(serviceDrives(store, "n")).toBe(true);
+        expect(again.wake?.reason).toBe(
+          `started ${UNIT} (a no-op if it was running); it waits for the manual run (pid ${pid}) of mission m and drives n when that run ends`,
+        );
+      } finally {
+        await end(holder);
+        w.cleanup();
+      }
+    }),
+    60_000,
+  );
+
+  test(
+    "a card answer passes the wake that same rule",
+    withRepo(async (_repo, store) => {
+      store.initMission({ slug: "m", goal: "Cards" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      const host = new FakeHost({ a: { builder: "failed" } });
+      const judge = new FakeJudge([{ answer: "retry" }]);
+      await runMission(store, "m", { host, judge, ...fast, wait: async () => {} });
+      const card = store.cards.open("m")[0];
+      if (!card) throw new Error("expected a card");
+      const seen: (boolean | undefined)[] = [];
+      const wake = (_root: string, _slug: string, drives?: boolean) => {
+        seen.push(drives);
+        return { woke: true, unit: UNIT, reason: "ok" };
+      };
+      const input = { slug: "m", cardId: card.id, option: "retry", answeredBy: "t", via: "cli" as const };
+      expect(answerCard(store, input, wake).ok).toBe(true);
+      expect(seen).toEqual([serviceDrives(store, "m")]);
+      expect(seen).toEqual([true]);
     }),
     60_000,
   );
