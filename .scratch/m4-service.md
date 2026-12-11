@@ -92,6 +92,8 @@ Build split (child turn cap is 40): **4.1a** step core, store table, runner, tra
 
 > Carried from the 4.1b review (not fixed): kill a worker that settles while its terminal is still live (OSC `blocked` or `error`) before 4.2 retries a slice, or the old builder can still write into the worktree; an `hc` call that always fails keeps that worker `running` until 4.3 minute caps stop it; the host ignores `readOnly` (the merge gate re-checks HEAD and patch-id, so a reviewer commit blocks rather than merges); a SIGINT during `git merge` in the integration worktree is not verified (4.5, step 5); the live test runs `src/cli.ts` under bun, not `dist/cli.js` under node.
 
+> Carried from the PR #3 security review (not fixed): any worker can overwrite another worker's `report.json` (all run as one user), so a builder could forge a reviewer's `verdict: pass`; bind receipts to the reviewer before 4.2 relies on them. Check at start that `driveDir`, `integrationDir` and worktree paths sit under `.pi/captains/<slug>` (4.5 pre-flight; the integration branch is already derived from the slug). Cap `report.json` reads (a symlink to `/dev/zero` exhausts memory) and read it once per observe. Terminal names truncate to 32 characters, so two workers can collide and fail to start. Verify and post-merge commands come from worker-editable `package.json` and `WORKFLOW.md`; document it in 4.2 or 4.3.
+
 ## 4.5 systemd service, pre-flight, start from Pi (AFK, one HITL box)
 
 - [ ] `pi-fabric-captain start <repo> <slug>`, `/captain start <slug>`, `captain.start`
