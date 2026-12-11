@@ -76,9 +76,12 @@ Build split (child turn cap is 40): **4.1a** step core, store table, runner, tra
 - [x] Prereq: settle the deferred question with an isolated test: does `hc run` pass the caller's environment (`PI_CODING_AGENT_SESSION_DIR`) to template terminals? If not, herdr `pi` workers count toward minutes only, and the spec's Deferred note stays
   - Answer (4.3a, 2026-12-11, `hc 0.1.23`): **no**. Scratch `HC_SESSION` and `XDG_*`; `hc server start` with `PROBE=server`, then two `hc run --bg probe` calls with `PROBE=caller1`/`caller2` and their own `PI_CODING_AGENT_SESSION_DIR`. Both template terminals printed `server|<server's session dir>`: a terminal gets the core's environment from `hc server start`, never the caller's. So herdr `pi` workers count toward minutes only, and the spec's Deferred note stays. Script: `/tmp/captain-envprobe.sh`.
 - [ ] Worker-seconds per running worker per step; tokens from Fabric's ledger (judges) and `pi` session logs; `agy` counts 0 tokens
+  - 4.3a done: meter phase `src/captain/step/meter.ts` charges whole seconds since `startedAt` and running token totals from `TokenSource`s (`src/captain/step/tokens.ts`); per-worker totals in `worker_meter` (`src/captain/store-meter.ts`). No `pi` session-log source (prereq: no). Left for 4.2a: a judge `TokenSource` over Fabric's ledger, passed as `StepOptions.tokenSources`. Tests: `test/captain-meter.test.ts`.
 - [ ] At a cap no new worker starts; running workers stop at cap plus grace (`kernel.mustStop`); mission pauses with a "raise the cap or end the mission" card
+  - 4.3a done: `kernel.mayStart` gates starts on post-meter spend; at a cap an active mission gets a `pause` effect (`status = paused`, `store.lastPause(slug)` → `{ cause: "caps", reason: "Cap reached: …" }`, event `mission.paused`); at cap plus grace every live worker gets `stopWorker`. A paused mission starts nothing. Left for 4.3b: the card that reads `lastPause` and resumes.
 - [ ] Slot pool in `~/.local/state/pi-fabric-captain/slots.sqlite`, default 8; heartbeat leases via `kernel.mayTakeSlot` and `kernel.leaseExpired`; waiting time is not worker-minutes
 - [ ] Offline: spend never passes cap + grace + one observation across a randomized run; live workers never exceed slots
+  - 4.3a done: `spend never passes cap + grace + one observation across a randomized run` (24 seeds, per-step law). Slots: 4.3b.
 
 ## 4.4 Rebase path and mission end (AFK)
 
