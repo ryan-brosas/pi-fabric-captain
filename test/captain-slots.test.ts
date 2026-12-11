@@ -111,31 +111,40 @@ describe("slot pool (4.3b)", () => {
     }),
   );
 
+  const ttl = 1000;
+  const now = 5000;
+  /** The real `SlotPool` as a reference for the law rule: `live` leases, then a `give` and a `take`. */
+  const poolReference = {
+    init: () => ({ live: 0 }),
+    step: (
+      { cap }: { cap: unknown },
+      st: { live: unknown },
+      { take, give }: { take: unknown; give: unknown },
+    ) => {
+      const pool = new SlotPool({ path: ":memory:", cap: Number(cap), ttlMs: ttl });
+      try {
+        for (let i = 0; i < Number(st.live); i += 1) {
+          // A `give` is the oldest lease's heartbeat stopping: it is reclaimed at `now`.
+          const beat = give && i === 0 ? now - ttl : now;
+          pool.take(`l${i}`, H2, "worker", beat);
+        }
+        if (take) pool.take("new", H1, "worker", now);
+        return { live: pool.live(now) };
+      } finally {
+        pool.close();
+      }
+    },
+  };
+
   test("conformance: SlotPool steps like laws/slots.laws.ts `real` (give = a lease whose heartbeat stopped)", () => {
-    const ttl = 1000;
-    const now = 5000;
-    const agreement = slotsLaw.real.compare(
-      {
-        init: () => ({ live: 0 }),
-        step: ({ cap }, st, { take, give }) => {
-          const pool = new SlotPool({ path: ":memory:", cap: Number(cap), ttlMs: ttl });
-          try {
-            for (let i = 0; i < Number(st.live); i += 1) {
-              // A `give` is the oldest lease's heartbeat stopping: it is reclaimed at `now`.
-              const beat = give && i === 0 ? now - ttl : now;
-              pool.take(`l${i}`, H2, "worker", beat);
-            }
-            if (take) pool.take("new", H1, "worker", now);
-            return { live: pool.live(now) };
-          } finally {
-            pool.close();
-          }
-        },
-      },
-      { trials: 300, depth: 6, bound: 6 },
-    );
+    const agreement = slotsLaw.real.compare(poolReference, { trials: 300, depth: 6, bound: 6 });
     expect(agreement.failure).toBeUndefined();
     expect(agreement.checked).toBeGreaterThan(0);
+  });
+
+  test("conformance can fail: the same SlotPool disagrees with the law file's unchecked mutant", () => {
+    const agreement = slotsLaw.mutant.compare(poolReference, { trials: 300, depth: 6, bound: 6 });
+    expect(agreement.failure).toBeDefined();
   });
 });
 
