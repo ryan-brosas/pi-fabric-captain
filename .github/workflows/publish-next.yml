@@ -1,0 +1,92 @@
+name: publish next
+
+# After CI passes on a merge to main: a GitHub pre-release with the npm tarball and notes from the
+# merged PRs, announced in Discussions. Stable releases stay manual (release.yml, on a vX.Y.Z tag).
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-next
+  cancel-in-progress: false
+
+jobs:
+  prerelease:
+    name: pre-release and announce
+    # event == push keeps out pull requests whose head branch is also named main.
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      discussions: write
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A commit that has a release, or sits behind one, gets none. Notes add up, so its PRs show in the next one.
+      - name: Skip a commit at or behind a release
+        id: seen
+        run: |
+          for t in $(git tag --list 'v*'); do
+            if git merge-base --is-ancestor "$SHA" "$t"; then
+              echo "Already released in $t"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done
+
+      - uses: oven-sh/setup-bun@v2
+        if: steps.seen.outputs.skip != 'true'
+        with:
+          bun-version: 1.4.0
+
+      - uses: actions/setup-node@v6
+        if: steps.seen.outputs.skip != 'true'
+        with:
+          node-version: "24"
+
+      - name: Build
+        if: steps.seen.outputs.skip != 'true'
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Pick the version
+        id: version
+        if: steps.seen.outputs.skip != 'true'
+        run: node .github/scripts/next-version.mjs >> "$GITHUB_OUTPUT"
+
+      - name: Pack
+        if: steps.seen.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          npm version --no-git-tag-version "$VERSION"
+          npm pack
+
+      - name: Pre-release and announce
+        if: steps.seen.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+        run: |
+          start=()
+          if [ -n "$PREVIOUS" ]; then start=(--notes-start-tag "$PREVIOUS"); fi
+          gh release create "v$VERSION" "pi-fabric-captain-$VERSION.tgz" \
+            --target "$SHA" \
+            --prerelease \
+            --title "v$VERSION" \
+            --generate-notes "${start[@]}" \
+            --discussion-category Announcements

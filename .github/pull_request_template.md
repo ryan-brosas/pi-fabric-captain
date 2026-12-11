@@ -1,3 +1,5 @@
+<!-- Label the PR enhancement, bug or documentation: release notes group by label. -->
+
 ## Why
 
 <!-- State the user goal and the smallest fix that fits. -->
