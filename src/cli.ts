@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
+import { runCommand } from "./captain/service/exec.js";
+import { defaultServicePaths } from "./captain/service/paths.js";
+import { type StartDeps, startMission } from "./captain/service/start.js";
 import { HcWorkerHost } from "./captain/step/hc-host.js";
 import { runMission } from "./captain/step/runner.js";
 import type { TokenSource } from "./captain/step/tokens.js";
@@ -9,7 +13,8 @@ import type { AppliedEffect, WorkerHost } from "./captain/step/types.js";
 import { CaptainStore } from "./captain/store.js";
 import { CliHerdrClient } from "./herdr/hc-client.js";
 
-const USAGE = "usage: pi-fabric-captain run <repo> <slug> [--interval <seconds>]";
+const USAGE =
+  "usage: pi-fabric-captain run <repo> <slug> [--interval <seconds>]\n       pi-fabric-captain start <repo> <slug> [--yes]";
 
 export interface CliDeps {
   /** Default: `hc` through `CliHerdrClient`. */
@@ -19,6 +24,47 @@ export interface CliDeps {
   wait?: (ms: number) => Promise<void>;
   /** Where worker tokens are read. Default: none. */
   tokenSources?: readonly TokenSource[];
+  /** Overrides for `start`; tests point every path at a temp dir and stub systemd. */
+  start?: Partial<StartDeps>;
+}
+
+/** Asks one yes/no question on the terminal. */
+async function askTty(question: string): Promise<boolean> {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return /^y(es)?$/i.test((await rl.question(question)).trim());
+  } finally {
+    rl.close();
+  }
+}
+
+/** `start <repo> <slug> [--yes]`: pre-flight, then install and start the repo's unit. */
+async function start(
+  args: readonly string[],
+  deps: CliDeps,
+  out: (l: string) => void,
+  err: (l: string) => void,
+) {
+  const [repo, slug, ...rest] = args;
+  if (!repo || !slug || rest.some((a) => a !== "--yes")) {
+    err(USAGE);
+    return 2;
+  }
+  const interactive = process.stdin.isTTY && process.stdout.isTTY;
+  const result = await startMission(repo, slug, {
+    paths: defaultServicePaths(),
+    run: runCommand,
+    platform: process.platform,
+    searchPath: process.env.PATH ?? "",
+    packageRoot: path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."),
+    yes: rest.includes("--yes"),
+    confirm: interactive ? askTty : undefined,
+    out,
+    err,
+    now: Date.now,
+    ...deps.start,
+  });
+  return result.code;
 }
 
 /** One short line for an applied effect: step, kind, slice, then what happened. */
@@ -42,6 +88,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
   const out = deps.out ?? ((line: string) => console.log(line));
   const err = deps.err ?? ((line: string) => console.error(line));
   const [cmd, repo, slug, ...rest] = argv;
+  if (cmd === "start") return start(argv.slice(1), deps, out, err);
   const seconds = rest.length === 0 ? 5 : rest.length === 2 && rest[0] === "--interval" ? Number(rest[1]) : 0;
   const intervalMs = seconds * 1000;
   if (cmd !== "run" || !repo || !slug || !(intervalMs > 0)) {

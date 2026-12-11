@@ -1,0 +1,110 @@
+import path from "node:path";
+import { meters } from "../caps.js";
+import { parseGitVersion } from "../git-refinery.js";
+import { capsSet } from "../kernel.js";
+import type { MissionRecord, SliceRecord } from "../types.js";
+import { isBelow, isWithin, realish } from "./paths.js";
+import type { Refusal } from "./types.js";
+
+/** The first dependency cycle found, as slice ids ending where it started, or null. */
+export function findCycle(slices: readonly Pick<SliceRecord, "id" | "dependsOn">[]): string[] | null {
+  const deps = new Map(slices.map((s) => [s.id, s.dependsOn]));
+  const state = new Map<string, "open" | "done">();
+  const stack: string[] = [];
+  const visit = (id: string): string[] | null => {
+    if (state.get(id) === "done") return null;
+    if (state.get(id) === "open") return [...stack.slice(stack.indexOf(id)), id];
+    state.set(id, "open");
+    stack.push(id);
+    for (const dep of deps.get(id) ?? []) {
+      if (!deps.has(dep)) continue;
+      const cycle = visit(dep);
+      if (cycle) return cycle;
+    }
+    stack.pop();
+    state.set(id, "done");
+    return null;
+  };
+  for (const s of slices) {
+    const cycle = visit(s.id);
+    if (cycle) return cycle;
+  }
+  return null;
+}
+
+/** The plan rules: no cycle, no unknown dependency, every slice scoped, token and minute caps set. */
+export function checkPlan(mission: MissionRecord, slices: readonly SliceRecord[]): Refusal[] {
+  const out: Refusal[] = [];
+  const cycle = findCycle(slices);
+  if (cycle)
+    out.push({ rule: "cyclic-graph", reason: `slice dependencies form a cycle: ${cycle.join(" -> ")}` });
+  const ids = new Set(slices.map((s) => s.id));
+  for (const s of slices) {
+    for (const dep of s.dependsOn) {
+      if (!ids.has(dep))
+        out.push({ rule: "unknown-dependency", reason: `slice ${s.id} depends on unknown slice ${dep}` });
+    }
+    if (!s.scopeGlobs.some((g) => g.trim() !== ""))
+      out.push({ rule: "slice-without-scope", reason: `slice ${s.id} has no file scope` });
+  }
+  const m = meters(mission);
+  if (!capsSet(m.tokens, m.minutes)) {
+    const show = (v: number | null) => (v === null ? "unset" : String(v));
+    out.push({
+      rule: "caps-unset",
+      reason: `mission ${mission.slug} needs a token cap and a minute cap (tokens: ${show(mission.caps.tokens)}, minutes: ${show(mission.caps.minutes)})`,
+    });
+  }
+  return out;
+}
+
+/** ADR 0005: v0.2 runs as a systemd user unit, so it starts only on Linux. */
+export function checkPlatform(platform: NodeJS.Platform): Refusal[] {
+  return platform === "linux"
+    ? []
+    : [
+        {
+          rule: "not-linux",
+          reason: `Captain runs as a systemd user unit and needs Linux; this is ${platform}`,
+        },
+      ];
+}
+
+/** Patch-ids count whitespace and file modes only from git 2.41, so reviews need that git in the unit. */
+export function checkGit(versionText: string): Refusal[] {
+  const v = parseGitVersion(versionText);
+  if (v && (v[0] > 2 || (v[0] === 2 && v[1] >= 41))) return [];
+  return [
+    {
+      rule: "old-git",
+      reason: `the unit's git must be 2.41 or later (patch-ids count file modes); found "${versionText.trim()}"`,
+    },
+  ];
+}
+
+/** The unit must not run code from inside the mission's repo, which its own workers change. */
+export function checkUnitCode(repoRoot: string, code: readonly { label: string; path: string }[]): Refusal[] {
+  return code
+    .filter((c) => isWithin(c.path, repoRoot))
+    .map((c) => ({
+      rule: "unit-code-in-repo" as const,
+      reason: `${c.label} ${c.path} is inside the mission repo ${repoRoot}`,
+    }));
+}
+
+/** Captain writes only under `.pi/captains/<slug>`: the drive, its integration worktree, every slice worktree. */
+export function checkDrivePaths(mission: MissionRecord, slices: readonly SliceRecord[]): Refusal[] {
+  const drive = path.join(mission.repoRoot, ".pi", "captains", mission.slug);
+  const outside = (what: string, p: string): Refusal => ({
+    rule: "path-outside-drive",
+    reason: `${what} ${p} is not under ${drive}`,
+  });
+  const out: Refusal[] = [];
+  if (realish(mission.driveDir) !== realish(drive)) out.push(outside("driveDir", mission.driveDir));
+  if (!isBelow(mission.integrationDir, drive)) out.push(outside("integrationDir", mission.integrationDir));
+  for (const s of slices) {
+    if (s.worktreePath && !isBelow(s.worktreePath, drive))
+      out.push(outside(`slice ${s.id} worktree`, s.worktreePath));
+  }
+  return out;
+}
