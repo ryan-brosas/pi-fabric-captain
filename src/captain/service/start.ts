@@ -44,6 +44,8 @@ export interface StartDeps {
   packageRoot: string;
   /** `--yes`: install a new or changed unit without asking. */
   yes: boolean;
+  /** How `yes` is spelled in a not-confirmed refusal. Default: `--yes` (the CLI). */
+  yesName?: string;
   /** Asks on a terminal; absent when the shell is non-interactive. */
   confirm?: (question: string) => Promise<boolean>;
   out: (line: string) => void;
@@ -275,7 +277,7 @@ async function confirmChanges(run: StartRun, u: UnitPlan, leaveMoves: boolean): 
   const what = u.changed ? "install this unit" : "move half-made worktrees";
   const reason = deps.confirm
     ? "you did not confirm; nothing was changed"
-    : `a non-interactive start needs --yes to ${what}`;
+    : `a non-interactive start needs ${deps.yesName ?? "--yes"} to ${what}`;
   return refuse(run, [{ rule: "not-confirmed", reason }]);
 }
 
