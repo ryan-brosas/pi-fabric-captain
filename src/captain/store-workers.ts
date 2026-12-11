@@ -11,6 +11,8 @@ export interface AddWorkerInput {
   /** Leave null to record the worker before its host starts it. */
   terminal?: string | null;
   reportPath: string;
+  /** SHA-256 (hex) of the worker's report token. */
+  tokenHash?: string | null;
   patchId?: string | null;
   startedAt: number;
 }
@@ -42,8 +44,8 @@ export class WorkerTable {
     this.db
       .prepare(
         `INSERT INTO workers (
-          id, mission_slug, slice_id, role, terminal, report_path, patch_id, started_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, mission_slug, slice_id, role, terminal, report_path, token_hash, patch_id, started_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.id,
@@ -52,6 +54,7 @@ export class WorkerTable {
         input.role,
         input.terminal ?? null,
         input.reportPath,
+        input.tokenHash ?? null,
         input.patchId ?? null,
         this.wholeNumber("worker.startedAt", input.startedAt),
       );

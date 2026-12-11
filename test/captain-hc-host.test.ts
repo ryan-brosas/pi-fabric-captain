@@ -5,7 +5,7 @@ import path from "node:path";
 import { HcWorkerHost } from "../src/captain/step/hc-host.js";
 import type { WorkerStartRequest } from "../src/captain/step/types.js";
 import type { HerdrClient, HerdrRunOptions, HerdrRunResult, HerdrTerminalInfo } from "../src/herdr/types.js";
-import { worker } from "./step-fixtures.js";
+import { TEST_TOKEN, worker } from "./step-fixtures.js";
 
 const unused = async (): Promise<never> => {
   throw new Error("not used by the hc host");
@@ -47,8 +47,11 @@ class FakeHerdrClient implements HerdrClient {
     return [...this.terminals.values()].filter((t) => want.every(([k, v]) => t.labels[k] === v));
   }
 
+  /** What `read` returns as the terminal's screen. */
+  screen = "screen tail";
+
   async read(): Promise<string> {
-    return "screen tail";
+    return this.screen;
   }
 
   async kill(target: string): Promise<void> {
@@ -78,7 +81,7 @@ function setup() {
   const report = (id: string, body?: Record<string, unknown>): string => {
     const file = path.join(dir, id, "report.json");
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    if (body) fs.writeFileSync(file, JSON.stringify(body));
+    if (body) fs.writeFileSync(file, JSON.stringify({ token: TEST_TOKEN, ...body }));
     return file;
   };
   return { client, host, report };
@@ -274,6 +277,53 @@ describe("hc worker host", () => {
     expect(obs[1]).toMatchObject({ workerId: "w2", state: "settled", outcome: "failed", verdict: null });
   });
 
+  test("a worker that settles at OSC error or blocked is killed before it settles; a failed kill leaves it running", async () => {
+    const { client, host, report } = setup();
+    client.add("err", { status: "error" });
+    client.add("asks", { status: "blocked" });
+    const ws = [
+      worker("w1", "a", "builder", null, { terminal: "err", reportPath: report("w1") }),
+      worker("w2", "a", "builder", null, { terminal: "asks", reportPath: report("w2") }),
+    ];
+    expect((await host.observe(ws)).map((o) => o.state)).toEqual(["settled", "settled"]);
+    expect(client.killed).toEqual(["err", "asks"]);
+    client.add("stuck", { status: "error" });
+    client.kill = async () => {
+      throw new Error("hc kill failed: timeout");
+    };
+    const stuck = worker("w3", "a", "builder", null, { terminal: "stuck", reportPath: report("w3") });
+    expect(await host.observe([stuck])).toEqual([{ workerId: "w3", state: "running" }]);
+  });
+
+  test("a report.json with another worker's token settles failed as not this worker's", async () => {
+    const { client, host, report } = setup();
+    client.add("idle", { status: "idle" });
+    const file = report("w1", { status: "completed", verdict: "pass" });
+    fs.writeFileSync(file, JSON.stringify({ token: "f".repeat(64), status: "completed", verdict: "pass" }));
+    const [obs] = await host.observe([
+      worker("w1", "a", "reviewer", "p1", { terminal: "idle", reportPath: file }),
+    ]);
+    expect(obs).toEqual({
+      workerId: "w1",
+      state: "settled",
+      outcome: "failed",
+      verdict: null,
+      summary: "report.json is not this worker's: its token is missing or wrong",
+    });
+  });
+
+  test("observe throws an error that isn't an hc call failure instead of reading it as running", async () => {
+    const { client, host, report } = setup();
+    client.get = async () =>
+      ({
+        get state(): never {
+          throw new TypeError("bug in the host");
+        },
+      }) as unknown as HerdrTerminalInfo;
+    const w = worker("w1", "a", "builder", null, { terminal: "t", reportPath: report("w1") });
+    await expect(host.observe([w])).rejects.toThrow("bug in the host");
+  });
+
   test("stop kills that terminal only, and a gone or ended terminal stops quietly", async () => {
     const { client, host } = setup();
     client.add("live");
@@ -298,5 +348,133 @@ describe("hc worker host", () => {
       throw new Error("hc kill failed: timeout");
     };
     await expect(host.stop("stuck")).rejects.toThrow("timeout");
+  });
+});
+
+describe("screen text a worker leaves behind", () => {
+  test("screen text is cleaned before it becomes a summary: the token is redacted and at most 1200 characters stay", async () => {
+    const { client, host, report } = setup();
+    client.add("ended", { state: "exited", exitCode: 1 });
+    const half = TEST_TOKEN.slice(0, 32);
+    client.screen = [
+      "x".repeat(5_000),
+      `Write a compact JSON file with shape: {"token":"${TEST_TOKEN}","status":"completed"}`,
+      `wrapped: ${TEST_TOKEN.slice(0, 40)}`,
+      `${TEST_TOKEN.slice(40)} and bare ${TEST_TOKEN}`,
+      'echo {"token": "not-hex-secret"}',
+      "the end",
+    ].join("\n");
+    const [obs] = await host.observe([
+      worker("w1", "a", "builder", null, { terminal: "ended", reportPath: report("w1") }),
+    ]);
+    expect(obs).toMatchObject({ state: "settled", outcome: "failed" });
+    const summary = obs?.state === "settled" ? obs.summary : "";
+    expect(summary).toStartWith("Ended without report.json: ");
+    expect(summary).toEndWith("the end");
+    expect(summary).toContain('"token":"[redacted]"');
+    expect(summary.includes(TEST_TOKEN) || summary.includes(half)).toBe(false);
+    expect(summary).not.toContain("not-hex-secret");
+    expect(summary.length).toBeLessThanOrEqual("Ended without report.json: ".length + 1200);
+  });
+
+  const HEX_RUN = /[0-9a-fA-F]{6,}/;
+  const ended = async (screen: string, token?: string) => {
+    const { client, host, report } = setup();
+    await host.start({ ...request, token });
+    client.add("ended", { state: "exited", exitCode: 1 });
+    client.screen = screen;
+    const [obs] = await host.observe([
+      worker("w1", "a", "builder", null, { terminal: "ended", reportPath: report("w1") }),
+    ]);
+    return obs?.state === "settled" ? obs.summary : "";
+  };
+
+  test("the worker's exact token is redacted from its screen even when a 20-column wrap splits it into short pieces or a bold ANSI code sits inside it", async () => {
+    const line = `Write: {"token":"${TEST_TOKEN}","status":"completed"}`;
+    const wrapped = (line.match(/.{1,20}/g) ?? []).join("\n");
+    const bold = `bare ${TEST_TOKEN.slice(0, 20)}\x1b[1m${TEST_TOKEN.slice(20)}\x1b[0m done`;
+    const summary = await ended(`${wrapped}\n${bold}\nthe end`, TEST_TOKEN);
+    expect(summary).toEndWith("the end");
+    expect(summary).not.toContain("\x1b");
+    expect(summary.replace(/\s/g, "")).not.toContain(TEST_TOKEN);
+    expect(summary).not.toMatch(HEX_RUN);
+    expect(summary).toContain("bare [redacted] done");
+  });
+
+  test("without the exact token, ANSI is stripped before the hex rule, and a single-quoted 'token' value is redacted", async () => {
+    const screen = [
+      `bold ${TEST_TOKEN.slice(0, 20)}\x1b[1m${TEST_TOKEN.slice(20)}\x1b[0m`,
+      "echo {'token': 'not-hex-secret'}",
+      "the end",
+    ].join("\n");
+    const summary = await ended(screen);
+    expect(summary).not.toMatch(HEX_RUN);
+    expect(summary).toContain("bold [redacted]");
+    expect(summary).toContain("'token':'[redacted]'");
+    expect(summary).not.toContain("not-hex-secret");
+  });
+
+  test("an OSC escape is stripped whole, title text included, so a token split by OSC titles into short pieces is still redacted", async () => {
+    const osc = "\x1b]0;pane title\x07";
+    const screen = `seen ${TEST_TOKEN.slice(0, 20)}${osc}${TEST_TOKEN.slice(20, 40)}\x1b]2;t\x1b\\${TEST_TOKEN.slice(40)} done`;
+    const summary = await ended(screen, TEST_TOKEN);
+    expect(summary).toEndWith("seen [redacted] done");
+    expect(summary).not.toContain("pane title");
+  });
+
+  test("a token wrapped with JSON-escaped \\u000a, \\u000d or \\f breaks (as text) is still redacted", async () => {
+    const t = TEST_TOKEN;
+    const screen = `seen ${t.slice(0, 20)}\\u000a${t.slice(20, 40)}\\u000D\\u000a${t.slice(40, 55)}\\f${t.slice(55)} done`;
+    const summary = await ended(screen, TEST_TOKEN);
+    expect(summary).toEndWith("seen [redacted] done");
+    expect(summary).not.toContain(t.slice(0, 20));
+  });
+
+  test("a token right at the 1200-character edge is redacted before the screen is cut, so no piece of it stays", async () => {
+    const screen = `${"x".repeat(3_000)}\n${TEST_TOKEN}${"y".repeat(1200 - 20)}`;
+    const summary = await ended(screen);
+    expect(summary).not.toMatch(HEX_RUN);
+    expect(summary).toContain("[redacted]yyy");
+  });
+
+  test("report.json summary, output and blocked reason are redacted too: a worker that echoes its prompt there leaves no token", async () => {
+    const { client, host, report } = setup();
+    await host.start({ ...request, token: TEST_TOKEN });
+    client.add("t-done", { state: "exited", exitCode: 0 });
+    const wrapped = (TEST_TOKEN.match(/.{1,20}/g) ?? []).join("\n");
+    const failedReport = report("w1", { status: "failed", summary: `echo ${wrapped} {'token': 'sekrit'}` });
+    const outputOnly = report("w2", { status: "failed", output: `out ${TEST_TOKEN}` });
+    const blocked = report("w3", { status: "blocked", blockedReason: `why "token": "${TEST_TOKEN}"` });
+    const obs = await host.observe([
+      worker("w1", "a", "builder", null, { terminal: "t-done", reportPath: failedReport }),
+      worker("w2", "a", "builder", null, { terminal: "t-done", reportPath: outputOnly }),
+      worker("w3", "a", "builder", null, { terminal: "t-done", reportPath: blocked }),
+    ]);
+    const summaries = obs.map((o) => (o.state === "settled" ? o.summary : ""));
+    expect(summaries).toEqual([
+      "echo [redacted] {'token':'[redacted]'}",
+      "out [redacted]",
+      expect.stringContaining('why \\"token\\": \\"[redacted]\\"'),
+    ]);
+    for (const s of summaries) expect(s).not.toMatch(HEX_RUN);
+  });
+
+  test("a blocked reason gets the exact-token rule too: a token wrapped into short pieces, with no token key, is redacted, also inside report.json's JSON when it has no output", async () => {
+    const { client, host, report } = setup();
+    for (const id of ["w4", "w5"])
+      await host.start({ ...request, labels: { ...request.labels, worker: id }, token: TEST_TOKEN });
+    client.add("asks", { status: "blocked" });
+    client.add("t-done", { state: "exited", exitCode: 0 });
+    const wrapped = (TEST_TOKEN.match(/.{1,20}/g) ?? []).join("\n  ");
+    const asks = report("w4", { status: "blocked", blockedReason: `need ${wrapped} ok`, output: "out" });
+    const noOutput = report("w5", { status: "blocked", blockedReason: `need ${wrapped} ok` });
+    const obs = await host.observe([
+      worker("w4", "a", "builder", null, { terminal: "asks", reportPath: asks }),
+      worker("w5", "a", "builder", null, { terminal: "t-done", reportPath: noOutput }),
+    ]);
+    const [live, ended] = obs.map((o) => (o.state === "settled" ? o.summary : ""));
+    expect(live).toBe("need [redacted] ok");
+    expect(ended).toContain("need [redacted] ok");
+    for (const s of [live, ended]) expect(s).not.toContain(TEST_TOKEN.slice(0, 20));
   });
 });

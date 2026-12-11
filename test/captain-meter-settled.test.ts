@@ -77,14 +77,16 @@ describe("Captain caps metering, settled workers' seconds (Codex on PR #6)", () 
       clock.t += 60_000;
       await runStep(store, "m", opts);
       expect(seconds(store)).toBe(60);
-      const release = store.releaseSlice.bind(store);
+      // A failed builder now goes through `fail`, which escalates with no judge (4.2a): crash in that write,
+      // where the block's releaseSlice crashed before.
+      const escalate = store.failures.escalate.bind(store.failures);
       let crash = true;
-      store.releaseSlice = (...args: Parameters<CaptainStore["releaseSlice"]>) => {
+      store.failures.escalate = (...args: Parameters<CaptainStore["failures"]["escalate"]>) => {
         if (crash) {
           crash = false;
           throw new Error("crash after settle");
         }
-        return release(...args);
+        return escalate(...args);
       };
       clock.t += 270_000;
       await expect(runStep(store, "m", opts)).rejects.toThrow("crash after settle");
@@ -93,7 +95,8 @@ describe("Captain caps metering, settled workers' seconds (Codex on PR #6)", () 
       expect(seconds(store)).toBe(60);
       clock.t += 100_000;
       const next = await runStep(store, "m", opts);
-      expect(kinds(next)).toContain("block");
+      expect(kinds(next)).toContain("fail");
+      expect(store.getSlice("m", "s0")?.status).toBe("blocked");
       expect(meters(next)).toBe(1);
       expect(seconds(store)).toBe(330);
       expect(store.meter.charged("m")[id]).toEqual({ seconds: 330, tokens: 10 });

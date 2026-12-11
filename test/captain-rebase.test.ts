@@ -73,7 +73,7 @@ describe("Captain rebase path: decide and follow-ups", () => {
     const merge: Effect = { kind: "merge", sliceId: "a" };
     const rebase: Effect = { kind: "rebase", sliceId: "a" };
     expect(followUp(merge, { ok: false, reason: "conflict", conflictFiles: ["a/f"] })).toEqual([rebase]);
-    expect(followUp(merge, { ok: false, reason: "gate" })[0]?.kind).toBe("block");
+    expect(followUp(merge, { ok: false, reason: "gate" })[0]?.kind).toBe("escalate");
     expect(followUp(rebase, { ok: true, clean: true, rebuilds: 0 })).toEqual([
       { kind: "verify", sliceId: "a" },
     ]);

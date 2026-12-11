@@ -4,7 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import { SPAWN_FENCE_FILE } from "../herdr/spawn-fence.js";
 import { DEFAULT_CAPS, startRefusal } from "./caps.js";
 import { LENSES, MAX_NAT } from "./kernel.js";
-import { findScopeConflicts } from "./scope.js";
+import { doneSliceIds, findScopeConflicts } from "./scope.js";
+import { FailureTable } from "./store-failures.js";
 import { MeterTable } from "./store-meter.js";
 import { type RebaseEnd, RebaseTable } from "./store-rebases.js";
 import {
@@ -91,6 +92,8 @@ export class CaptainStore {
   readonly dbPath: string;
   private readonly db: DatabaseSync;
   private readonly workers: WorkerTable;
+  /** Retry, split, escalate and judge runs. Wrap writes in `transaction`, then `writeSnapshot`. */
+  readonly failures: FailureTable;
   readonly meter: MeterTable; // worker metering and cap pauses (4.3)
   private readonly rebases: RebaseTable;
 
@@ -115,6 +118,7 @@ export class CaptainStore {
       (slug, kind, payload, sliceId) => this.recordEvent(slug, kind, payload, sliceId),
       wholeNumber,
     );
+    this.failures = new FailureTable(this.db, this.recordEvent.bind(this), wholeNumber, this);
     this.meter = new MeterTable(this.db, {
       recordEvent: (slug, kind, payload) => this.recordEvent(slug, kind, payload),
       wholeNumber,
@@ -269,7 +273,7 @@ export class CaptainStore {
 
   listReadySlices(missionSlug: string): SliceRecord[] {
     const all = this.listSlices(missionSlug);
-    const doneIds = new Set(all.filter((s) => s.status === "integrated").map((s) => s.id));
+    const doneIds = doneSliceIds(all);
     const activeSlices = all.filter((s) => s.status === "in_progress");
     return all.filter((slice) => {
       if (slice.status !== "pending") return false;
@@ -324,7 +328,7 @@ export class CaptainStore {
       }
 
       const all = this.listSlices(missionSlug);
-      const doneIds = new Set(all.filter((s) => s.status === "integrated").map((s) => s.id));
+      const doneIds = doneSliceIds(all);
       const missingDeps = slice.dependsOn.filter((d) => !doneIds.has(d));
       if (missingDeps.length > 0) {
         this.db.exec("ROLLBACK");

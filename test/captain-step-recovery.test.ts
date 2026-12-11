@@ -39,7 +39,13 @@ describe("Captain step: each worker result is acted on once, even across a crash
 
       const next = await step();
       expect(next.applied.map((a) => a.effect)).toEqual([
-        { kind: "block", sliceId: "a", workerId: w.id, reason: "Builder failed: gave up" },
+        {
+          kind: "fail",
+          sliceId: "a",
+          workerId: w.id,
+          cause: { kind: "work" },
+          reason: "Builder failed: gave up",
+        },
       ]);
       expect(store.getSlice("m", "a")?.status).toBe("blocked");
       expect(store.listUnappliedWorkers("m")).toEqual([]);
@@ -78,7 +84,7 @@ describe("Captain step: each worker result is acted on once, even across a crash
       const rv = only(store.listUnsettledWorkers("m"));
       store.settleWorker(rv.id, { outcome: "completed", verdict: "fail", summary: "bug", endedAt: 2 });
 
-      expect(kinds(await step())).toEqual(["recordReview", "block"]);
+      expect(kinds(await step())).toEqual(["recordReview", "fail"]);
       const a = store.getSlice("m", "a");
       expect(a?.status).toBe("blocked");
       expect(a?.lastError).toBe("reviewer review did not pass: bug");
@@ -105,7 +111,7 @@ describe("Captain step: each worker result is acted on once, even across a crash
       expect(store.getSlice("m", "a")?.status).toBe("in_progress");
       expect(store.listUnappliedWorkers("m").map((x) => x.id)).toEqual([w.id]);
 
-      expect(kinds(await runStep(store, "m", { host, ...fast }))).toEqual(["block"]);
+      expect(kinds(await runStep(store, "m", { host, ...fast }))).toEqual(["fail"]);
       expect(store.getSlice("m", "a")?.lastError).toBe("Builder failed: gave up");
     }),
   );
@@ -160,7 +166,12 @@ describe("Captain step: each worker result is acted on once, even across a crash
           reportPath: "/nowhere/wr/report.json",
           recordedAt: 10,
         },
-        { kind: "block", sliceId: "b", reason: `reviewer review did not pass: reviewer ${outcome}: ran out` },
+        {
+          kind: "fail",
+          sliceId: "b",
+          cause: { kind: "review", lens: "reviewer" },
+          reason: `reviewer review did not pass: reviewer ${outcome}: ran out`,
+        },
       ]);
     }
   });
@@ -203,7 +214,7 @@ describe("Captain step: workers are tracked before they start", () => {
         ok: false,
         reason: "Start failed: host refused to start",
       });
-      expect(kinds(await runStep(store, "m", { host, ...fast }))).toEqual(["settle", "block"]);
+      expect(kinds(await runStep(store, "m", { host, ...fast }))).toEqual(["settle", "fail"]);
       expect(store.getSlice("m", "a")?.lastError).toBe("Builder failed: never started");
       expect(host.started).toEqual([]);
     }),
@@ -291,7 +302,7 @@ describe("Captain step: no hot loops", () => {
         maxSteps: 10,
         wait: async () => void waits++,
       });
-      expect(results.map(kinds)).toEqual([["claim", "prepare", "block", "startWorker"], []]);
+      expect(results.map(kinds)).toEqual([["claim", "prepare", "escalate", "startWorker"], []]);
       expect(store.getSlice("m", "a")?.status).toBe("blocked");
       expect(store.getSlice("m", "a")?.lastError).toStartWith("Worktree setup failed: ");
       expect([waits, host.started.length]).toEqual([0, 0]);
@@ -309,7 +320,7 @@ describe("Captain step: no hot loops", () => {
         fs.symlinkSync(away, path.join(drive, "worktrees"));
         const host = new FakeHost();
         const results = await runMission(store, "m", { host, ...fast, maxSteps: 10, wait: async () => {} });
-        expect(results.map(kinds)[0]?.slice(0, 3)).toEqual(["claim", "prepare", "block"]);
+        expect(results.map(kinds)[0]?.slice(0, 3)).toEqual(["claim", "prepare", "escalate"]);
         const a = store.getSlice("m", "a");
         expect(a?.status).toBe("blocked");
         expect(a?.lastError).toContain(`slice a worktree ${path.join(drive, "worktrees", "a")} resolves to`);
@@ -458,7 +469,7 @@ describe("Captain step: failed checks block", () => {
   );
 
   test(
-    "a refused merge blocks the slice and leaves the integration branch where it was",
+    "a merge its post-merge check reverts ends reverted, apart from a block, and the integration branch is back where it was",
     withRepo(async (repo, store) => {
       oneSlice(store);
       const host = new FakeHost();
@@ -469,8 +480,11 @@ describe("Captain step: failed checks block", () => {
         wait: async () => {},
       });
       const a = store.getSlice("m", "a");
-      expect(a?.status).toBe("blocked");
-      expect(a?.lastError).toStartWith("Merge refused: ");
+      expect(a?.status).toBe("reverted");
+      expect(a?.lastError).toStartWith("Post-merge check failed (false); auto-reverted ");
+      expect(store.failures.escalations("m").map((e) => [e.sliceId, e.trigger, e.status])).toEqual([
+        ["a", "revert", "reverted"],
+      ]);
       const merge = results.flatMap((r) => r.applied).find((x) => x.effect.kind === "merge");
       expect(merge?.result.ok).toBe(false);
       expect(git(repo, ["rev-parse", "captain/m/integration"])).toBe(git(repo, ["rev-parse", "main"]));

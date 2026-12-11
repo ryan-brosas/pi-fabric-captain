@@ -15,6 +15,7 @@ const SCHEMA_HASHES: Record<number, string> = {
   3: "f711c7ad5ee72ec883da77aec59e4d263177904b2482fb8ab5bf6bee3c27fb64",
   4: "c816f6f8a2767afac8c0c8f531c53f5cc8b7a02ff08c877a7a85b703aed586d6",
   5: "6e712ddf97a3b74a78add601b059000c516bc87690498951e0b73e37b7eec011",
+  6: "ce5479e15e993e81b260ba49f13894313b15b7deb42b3a9e61ef69246e94d1f3",
 };
 
 function withTemp<T>(fn: (repo: string) => T): T {
@@ -84,6 +85,20 @@ describe("Captain schema version guard", () => {
       v4.close();
       expect(() => new CaptainStore(repo)).toThrow(
         `${dbPath} has schema version 4, not ${SCHEMA_VERSION}. Captain v0.2 can't open it, and nothing migrates. Move it aside to start fresh.`,
+      );
+    });
+  });
+
+  test("schema guard: a version 5 database (4.3a to 4.5a, no judge_runs table) is refused with move-aside, not a missing-table crash", () => {
+    withTemp((repo) => {
+      const store = new CaptainStore(repo);
+      const dbPath = store.dbPath;
+      store.close();
+      const v5 = new DatabaseSync(dbPath);
+      v5.exec("DROP TABLE judge_runs; PRAGMA user_version = 5");
+      v5.close();
+      expect(() => new CaptainStore(repo)).toThrow(
+        `${dbPath} has schema version 5, not ${SCHEMA_VERSION}. Captain v0.2 can't open it, and nothing migrates. Move it aside to start fresh.`,
       );
     });
   });

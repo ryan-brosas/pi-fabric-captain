@@ -14,21 +14,25 @@ export type SettlementDecision =
 export function buildHerdrTaskPrompt(
   task: string,
   reportPath: string,
-  options?: { readOnly?: boolean; sliceId?: string; review?: boolean },
+  options?: { readOnly?: boolean; sliceId?: string; review?: boolean; token?: string },
 ): string {
   const verdictField = options?.review ? '"verdict":"pass"|"fail",' : "";
+  const tokenField = options?.token ? `"token":"${options.token}",` : "";
   const lines = [
     task.trim(),
     "",
     "---",
     "Captain completion receipt (required when you finish or get blocked):",
     `Write a compact JSON file to ${reportPath} with shape:`,
-    `{"status":"completed"|"failed"|"blocked",${verdictField}"summary":"<one line>","output":"<details or artifact paths>","files":["..."],"checks":[{"cmd":"...","exitCode":0}]}`,
+    `{${tokenField}"status":"completed"|"failed"|"blocked",${verdictField}"summary":"<one line>","output":"<details or artifact paths>","files":["..."],"checks":[{"cmd":"...","exitCode":0}]}`,
   ];
   if (options?.review) {
     lines.push(
       'Set "verdict" to "pass" only when the change is ready to merge as it is; otherwise "fail", with the findings in "summary" and "output". A receipt without a verdict counts as a fail.',
     );
+  }
+  if (options?.token) {
+    lines.push('Copy "token" exactly as given. A receipt without this token does not count.');
   }
   if (options?.readOnly) {
     lines.push("Read-only enforcement is active: do not modify, create, or delete repository files.");
@@ -40,14 +44,28 @@ export function buildHerdrTaskPrompt(
   return lines.join("\n");
 }
 
+/** The largest report.json read; a bigger one settles failed instead of being read. */
+export const MAX_HERDR_REPORT_BYTES = 1024 * 1024;
+
 export function readHerdrReport(reportPath: string): HerdrReportPayload | null {
   if (!fs.existsSync(reportPath)) return null;
   let raw: string;
   try {
+    const stat = fs.statSync(reportPath);
+    if (!stat.isFile() || stat.size > MAX_HERDR_REPORT_BYTES) {
+      const summary = `report.json is not a regular file of at most ${MAX_HERDR_REPORT_BYTES} bytes`;
+      return { status: "failed", summary, output: summary };
+    }
     raw = fs.readFileSync(reportPath, "utf8").trim();
   } catch {
     return null;
   }
+  return parseHerdrReport(raw);
+}
+
+/** Reads a report.json body. A body that isn't a JSON object reads as a completed report of that text. */
+export function parseHerdrReport(text: string): HerdrReportPayload | null {
+  const raw = text.trim();
   if (!raw) return null;
 
   try {

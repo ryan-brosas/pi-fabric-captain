@@ -16,7 +16,7 @@ import type {
 } from "./types.js";
 
 /** Bump on every schema change: nothing migrates while v0.2 is a pre-release (guard: test/captain-schema.test.ts). */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== "string" || !raw) return fallback;
@@ -163,6 +163,7 @@ function createSchema(db: DatabaseSync): void {
       role TEXT NOT NULL CHECK (role IN (${roles})),
       terminal TEXT,
       report_path TEXT NOT NULL,
+      token_hash TEXT,
       patch_id TEXT,
       started_at INTEGER NOT NULL,
       ended_at INTEGER,
@@ -175,6 +176,17 @@ function createSchema(db: DatabaseSync): void {
       FOREIGN KEY (mission_slug, slice_id) REFERENCES slices (mission_slug, id) ON DELETE CASCADE
     );
     CREATE INDEX workers_open ON workers (mission_slug, ended_at, applied_at);
+
+    CREATE TABLE judge_runs (
+      id TEXT PRIMARY KEY,
+      mission_slug TEXT NOT NULL REFERENCES missions(slug) ON DELETE CASCADE,
+      slice_id TEXT NOT NULL,
+      started_at INTEGER NOT NULL,
+      ended_at INTEGER NOT NULL,
+      answer TEXT NOT NULL CHECK (answer IN ('retry', 'split', 'escalate', 'malformed')),
+      tokens INTEGER NOT NULL DEFAULT 0,
+      error TEXT
+    );
 
     CREATE TABLE rebases (
       mission_slug TEXT NOT NULL,
@@ -266,6 +278,7 @@ export function rowToWorker(row: Record<string, unknown>): WorkerRecord {
     role: String(row.role) as WorkerRecord["role"],
     terminal: optStr(row.terminal),
     reportPath: String(row.report_path),
+    tokenHash: optStr(row.token_hash),
     patchId: optStr(row.patch_id),
     startedAt: Number(row.started_at),
     endedAt: optNum(row.ended_at),

@@ -1,5 +1,6 @@
 import { requiredLenses } from "../kernel.js";
-import { findScopeConflicts } from "../scope.js";
+import { LENS_TEMPLATES } from "../risk.js";
+import { doneSliceIds, findScopeConflicts } from "../scope.js";
 import type {
   ReviewVerdict,
   SliceRecord,
@@ -9,7 +10,7 @@ import type {
   WorkerRecord,
   WorkerVerdict,
 } from "../types.js";
-import { meterPhase } from "./meter.js";
+import { meterPhase, type StartGate } from "./meter.js";
 import { awaitingRebuild, holdingScope, rebaseFollowUp, rebaseMarked, rebasePhase } from "./rebase.js";
 import type { Effect, EffectResult, Snapshot } from "./types.js";
 
@@ -105,6 +106,12 @@ function outcomePhase(st: Step): void {
     const { worker } = o;
     const { id: workerId, sliceId } = worker;
     if (worker.role !== "builder") {
+      const now = st.status.get(sliceId);
+      if (now !== "completed") {
+        const reason = `Reviewer ${o.outcome}, but slice ${sliceId} is ${now ?? "gone"}`;
+        st.effects.push({ kind: "discard", sliceId, workerId, reason });
+        continue;
+      }
       const review: ReviewFact = {
         lens: worker.role,
         passed: reviewPassed(o.outcome, o.verdict),
@@ -133,24 +140,30 @@ function outcomePhase(st: Step): void {
       st.status.set(sliceId, "completed");
       st.effects.push({ kind: "complete", sliceId, workerId }, { kind: "verify", sliceId });
     } else {
+      // Placeholder: the slice leaves in_progress this step (pending, split or blocked); nothing else acts on it.
       st.status.set(sliceId, "blocked");
-      st.effects.push({ kind: "block", sliceId, workerId, reason: `Builder ${o.outcome}: ${o.summary}` });
+      const reason = `Builder ${o.outcome}: ${o.summary}`;
+      if (o.outcome === "blocked") {
+        st.effects.push({ kind: "escalate", sliceId, workerId, trigger: "worker-blocked", reason });
+      } else {
+        st.effects.push({ kind: "fail", sliceId, workerId, cause: { kind: "work" }, reason });
+      }
     }
   }
 }
 
 /**
- * Claims every ready pending slice: dependencies integrated, no scope overlap with an active slice or with
- * a completed slice whose rebase conflicted and may still get a rebuild, which takes the lease first.
+ * Claims every ready pending slice: dependencies done (`doneSliceIds`), no scope overlap with an active slice
+ * or with a completed slice whose rebase conflicted and may still get a rebuild, which takes the lease first.
  */
 function claimPhase(st: Step, holding: readonly SliceRecord[]): Set<string> {
   const claimed = new Set<string>();
   if (!st.canStart) return claimed;
-  const integrated = new Set(st.s.slices.filter((x) => x.status === "integrated").map((x) => x.id));
+  const done = doneSliceIds(st.s.slices);
   const active: SliceRecord[] = [...st.s.slices.filter((x) => x.status === "in_progress"), ...holding];
   for (const slice of st.s.slices) {
     if (slice.status !== "pending") continue;
-    if (!slice.dependsOn.every((d) => integrated.has(d))) continue;
+    if (!slice.dependsOn.every((d) => done.has(d))) continue;
     if (findScopeConflicts(slice.scopeGlobs, active).length > 0) continue;
     st.effects.push({ kind: "claim", sliceId: slice.id });
     st.status.set(slice.id, "in_progress");
@@ -192,7 +205,12 @@ function reviewPhase(st: Step): string[] {
       continue;
     }
     if (!receipt.passed) {
-      st.effects.push({ kind: "block", sliceId: slice.id, reason: verifyFailure(receipt) });
+      st.effects.push({
+        kind: "fail",
+        sliceId: slice.id,
+        cause: { kind: "work" },
+        reason: verifyFailure(receipt),
+      });
       continue;
     }
     const current = receipt.patchId;
@@ -203,12 +221,25 @@ function reviewPhase(st: Step): string[] {
     const failed = reviews.find((r) => !r.passed);
     if (failed) {
       const reason = `${failed.lens} review did not pass: ${failed.findings}`;
-      st.effects.push({ kind: "block", sliceId: slice.id, reason });
+      st.effects.push({
+        kind: "fail",
+        sliceId: slice.id,
+        cause: { kind: "review", lens: failed.lens },
+        reason,
+      });
       continue;
     }
     const missing = required.filter((lens) => !reviews.some((r) => r.lens === lens && r.passed));
     if (missing.length === 0) {
       ready.push(slice.id);
+      continue;
+    }
+    const templates = st.s.templates;
+    const absent = templates ? missing.filter((l) => !templates.includes(LENS_TEMPLATES[l].template)) : [];
+    if (absent.length > 0) {
+      const names = absent.map((l) => `${l} (template ${LENS_TEMPLATES[l].template})`).join(", ");
+      const reason = `No template for required lens: ${names}`;
+      st.effects.push({ kind: "escalate", sliceId: slice.id, trigger: "template", reason });
       continue;
     }
     if (!st.canStart) continue;
@@ -256,6 +287,11 @@ function toOutcome(worker: WorkerRecord): Outcome[] {
  * `kernel.requiredLenses`; the merge effect goes through the refinery's `kernel.mayMerge`.
  */
 export function decide(s: Snapshot): Effect[] {
+  return decideStep(s).effects;
+}
+
+/** `decide`, plus the meter phase's start gate, which a judge started by a `fail` effect also obeys. */
+export function decideStep(s: Snapshot): { effects: Effect[]; gate: StartGate } {
   const st: Step = {
     s,
     effects: [],
@@ -277,22 +313,37 @@ export function decide(s: Snapshot): Effect[] {
   buildPhase(st, claimed);
   st.rebasing = rebasePhase(s, st.effects);
   mergePhase(st, reviewPhase(st), awaitingRebuild(s));
-  return st.effects;
+  return {
+    effects: st.effects,
+    gate: { canStart: gate.canStart, startRefusal: gate.startRefusal, spend: gate.spend },
+  };
 }
 
-/** Effects that follow from an applied effect's result: a refused merge, a failed worktree or a verify that can't run blocks. */
+/**
+ * Effects that follow from an applied effect's result: a refused merge, a failed worktree or a verify
+ * that can't run escalates. A merge reverted by its post-merge check stays `reverted`, apart from a block.
+ */
 export function followUp(effect: Effect, result: EffectResult): Effect[] {
   const rebase = rebaseFollowUp(effect, result);
   if (rebase) return rebase;
-  if (result.ok) return [];
+  // A pause has no slice; nothing follows from it.
+  if (result.ok || !("sliceId" in effect)) return [];
+  const sliceId = effect.sliceId;
   if (effect.kind === "merge") {
-    return [{ kind: "block", sliceId: effect.sliceId, reason: `Merge refused: ${result.reason}` }];
+    if (result.reverted === true) {
+      return [{ kind: "escalate", sliceId, trigger: "revert", status: "reverted", reason: result.reason }];
+    }
+    return [{ kind: "escalate", sliceId, trigger: "merge", reason: `Merge refused: ${result.reason}` }];
   }
   if (effect.kind === "prepare") {
-    return [{ kind: "block", sliceId: effect.sliceId, reason: `Worktree setup failed: ${result.reason}` }];
+    return [
+      { kind: "escalate", sliceId, trigger: "setup", reason: `Worktree setup failed: ${result.reason}` },
+    ];
   }
   if (effect.kind === "verify") {
-    return [{ kind: "block", sliceId: effect.sliceId, reason: `Verify could not run: ${result.reason}` }];
+    return [
+      { kind: "escalate", sliceId, trigger: "setup", reason: `Verify could not run: ${result.reason}` },
+    ];
   }
   return [];
 }

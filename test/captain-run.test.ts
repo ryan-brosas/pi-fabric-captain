@@ -105,7 +105,7 @@ describe("pi-fabric-captain run", () => {
       });
       expect(code).toBe(1);
       expect(lines).toContain("blocked b: Builder failed: b failed");
-      expect(lines.some((l) => /^step \d+ block b/.test(l))).toBe(true);
+      expect(lines.some((l) => /^step \d+ fail b/.test(l))).toBe(true);
     }),
   );
 

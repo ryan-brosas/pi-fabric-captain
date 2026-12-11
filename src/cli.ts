@@ -3,12 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
+import { sliceOutcomes } from "./captain/scope.js";
 import { runCommand } from "./captain/service/exec.js";
 import { defaultServicePaths } from "./captain/service/paths.js";
 import { checkEnvFile } from "./captain/service/preflight.js";
 import { type StartDeps, startMission } from "./captain/service/start.js";
 import { RUN_EXIT } from "./captain/service/types.js";
 import { HcWorkerHost } from "./captain/step/hc-host.js";
+import { type JudgeHost, PiFabricJudgeHost } from "./captain/step/judge.js";
 import { runMission } from "./captain/step/runner.js";
 import type { TokenSource } from "./captain/step/tokens.js";
 import type { AppliedEffect, WorkerHost } from "./captain/step/types.js";
@@ -21,6 +23,8 @@ const USAGE =
 export interface CliDeps {
   /** Default: `hc` through `CliHerdrClient`. */
   host?: WorkerHost;
+  /** Default: `pi-fabric -p --mode json`, but only with the default host. */
+  judge?: JudgeHost;
   out?: (line: string) => void;
   err?: (line: string) => void;
   wait?: (ms: number) => Promise<void>;
@@ -31,6 +35,14 @@ export interface CliDeps {
   start?: Partial<StartDeps>;
   /** The env file `run` re-checks at boot when no `--env-file` is given. Default: `defaultServicePaths().envFile`. */
   envFile?: string;
+}
+
+/**
+ * The judge `run` hands to `runMission`: `PiFabricJudgeHost` with the default worker host. A caller that
+ * brings its own worker host brings its own judge, or none, so its failures escalate.
+ */
+export function judgeFor(deps: Pick<CliDeps, "host" | "judge">): JudgeHost | undefined {
+  return deps.host ? deps.judge : (deps.judge ?? new PiFabricJudgeHost());
 }
 
 interface RunArgs {
@@ -110,14 +122,23 @@ export function formatEffect(step: number, { effect, result }: AppliedEffect): s
   if (effect.kind === "settle")
     parts.push(effect.verdict ? `${effect.outcome}/${effect.verdict}` : effect.outcome);
   if ("workerId" in effect && effect.workerId) parts.push(effect.workerId.slice(0, 8));
-  if (effect.kind === "block" || effect.kind === "pause") parts.push(`(${effect.reason})`);
+  if (
+    effect.kind === "block" ||
+    effect.kind === "fail" ||
+    effect.kind === "escalate" ||
+    effect.kind === "pause"
+  ) {
+    parts.push(`(${effect.reason})`);
+  }
+  if (effect.kind === "fail" && result.ok && typeof result.next === "string") parts.push(`-> ${result.next}`);
   parts.push(result.ok ? "ok" : `refused: ${result.reason}`);
   return parts.join(" ");
 }
 
 /**
  * `run <repo> <slug>`: steps the mission in the foreground until it has nothing left to do.
- * Returns `RUN_EXIT`: 0 when every slice merged, 1 when any slice ends blocked or unmerged, 2 on a usage
+ * Returns `RUN_EXIT`: 0 when every slice is done (merged, or split with
+ * every part merged), 1 when any slice ends blocked or unmerged, 2 on a usage
  * or run error, 3 when the mission ends paused (4.3 caps) with slices unmerged. The unit restarts on 2 and
  * on signals, not on 1 or 3: a restart would only find the same blocked slice or paused mission.
  * A foreground run (outside the unit) is blocked too, with `RUN_EXIT.blocked`, by an env file that sets
@@ -150,6 +171,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     const host = deps.host ?? new HcWorkerHost({ client: new CliHerdrClient() });
     await runMission(store, slug, {
       host,
+      judge: judgeFor(deps),
       intervalMs,
       wait: deps.wait,
       tokenSources: deps.tokenSources,
@@ -162,9 +184,14 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     const counts = new Map<string, number>();
     for (const s of slices) counts.set(s.status, (counts.get(s.status) ?? 0) + 1);
     out(`mission ${slug}: ${[...counts].map(([status, n]) => `${n} ${status}`).join(", ") || "no slices"}`);
-    const unmerged = slices.filter((s) => s.status !== "integrated");
+    const outcome = sliceOutcomes(slices);
+    for (const s of slices.filter((x) => x.status === "split")) {
+      const parts = slices.filter((x) => x.parentSliceId === s.id).map((x) => `${x.id} ${x.status}`);
+      out(`split ${s.id} (${outcome.get(s.id)}): ${parts.join(", ") || "no parts"}`);
+    }
+    const unmerged = slices.filter((s) => s.status !== "split" && outcome.get(s.id) !== "done");
     for (const s of unmerged) out(`${s.status} ${s.id}: ${s.lastError ?? "no reason recorded"}`);
-    if (unmerged.length === 0) return RUN_EXIT.merged;
+    if (slices.every((s) => outcome.get(s.id) === "done")) return RUN_EXIT.merged;
     if (store.getMission(slug)?.status !== "paused") return RUN_EXIT.blocked;
     out(`paused ${slug}: ${store.meter.lastPause(slug)?.reason ?? "no reason recorded"}`);
     return RUN_EXIT.paused;

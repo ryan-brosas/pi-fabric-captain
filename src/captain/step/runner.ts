@@ -7,15 +7,20 @@ import { integrateSlice, prepareSliceWorktree, verifySlice } from "../git-refine
 import { LENS_TEMPLATES } from "../risk.js";
 import type { CaptainStore } from "../store.js";
 import type { MissionRecord, Role, SliceRecord } from "../types.js";
-import { decide, followUp } from "./decide.js";
-import { TOKEN_READ_FAILURE_LIMIT } from "./meter.js";
+import { decideStep, followUp } from "./decide.js";
+import { escalate, resolveFailure } from "./failure.js";
+import type { JudgeHost } from "./judge.js";
+import { type StartGate, TOKEN_READ_FAILURE_LIMIT } from "./meter.js";
 import { rebuildTask } from "./rebase.js";
 import { applyRebase } from "./rebase-apply.js";
+import { newWorkerToken } from "./report.js";
 import { readTokens, type TokenReadError, type TokenSource } from "./tokens.js";
 import type { AppliedEffect, Effect, EffectResult, Snapshot, WorkerHost } from "./types.js";
 
 export interface StepOptions {
   host: WorkerHost;
+  /** Judges failures. Without one, every judge answer is missing, so failures escalate. */
+  judge?: JudgeHost;
   now?: () => number;
   /** Makes worker ids; each worker's report sits at `<driveDir>/workers/<id>/report.json`. */
   newId?: () => string;
@@ -66,6 +71,8 @@ interface Ctx {
   mission: MissionRecord;
   options: StepOptions;
   now: () => number;
+  /** The meter phase's start gate for this step: a judge starts only where a worker may. */
+  gate: StartGate;
 }
 
 export function tracePath(mission: Pick<MissionRecord, "driveDir">): string {
@@ -97,6 +104,7 @@ function workerPrompt(
   role: Role,
   patchId: string | null,
   reportPath: string,
+  token: string,
   resolve: string | null = null,
 ): string {
   if (role === "builder") {
@@ -108,16 +116,19 @@ function workerPrompt(
     ]
       .filter(Boolean)
       .join("\n\n");
-    return buildHerdrTaskPrompt(task, reportPath, { sliceId: slice.id });
+    return buildHerdrTaskPrompt(task, reportPath, { sliceId: slice.id, token });
   }
   const task = [
     `Review slice ${slice.id} (${slice.title}) as the ${role} lens.`,
     `Read the diff of this worktree's HEAD from its merge-base with ${mission.integrationBranch} (patch-id ${patchId}).`,
   ].join("\n\n");
-  return buildHerdrTaskPrompt(task, reportPath, { readOnly: true, sliceId: slice.id, review: true });
+  return buildHerdrTaskPrompt(task, reportPath, { readOnly: true, sliceId: slice.id, review: true, token });
 }
 
-/** Records the worker first, then starts it, so a crash never leaves a started worker untracked. */
+/**
+ * Records the worker first, then starts it, so a crash never leaves a started worker untracked. The
+ * worker's token goes only into its prompt; the store keeps its hash, and errors never carry it.
+ */
 async function startWorker(
   ctx: Ctx,
   effect: Extract<Effect, { kind: "startWorker" }>,
@@ -135,6 +146,7 @@ async function startWorker(
   const reportPath = path.join(mission.driveDir, "workers", id, "report.json");
   fs.mkdirSync(path.dirname(reportPath), { recursive: true });
   const { role, patchId } = effect;
+  const { token, hash } = newWorkerToken();
   store.addWorker({
     id,
     missionSlug: mission.slug,
@@ -142,6 +154,7 @@ async function startWorker(
     role,
     terminal: null,
     reportPath,
+    tokenHash: hash,
     patchId,
     startedAt: ctx.now(),
   });
@@ -159,17 +172,19 @@ async function startWorker(
         role,
         patchId,
         reportPath,
+        token,
         role === "builder" ? rebuildTask(mission, store.getRebase(mission.slug, slice.id)) : null,
       ),
       reportPath,
       labels: { mission: mission.slug, slice: slice.id, role, worker: id },
       readOnly: role !== "builder",
+      token,
     }));
   } catch (err) {
     // The worker stays recorded with no terminal; the next observe attaches it by label or settles it failed.
     return {
       ok: false,
-      reason: `Start failed: ${err instanceof Error ? err.message : String(err)}`,
+      reason: `Start failed: ${(err instanceof Error ? err.message : String(err)).replaceAll(token, "[token]")}`,
       workerId: id,
     };
   }
@@ -179,18 +194,22 @@ async function startWorker(
 
 class Refused extends Error {}
 
+function withSnapshot(ctx: Ctx, result: EffectResult): EffectResult {
+  if (result.ok) ctx.store.writeSnapshot(ctx.mission.slug);
+  return result;
+}
+
 /**
- * Applies a write that acts on a settled worker's result, and marks the worker applied in the same
- * transaction. A refused write rolls back and leaves the result for the next step.
+ * Applies a write in one transaction and, when it acts on a settled worker's result, marks the worker
+ * applied in that transaction. A refused write rolls back and leaves the result for the next step.
  */
 function consume(ctx: Ctx, workerId: string | undefined, write: () => EffectResult): EffectResult {
-  if (workerId === undefined) return write();
   let result: EffectResult = { ok: true };
   try {
     ctx.store.transaction(() => {
       result = write();
       if (!result.ok) throw new Refused();
-      ctx.store.markWorkerApplied(workerId, ctx.now());
+      if (workerId !== undefined) ctx.store.markWorkerApplied(workerId, ctx.now());
     });
   } catch (err) {
     if (!(err instanceof Refused)) throw err;
@@ -288,6 +307,16 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
       });
     case "discard":
       return consume(ctx, effect.workerId, () => ({ ok: true }));
+    case "fail": {
+      const newId = ctx.options.newId ?? randomUUID;
+      const write = await resolveFailure(
+        { store, mission, judge: options.judge, now: ctx.now, newId, gate: ctx.gate },
+        effect,
+      );
+      return consume(ctx, effect.workerId, () => withSnapshot(ctx, write()));
+    }
+    case "escalate":
+      return consume(ctx, effect.workerId, () => withSnapshot(ctx, escalate(ctx, effect)));
     case "meter": {
       const { seconds, tokens } = effect;
       const totals = { seconds, tokens };
@@ -338,6 +367,7 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     options.tokenReadTimeoutMs,
     mission.driveDir,
   );
+  const templates = options.host.templates ? await options.host.templates().catch(() => null) : null;
   let elsewhereMs = performance.now() - observeAt;
   store.meter.tokenErrors(slug, tokens.errors, now());
   const charged = store.meter.charged(slug);
@@ -352,6 +382,7 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     workers,
     settled,
     observations,
+    templates,
     rebases,
     integrationHead: head,
     now: now(),
@@ -368,13 +399,15 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
   mendTrace(trace);
   const write = (effect: Effect, result: EffectResult) =>
     fs.appendFileSync(trace, `${JSON.stringify({ at: now(), step, effect, result })}\n`);
-  const ctx: Ctx = { store, mission, options, now };
-  const queue = decide(snapshot);
+  const decided = decideStep(snapshot);
+  const ctx: Ctx = { store, mission, options, now, gate: decided.gate };
+  const queue = decided.effects;
   const refused = new Set<string>();
   const applied: AppliedEffect[] = [];
   for (let i = 0; i < queue.length; i += 1) {
     const effect = queue[i] as Effect;
-    if ("sliceId" in effect && refused.has(effect.sliceId) && effect.kind !== "block") {
+    const exempt = effect.kind === "block" || effect.kind === "escalate";
+    if ("sliceId" in effect && refused.has(effect.sliceId) && !exempt) {
       const result: EffectResult = {
         ok: false,
         reason: `Skipped: slice ${effect.sliceId} was not claimed or prepared`,

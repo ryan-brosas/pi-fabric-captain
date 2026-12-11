@@ -19,6 +19,35 @@ export function scopesOverlap(a: string, b: string): boolean {
   return pa.base.startsWith(`${pb.base}/`) || pb.base.startsWith(`${pa.base}/`);
 }
 
+const cleanGlob = (glob: string): string => glob.replace(/\\/g, "/").replace(/^\.\//, "");
+
+/** A part glob sits inside a parent glob when it equals it or starts with the parent's literal prefix. */
+function globWithin(part: string, parent: string): boolean {
+  const p = cleanGlob(parent);
+  if (part === p) return true;
+  const wildcardIdx = p.search(/[*?[{]/);
+  if (wildcardIdx === -1) return part.startsWith(`${p.replace(/\/+$/, "")}/`);
+  return part.startsWith(p.slice(0, wildcardIdx));
+}
+
+/**
+ * Why a split part's globs would lease files its parent couldn't, or null. A part glob must be relative,
+ * have no `..` segment, and start with the literal prefix of one of the parent's globs (the prefix is
+ * all `scopesOverlap` leases on). A parent with no globs holds no lease, so its parts get none either.
+ */
+export function partScopeRefusal(parent: readonly string[], part: readonly string[]): string | null {
+  for (const glob of part) {
+    const g = cleanGlob(glob);
+    if (/^(\/|~|[A-Za-z]:)/.test(g)) return `Part glob ${glob} is absolute`;
+    if (g.split(/[/{},]/).includes("..")) return `Part glob ${glob} has a '..' segment`;
+    if (parent.length === 0) return `Part glob ${glob}: the slice has no scope, so its parts get none`;
+    if (!parent.some((p) => globWithin(g, p))) {
+      return `Part glob ${glob} is not inside the slice's scope (${parent.join(", ")})`;
+    }
+  }
+  return null;
+}
+
 export function findScopeConflicts(
   candidateScopes: readonly string[],
   activeSlices: readonly Pick<SliceRecord, "id" | "scopeGlobs">[],
@@ -37,4 +66,44 @@ export function findScopeConflicts(
     }
   }
   return conflicts;
+}
+
+/** Where a slice stands for the slices that depend on it and for its mission. */
+export type SliceOutcome = "done" | "failed" | "open";
+
+type Node = Pick<SliceRecord, "id" | "status" | "parentSliceId">;
+
+/**
+ * Each slice's outcome. `integrated` is done; `blocked` and `reverted` failed. A `split` slice is done
+ * once all its parts are done and failed once any part failed; a part that split counts the same way.
+ */
+export function sliceOutcomes(slices: readonly Node[]): Map<string, SliceOutcome> {
+  const byId = new Map(slices.map((s) => [s.id, s]));
+  const parts = new Map<string, string[]>();
+  for (const s of slices) {
+    if (s.parentSliceId !== null) parts.set(s.parentSliceId, [...(parts.get(s.parentSliceId) ?? []), s.id]);
+  }
+  const out = new Map<string, SliceOutcome>();
+  const visit = (id: string, depth: number): SliceOutcome => {
+    const known = out.get(id);
+    if (known) return known;
+    const status = byId.get(id)?.status;
+    let outcome: SliceOutcome = "open";
+    if (status === "integrated") outcome = "done";
+    else if (status === "blocked" || status === "reverted") outcome = "failed";
+    else if (status === "split" && depth < slices.length) {
+      const of = (parts.get(id) ?? []).map((part) => visit(part, depth + 1));
+      if (of.includes("failed")) outcome = "failed";
+      else if (of.length > 0 && of.every((o) => o === "done")) outcome = "done";
+    }
+    out.set(id, outcome);
+    return outcome;
+  };
+  for (const s of slices) visit(s.id, 0);
+  return out;
+}
+
+/** The slices a dependant may build on: integrated, or split with every part done. */
+export function doneSliceIds(slices: readonly Node[]): Set<string> {
+  return new Set([...sliceOutcomes(slices)].filter(([, o]) => o === "done").map(([id]) => id));
 }

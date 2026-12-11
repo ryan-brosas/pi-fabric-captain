@@ -108,7 +108,7 @@ describe("fix8 layering: prepareBaseWorktree re-checks the integration worktree 
         fs.symlinkSync(away, path.join(drive, "integration"));
         const host = new FakeHost();
         const results = await runMission(store, "m", { host, ...fast, maxSteps: 10, wait: async () => {} });
-        expect(results.map(kinds)[0]?.slice(0, 3)).toEqual(["claim", "prepare", "block"]);
+        expect(results.map(kinds)[0]?.slice(0, 3)).toEqual(["claim", "prepare", "escalate"]);
         const a = store.getSlice("m", "a");
         expect(a?.status).toBe("blocked");
         expect(a?.lastError).toContain(`integration worktree ${path.join(drive, "integration")}`);

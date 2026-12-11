@@ -204,6 +204,7 @@ describe("Captain step: claim to merge against fake workers", () => {
     const source = read("decide.ts");
     expect(importsOf(source)).toEqual([
       "../kernel.js",
+      "../risk.js",
       "../scope.js",
       "../types.js",
       "./meter.js",
