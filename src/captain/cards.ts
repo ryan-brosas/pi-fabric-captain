@@ -48,8 +48,8 @@ function capsChange(store: CaptainStore, slug: string, values: AnswerValues): Ca
 }
 
 /**
- * Answers an Accept Card: only an open card, the first answer wins (compare-and-swap in the store), and
- * the option must be one of the card's. Records the answer and a `card.answered` event, nothing else: the
+ * Answers an Accept Card: only an open card of a mission that is not completed or aborted, the first
+ * answer wins (compare-and-swap in the store), and the option must be one of the card's. Records the answer and a `card.answered` event, nothing else: the
  * service applies it at its next step, so it stays the only driver (ADR 0001). Then `wake` starts the
  * repo's service, which may have exited on a blocked slice or a pause.
  */
@@ -57,6 +57,9 @@ export function answerCard(store: CaptainStore, input: AnswerInput, wake?: Wake)
   const { slug, cardId } = input;
   const card = store.cards.get(slug, cardId);
   if (!card) return { ok: false, reason: `No card ${cardId} in mission ${slug}` };
+  const status = store.getMission(slug)?.status;
+  if (status === "completed" || status === "aborted")
+    return { ok: false, reason: `Mission ${slug} is ${status}; its cards take no answer`, card };
   const option = card.options.find((o) => o.id === input.option);
   if (!option) {
     const ids = card.options.map((o) => o.id).join(", ");

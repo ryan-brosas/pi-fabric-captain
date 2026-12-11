@@ -41,6 +41,8 @@ export interface CliDeps {
   notify?: Notifier;
   /** Starts the repo's service after `cards answer`. Default: `systemctl --user start` with `start`'s overrides. */
   wake?: Wake;
+  /** The caller's cwd, for the guard of `cards answer`. Default: `process.cwd()`. */
+  cwd?: string;
 }
 
 /** Like `judgeFor`: a caller that brings its own worker host brings its own notifier, or none (tests never notify). */
@@ -164,7 +166,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
   if (cmd === "start") return start(argv.slice(1), deps, out, err);
   if (cmd === "cards") {
     const wake = deps.wake ?? systemdWake({ run: deps.start?.run, paths: deps.start?.paths });
-    return cardsCommand(argv.slice(1), { out, err, wake });
+    return cardsCommand(argv.slice(1), { out, err, wake, cwd: deps.cwd });
   }
   const args = cmd === "run" ? parseRun(argv.slice(1)) : null;
   if (!args) {

@@ -2,24 +2,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { secondsRun } from "./caps.js";
 import type { FailureCause, JudgeAnswer } from "./kernel.js";
 import { partScopeRefusal } from "./scope.js";
-import type { SliceBlock } from "./store-cards.js";
 import { checkSliceId, rowToSlice } from "./store-schema.js";
-import type { SliceRecord, SliceStatus, Spend } from "./types.js";
-
-/**
- * Why a slice escalated. `failure`: the kernel's `afterFailure` said escalate. `rebase`: the rebase path
- * blocked it. `law-edit`: its change edits law files. `dropped-dependency`: it depends on a dropped slice.
- */
-export type EscalationTrigger =
-  | "failure"
-  | "worker-blocked"
-  | "template"
-  | "setup"
-  | "merge"
-  | "revert"
-  | "rebase"
-  | "law-edit"
-  | "dropped-dependency";
+import type { EscalationTrigger, SliceBlock, SliceRecord, SliceStatus, Spend } from "./types.js";
 
 /** An escalated slice waiting for a human: what 4.2b's card phase opens an Accept Card for. */
 export interface Escalation {

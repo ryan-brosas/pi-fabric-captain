@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { type AnswerValues, answerCard } from "./cards.js";
+import { refuseMissionFolder } from "./control-guard.js";
 import type { Wake } from "./service/wake.js";
 import { CaptainStore } from "./store.js";
 import type { DecisionCard } from "./types.js";
@@ -15,6 +16,8 @@ export interface CardsIo {
   out: (line: string) => void;
   err: (line: string) => void;
   wake: Wake;
+  /** The caller's cwd for the mission-folder guard; default `process.cwd()`. */
+  cwd?: string;
 }
 
 const VALUE_FLAGS = { "--tokens": "tokens", "--minutes": "minutes", "--dollars": "dollars" } as const;
@@ -98,6 +101,12 @@ export function cardsCommand(args: readonly string[], io: CardsIo): number {
         return 2;
       }
       values[name] = n;
+    }
+    try {
+      refuseMissionFolder(io.cwd ?? process.cwd());
+    } catch (err) {
+      io.err(`answer refused: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
     }
     const store = openStore(repo, io);
     if (!store) return 1;

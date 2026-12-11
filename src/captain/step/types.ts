@@ -1,7 +1,7 @@
 import type { FailureCause, JudgeAnswer, Lens } from "../kernel.js";
-import type { EscalationTrigger } from "../store-failures.js";
 import type { Charged, PauseCause } from "../store-meter.js";
 import type {
+  EscalationTrigger,
   MissionRecord,
   RebaseRecord,
   Role,

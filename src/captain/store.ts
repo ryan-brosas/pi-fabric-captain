@@ -115,6 +115,7 @@ export class CaptainStore {
         const open = this.cards.forPause(slug);
         if (open?.status === "open") this.cards.cancel(slug, open.id, why, at);
       },
+      cancelOpenCards: (slug, why, at) => this.cards.cancelAll(slug, why, at),
     });
     this.rebases = new RebaseTable(this.db, (slug, kind, payload, sliceId) =>
       this.recordEvent(slug, kind, payload, sliceId),
@@ -501,6 +502,24 @@ export class CaptainStore {
       return out;
     } catch (err) {
       if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /**
+   * Runs `fn` inside a SAVEPOINT of the open transaction: a throw undoes only `fn`'s writes and is rethrown,
+   * so the caller can still record why in the same transaction. Needs an open transaction.
+   */
+  savepoint<T>(fn: () => T): T {
+    if (!this.db.isTransaction) throw new Error("savepoint needs an open transaction");
+    this.db.exec("SAVEPOINT captain_sp");
+    try {
+      const out = fn();
+      this.db.exec("RELEASE captain_sp");
+      return out;
+    } catch (err) {
+      this.db.exec("ROLLBACK TO captain_sp");
+      this.db.exec("RELEASE captain_sp");
       throw err;
     }
   }

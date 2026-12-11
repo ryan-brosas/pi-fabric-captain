@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { answerCard } from "../src/captain/cards.js";
 import { runStep } from "../src/captain/step/runner.js";
 import type { CaptainStore } from "../src/captain/store.js";
-import type { DecisionCard } from "../src/captain/types.js";
+import type { CardOptionId, DecisionCard, SliceStatus } from "../src/captain/types.js";
 import { FakeHost, FakeJudge, fast, type Plan, withRepo } from "./step-fixtures.js";
 
 /** mulberry32: a small seeded generator, so a failing seed replays. */
@@ -21,24 +21,63 @@ class Crash extends Error {}
 
 const WAITING = (c: DecisionCard) => c.status === "open" || (c.status === "answered" && c.appliedAt === null);
 
+/** The slice statuses of laws/slice.laws.ts. */
+type LawStatus = "pending" | "active" | "done" | "merged" | "blocked" | "split" | "dropped";
+
+/**
+ * How a store slice status maps onto the law model. The law file does not yet model approve or revert, and
+ * the user is deciding whether to add them:
+ * - `reverted` maps to `blocked`: a failed post-merge check undoes the merge and the slice waits on a card,
+ *   as a blocked one does. The law has `merged` as terminal, so its merged -> blocked step is not modelled.
+ * - Approve on a law-edit card moves the slice blocked -> `completed` (law `done`), so it merges. The law's
+ *   `answer` event knows only retry (-> pending) and anything else (-> dropped). See LAW_ANSWER.
+ * Both still keep the two card laws below: a card opens when the slice reaches `blocked` here and closes
+ * when it leaves.
+ */
+const LAW_STATUS: Record<SliceStatus, LawStatus> = {
+  pending: "pending",
+  in_progress: "active",
+  completed: "done",
+  integrated: "merged",
+  blocked: "blocked",
+  reverted: "blocked",
+  split: "split",
+  dropped: "dropped",
+};
+
+/** Where each slice card answer takes the slice, in the law's terms. `approve` is the gap named above. */
+export const LAW_ANSWER: Partial<Record<CardOptionId, LawStatus>> = {
+  retry: "pending",
+  drop: "dropped",
+  approve: "done",
+};
+
 /**
  * laws/slice.laws.ts: "a blocked slice always has an open Accept Card" and "an open Accept Card always
- * belongs to a blocked slice". A card a human answered since the last step stands in for the open one until
- * the next step applies it. A crashed step must leave the same state: cards open in the transaction that blocks.
+ * belongs to a blocked slice", with slice statuses mapped by LAW_STATUS. A card a human answered since the
+ * last step stands in for the open one until the next step applies it. A crashed step must leave the same
+ * state: cards open in the transaction that blocks. The law does not model a mission that ends: a completed
+ * or aborted mission keeps no open card at all, which is checked instead.
  */
 function checkLaws(store: CaptainStore, where: string): void {
   const cards = store.listDecisions("m");
+  const mission = store.getMission("m");
+  if (mission?.status === "completed" || mission?.status === "aborted") {
+    const open = cards.filter((c) => c.status === "open");
+    if (open.length > 0)
+      throw new Error(`${where}: mission is ${mission.status} with open card ${open[0]?.id}`);
+    return;
+  }
   const sliceCards = cards.filter((c) => c.kind === "slice" || c.kind === "law-edit");
   for (const s of store.listSlices("m")) {
     const waiting = sliceCards.filter((c) => c.sliceId === s.id && WAITING(c));
-    const blocked = s.status === "blocked" || s.status === "reverted";
+    const blocked = LAW_STATUS[s.status] === "blocked";
     if (blocked && waiting.length !== 1)
       throw new Error(`${where}: blocked slice ${s.id} has ${waiting.length} cards waiting, not 1`);
     const open = waiting.filter((c) => c.status === "open");
     if (!blocked && open.length > 0)
       throw new Error(`${where}: slice ${s.id} is ${s.status} with open card ${open[0]?.id}`);
   }
-  const mission = store.getMission("m");
   const pause = store.meter.lastPause("m");
   const pauses = cards.filter((c) => c.kind === "pause" && WAITING(c));
   if (pauses.length > 1) throw new Error(`${where}: ${pauses.length} pause cards waiting`);

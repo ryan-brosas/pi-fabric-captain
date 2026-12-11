@@ -49,7 +49,8 @@ function applyOne(store: CaptainStore, card: DecisionCard, at: number): string {
 /**
  * Applies every answer recorded since the last step, oldest first, each in one transaction with its
  * "applied" mark, so a crash applies it again from scratch or not at all. An answer that can't apply is
- * still marked applied, with why, so it never loops; the slice or pause it was for gets a new card.
+ * still marked applied, with why, so it never loops; the slice or pause it was for gets a new card. Each
+ * answer applies inside a SAVEPOINT: a throw undoes its partial writes before the refusal is recorded.
  */
 export function applyAnswers(store: CaptainStore, slug: string, now: () => number): AppliedEffect[] {
   const applied: AppliedEffect[] = [];
@@ -59,7 +60,7 @@ export function applyAnswers(store: CaptainStore, slug: string, now: () => numbe
       let text: string;
       let ok = true;
       try {
-        text = applyOne(store, card, at);
+        text = store.savepoint(() => applyOne(store, card, at));
       } catch (err) {
         ok = false;
         text = `refused: ${err instanceof Error ? err.message : String(err)}`;
@@ -78,10 +79,13 @@ export function applyAnswers(store: CaptainStore, slug: string, now: () => numbe
  * Keeps cards and state in step, in one transaction: every blocked or reverted slice has a card (open, or
  * answered and waiting); an open slice card whose slice moved on is cancelled; a mission the service
  * paused by itself has a pause card, which is cancelled once the mission is no longer paused. Cards are
- * already opened in the transaction that blocks or pauses; this catches anything else that blocked.
+ * already opened in the transaction that blocks or pauses; this catches anything else that blocked. A
+ * completed or aborted mission keeps no open card.
  */
 export function reconcileCards(store: CaptainStore, slug: string, at: number): void {
   const changed = store.transaction(() => {
+    const ended = store.getMission(slug)?.status;
+    if (ended === "completed" || ended === "aborted") return store.cards.cancelAll(slug, "mission ended", at);
     let n = 0;
     const slices = store.listSlices(slug);
     const last = new Map(store.failures.escalations(slug).map((e) => [e.sliceId, e]));
@@ -120,7 +124,8 @@ export function reconcileCards(store: CaptainStore, slug: string, at: number): v
 /**
  * Runs the notify command once per open card that has not had it, then marks the card notified and
  * records `card.notified` or `card.notify_failed`. A failing, missing or timed-out command never stops
- * the step, and a notification never answers a card.
+ * the step, and a notification never answers a card. Delivery is at least once: a crash after the command
+ * runs and before `markNotified` commits runs it again at the next step.
  */
 export async function notifyCards(
   store: CaptainStore,

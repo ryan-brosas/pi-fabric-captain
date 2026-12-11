@@ -288,7 +288,7 @@ describe("answering from the CLI and from Pi", () => {
       await blocked(store);
       const out: string[] = [];
       const err: string[] = [];
-      const io = { out: (l: string) => out.push(l), err: (l: string) => err.push(l), wake };
+      const io = { out: (l: string) => out.push(l), err: (l: string) => err.push(l), wake, cwd: repo };
       expect(await main(["cards", "list", repo, "m"], io)).toBe(0);
       expect(out[0]).toBe("m c1 [slice, open] slice a: Slice a is blocked");
       expect(await main(["cards", "list", repo, "m", "--json"], io)).toBe(0);

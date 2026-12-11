@@ -155,6 +155,27 @@ export interface RebaseRecord {
 }
 
 /**
+ * Why a slice escalated. `failure`: the kernel's `afterFailure` said escalate. `rebase`: the rebase path
+ * blocked it. `law-edit`: its change edits law files. `dropped-dependency`: it depends on a dropped slice.
+ */
+export type EscalationTrigger =
+  | "failure"
+  | "worker-blocked"
+  | "template"
+  | "setup"
+  | "merge"
+  | "revert"
+  | "rebase"
+  | "law-edit"
+  | "dropped-dependency";
+
+/** What opens a slice card: the escalation's trigger and reason. */
+export interface SliceBlock {
+  trigger: EscalationTrigger | "unknown";
+  reason: string;
+}
+
+/**
  * What an Accept Card asks (ADR 0007). `slice`: a blocked or reverted slice (retry, drop). `law-edit`: a
  * change to law files, bound to one patch-id (approve, drop). `pause`: the service paused the mission by
  * itself (raise-caps, resume, end). `note`: a record Pi wrote with `captain.decision_record` (ack).

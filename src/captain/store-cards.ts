@@ -1,8 +1,15 @@
 import type { DatabaseSync } from "node:sqlite";
 import { formatSpend } from "./caps.js";
-import type { EscalationTrigger } from "./store-failures.js";
 import { rowToDecision, rowToMission, rowToSlice } from "./store-schema.js";
-import type { CardAnswer, CardKind, CardOption, DecisionCard, SliceRecord } from "./types.js";
+import type {
+  CardAnswer,
+  CardKind,
+  CardOption,
+  DecisionCard,
+  EscalationTrigger,
+  SliceBlock,
+  SliceRecord,
+} from "./types.js";
 
 /** The options of each card kind (ADR 0007). */
 export const CARD_OPTIONS: Record<CardKind, CardOption[]> = {
@@ -36,11 +43,11 @@ const WHY: Record<EscalationTrigger | "unknown", string> = {
   unknown: "It is blocked",
 };
 
-/** What opens a slice card: the escalation's trigger and reason. */
-export interface SliceBlock {
-  trigger: EscalationTrigger | "unknown";
-  reason: string;
-}
+/** The id format of the service's own cards: `c1`, `c2`, ... Notes may never take one. */
+export const SERVICE_CARD_ID = /^c\d+$/;
+
+/** Missions whose cards are closed: no card opens and no answer is taken. */
+const ENDED = new Set(["completed", "aborted"]);
 
 /** What `captain.decision_record` gives for a note card. */
 export type NoteInput = Pick<DecisionCard, "missionSlug" | "id" | "title" | "summary"> &
@@ -132,11 +139,21 @@ export class CardTable {
     return rows.some((r) => (JSON.parse(r.answer) as CardAnswer).option === "approve");
   }
 
+  /** The next service id: one past the highest `c<N>` of the mission, so no gap or note can collide. */
   private nextId(slug: string): string {
-    const { n } = this.db.prepare("SELECT count(*) AS n FROM decisions WHERE mission_slug = ?").get(slug) as {
-      n: number;
-    };
-    return `c${Number(n) + 1}`;
+    const rows = this.db
+      .prepare("SELECT id FROM decisions WHERE mission_slug = ? AND id GLOB 'c[0-9]*'")
+      .all(slug) as { id: string }[];
+    const ns = rows.filter((r) => SERVICE_CARD_ID.test(r.id)).map((r) => Number(r.id.slice(1)));
+    return `c${Math.max(0, ...ns) + 1}`;
+  }
+
+  /** Whether the mission is completed or aborted (or gone): its cards are closed. */
+  private ended(slug: string): boolean {
+    const row = this.db.prepare("SELECT status FROM missions WHERE slug = ?").get(slug) as
+      | { status: string }
+      | undefined;
+    return !row || ENDED.has(row.status);
   }
 
   /** Inserts a card with the next id. Fields the caller leaves out get their empty values. */
@@ -185,6 +202,7 @@ export class CardTable {
   openForSlice(slug: string, sliceId: string, block: SliceBlock, at: number): DecisionCard | null {
     const existing = this.forSlice(slug, sliceId);
     if (existing) return existing;
+    if (this.ended(slug)) return null;
     const row = this.db
       .prepare("SELECT * FROM slices WHERE mission_slug = ? AND id = ?")
       .get(slug, sliceId) as Record<string, unknown> | undefined;
@@ -225,6 +243,7 @@ export class CardTable {
   openForPause(slug: string, reason: string, at: number): DecisionCard | null {
     const existing = this.forPause(slug);
     if (existing) return existing;
+    if (this.ended(slug)) return null;
     const row = this.db.prepare("SELECT * FROM missions WHERE slug = ?").get(slug) as
       | Record<string, unknown>
       | undefined;
@@ -311,19 +330,26 @@ export class CardTable {
     return res.changes > 0;
   }
 
+  /** Closes every open card of a mission, notes included; returns how many. */
+  cancelAll(slug: string, why: string, at: number): number {
+    return this.open(slug).filter((c) => this.cancel(slug, c.id, why, at)).length;
+  }
+
   /** Marks an answer applied by the service, with what applying did. */
-  markApplied(slug: string, id: string, result: string, at: number): void {
-    this.db
+  markApplied(slug: string, id: string, result: string, at: number): boolean {
+    const res = this.db
       .prepare(
         "UPDATE decisions SET applied_at = ?, result = ?, updated_at = ? WHERE mission_slug = ? AND id = ? AND status = 'answered' AND applied_at IS NULL",
       )
       .run(at, result, at, slug, id);
-    this.recordEvent(slug, "card.applied", { id, result });
+    if (res.changes > 0) this.recordEvent(slug, "card.applied", { id, result });
+    return res.changes > 0;
   }
 
   /**
    * Opens a `note` card from Pi, updates an open note's text, or cancels it. Notes are information only:
-   * the service's own cards are opened and closed by the service and answered with `answerCard`.
+   * the service's own cards are opened and closed by the service and answered with `answerCard`. A note
+   * never takes an id in the service's `c<N>` format, so it can't take the id of a card not opened yet.
    */
   note(note: NoteInput, cancel: boolean, at: number): DecisionCard {
     const existing = this.get(note.missionSlug, note.id);
@@ -332,6 +358,10 @@ export class CardTable {
         `Card ${note.id} is a ${existing.kind} card from the Captain service; answer it with captain.card_answer`,
       );
     }
+    if (SERVICE_CARD_ID.test(note.id))
+      throw new Error(
+        `Note id ${note.id} has the format of the Captain service's own cards (c<N>); pick another, such as n1`,
+      );
     if (!existing) return this.insert({ ...note, kind: "note" }, at);
     if (cancel) this.cancel(note.missionSlug, note.id, "cancelled from Pi", at);
     else

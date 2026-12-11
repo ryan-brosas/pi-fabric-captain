@@ -14,7 +14,7 @@ import {
 } from "../herdr/templates.js";
 import type { HerdrClient } from "../herdr/types.js";
 import { prepareBaseWorktree } from "./git-refinery.js";
-import { CONTROL_DESCRIPTORS, invokeControl, isControlAction } from "./provider-control.js";
+import { CONTROL_DESCRIPTORS, controlRoot, invokeControl, isControlAction } from "./provider-control.js";
 import type { StartDeps } from "./service/start.js";
 import type { Wake } from "./service/wake.js";
 import { CaptainStore } from "./store.js";
@@ -293,7 +293,10 @@ export function createCaptainProvider(options: CaptainProviderOptions = {}): Cap
       if (isControlAction(actionName))
         return invokeControl(actionName, args, context, options.start, options.wake);
 
-      const store = openStore(repoRoot);
+      // A note goes through the controls' caller guard: a worker's own session may not write cards.
+      const store = openStore(
+        actionName === "decision_record" ? controlRoot(context.cwd, optStr(args.repoRoot)) : repoRoot,
+      );
       try {
         switch (actionName) {
           case "init": {

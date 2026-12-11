@@ -3,8 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { FabricActionDescriptor, FabricInvocationContext } from "pi-fabric/protocol";
-import { refuseFencedCwd } from "../herdr/spawn-fence.js";
 import { answerCard } from "./cards.js";
+import { refuseMissionFolder } from "./control-guard.js";
 import { type PiConfirm, startFromPi } from "./service/pi-start.js";
 import type { StartDeps } from "./service/start.js";
 import { systemdWake, type Wake } from "./service/wake.js";
@@ -200,12 +200,7 @@ function capsChange(args: Record<string, unknown>): CapsChange {
  * and the store from bash, since they run as the same user.
  */
 export function controlRoot(cwd: string, repoRoot: string | undefined): string {
-  try {
-    refuseFencedCwd(cwd);
-  } catch (err) {
-    const why = err instanceof Error ? err.message : String(err);
-    throw new Error(`Captain controls are refused inside a Captain mission folder (${why})`);
-  }
+  refuseMissionFolder(cwd);
   let top: string;
   try {
     top = execFileSync("git", ["rev-parse", "--show-toplevel"], {

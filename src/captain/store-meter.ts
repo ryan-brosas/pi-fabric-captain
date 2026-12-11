@@ -79,6 +79,8 @@ export interface MeterStore {
   openPauseCard(missionSlug: string, reason: string, at: number): unknown;
   /** Cancels an open pause card: the mission was resumed another way. */
   cancelPauseCard(missionSlug: string, why: string, at: number): void;
+  /** Cancels every open card of a mission; called in `end`'s transaction. */
+  cancelOpenCards(missionSlug: string, why: string, at: number): unknown;
 }
 
 /** The `worker_meter` and `mission_pauses` tables, reached as `store.meter`. Each write is one transaction. */
@@ -310,17 +312,22 @@ export class MeterTable {
 
   /**
    * Ends a mission early from its pause card: status `aborted`, which no start or step resumes. Its
-   * branches and worktrees stay. Returns false when it was already finished.
+   * branches and worktrees stay. Every open card of the mission is cancelled in the same transaction
+   * ("mission ended"). Returns false when it was already finished.
    */
   end(missionSlug: string, by: string, at: number): boolean {
     const when = this.wholeNumber("end.at", at);
-    const res = this.db
-      .prepare(
-        "UPDATE missions SET status = 'aborted', updated_at = ? WHERE slug = ? AND status IN ('active', 'paused')",
-      )
-      .run(when, missionSlug);
-    if (res.changes > 0) this.store.recordEvent(missionSlug, "mission.ended", { early: true, by, at: when });
-    return res.changes > 0;
+    return this.store.transaction(() => {
+      const res = this.db
+        .prepare(
+          "UPDATE missions SET status = 'aborted', updated_at = ? WHERE slug = ? AND status IN ('active', 'paused')",
+        )
+        .run(when, missionSlug);
+      if (res.changes === 0) return false;
+      this.store.recordEvent(missionSlug, "mission.ended", { early: true, by, at: when });
+      this.store.cancelOpenCards(missionSlug, "mission ended", when);
+      return true;
+    });
   }
 
   /** The mission's last pause, or null if it never paused. */
