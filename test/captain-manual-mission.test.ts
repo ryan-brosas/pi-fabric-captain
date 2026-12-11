@@ -184,6 +184,25 @@ describe("Q50: a mission run by hand stays yours until start", () => {
       const note = `m is run by hand, so it stays yours: the service drives it only after pi-fabric-captain start ${path.resolve(repo)} m`;
       expect(lines[lines.indexOf("mission m: 1 blocked") - 1]).toBe(note);
       expect(serviceDrive(store, "m")).toBe("manual");
+      // N4: a run that ends with an error says so too, on stdout, so stderr keeps only the error.
+      store.initMission({ slug: "e", goal: "e", caps: { tokens: 1000, minutes: 60 } });
+      store.addSlice({ missionSlug: "e", id: "e1", title: "E", scopeGlobs: ["e/**"] });
+      const out: string[] = [];
+      const errs: string[] = [];
+      const failed = await main(["run", repo, "e"], {
+        host: new FakeHost({ e1: { hang: true } }),
+        envFile: NO_ENV_FILE,
+        out: (l) => out.push(l),
+        err: (l) => errs.push(l),
+        wait: async () => {
+          throw new Error("interrupted");
+        },
+      });
+      expect(failed).toBe(RUN_EXIT.error);
+      expect(errs).toEqual(["run e failed: interrupted"]);
+      expect(out.at(-1)).toBe(
+        `e is run by hand, so it stays yours: the service drives it only after pi-fabric-captain start ${path.resolve(repo)} e`,
+      );
       // A run that finishes the mission says nothing of the kind.
       plan2(store);
       const done: string[] = [];
@@ -439,8 +458,12 @@ describe("Q50: a mission run by hand stays yours until start", () => {
         holder = await holding(repo);
         const note = (drive: Parameters<typeof w.wake>[2]) => w.wake(repo, "m", drive).reason;
         const started = `started ${UNIT} (a no-op if it was running)`;
-        expect(note("done")).toBe(`${started}; every slice of m is done, so the service has nothing left to drive`);
-        expect(note("ended")).toBe(`${started}; mission m has ended, so the service has nothing left to drive`);
+        expect(note("done")).toBe(
+          `${started}; every slice of m is done, so the service has nothing left to drive`,
+        );
+        expect(note("ended")).toBe(
+          `${started}; mission m has ended, so the service has nothing left to drive`,
+        );
         // A started mission keeps its note: the run drives it now, and the service waits.
         expect(note("drives")).toBe(
           `${started}; the manual run (pid ${holder.pid}) drives m now and picks this up itself, and the service waits until it ends`,
