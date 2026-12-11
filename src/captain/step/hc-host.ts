@@ -1,3 +1,4 @@
+import path from "node:path";
 import { evaluateSettlement } from "../../herdr/settlement.js";
 import type { HerdrClient, HerdrReportPayload, HerdrTerminalInfo } from "../../herdr/types.js";
 import type { WorkerOutcome, WorkerRecord } from "../types.js";
@@ -68,16 +69,20 @@ function observeTerminal(
   }
 }
 
+/** Shells `hc --keep` may open in place of a program it could not resume. */
+const RECOVERY_SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "nu"]);
+
 /**
- * Whether `hc --keep` could not resume a lost worker and opened a shell in its place. hc runs a
- * template, and an OSC 7577 resume command, through a shell's `-c` (`["sh","-c",...]`,
- * `["/usr/bin/bash","-ic",...]`); a recovery shell is the shell alone (`["/usr/bin/bash"]`, seen on hc
- * 0.1.23), with no `-c`-style flag. Only a live terminal counts.
+ * Whether `hc --keep` could not resume a lost worker and opened a shell in its place. Probed on hc
+ * 0.1.23: after the loss `hc get` shows `argv: ["/usr/bin/bash"]` and `template: null` (it was the
+ * template's name, or `"direct"`). So it is a live terminal whose argv is one word naming a shell and
+ * whose template is null. A template (`["sh","-c",...]`), a resume command (`bash -ic ...`), a raw
+ * program (`["sleep","301"]`, `["/x/script"]`) or an hc that does not report `template` never counts.
  */
 export function isRecoveryShell(terminal: HerdrTerminalInfo | null): boolean {
-  const argv = terminal?.state === "live" ? terminal.argv : undefined;
-  if (!argv || argv.length === 0) return false;
-  return !argv.slice(1).some((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a));
+  if (terminal?.state !== "live" || terminal.template !== null) return false;
+  const argv = terminal.argv ?? [];
+  return argv.length === 1 && RECOVERY_SHELLS.has(path.basename(argv[0] as string));
 }
 
 /**

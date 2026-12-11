@@ -79,6 +79,7 @@ export function parseTerminalInfo(raw: unknown): HerdrTerminalInfo {
       ? (obj.argv as string[])
       : undefined;
   const firstMessageReason = typeof firstMsg.reason === "string" ? firstMsg.reason : undefined;
+  const template = typeof obj.template === "string" ? obj.template : obj.template === null ? null : undefined;
 
   return {
     address,
@@ -92,6 +93,7 @@ export function parseTerminalInfo(raw: unknown): HerdrTerminalInfo {
     firstMessageReason,
     exitCode,
     ...(argv ? { argv } : {}),
+    ...(template !== undefined ? { template } : {}),
   };
 }
 

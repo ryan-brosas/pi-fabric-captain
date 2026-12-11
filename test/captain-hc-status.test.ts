@@ -78,7 +78,11 @@ describe("S2: hc reports status as an object {state}; it reads the same as a bar
   test("subscribeEvents reads hc's event lines: params.type, params.terminal, and a status object in data", async () => {
     const lines = [
       JSON.stringify({ channel: null, seq: 0, terminals: [] }),
-      JSON.stringify({ jsonrpc: "2.0", method: "event", params: { type: "finished", terminal: "t3", seq: 1, data: {} } }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "finished", terminal: "t3", seq: 1, data: {} },
+      }),
       JSON.stringify({
         jsonrpc: "2.0",
         method: "event",
@@ -111,7 +115,10 @@ describe("S2: hc reports status as an object {state}; it reads the same as a bar
 
   test("a live worker at OSC error (object form) settles failed and is killed", async () => {
     const client = new ProbeHc({ ...PROBE, status: { state: "error" }, template: "builder" });
-    const w = worker("w1", "a", "builder", null, { terminal: "t1", reportPath: path.join(tmp(), "none.json") });
+    const w = worker("w1", "a", "builder", null, {
+      terminal: "t1",
+      reportPath: path.join(tmp(), "none.json"),
+    });
     const [obs] = await new HcWorkerHost({ client }).observe([w]);
     expect(obs).toMatchObject({ state: "settled", outcome: "failed" });
     expect(client.killed).toEqual(["t1"]);

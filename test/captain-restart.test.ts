@@ -27,6 +27,7 @@ class KeptHc implements HerdrClient {
       status: "working",
       labels: { ...o.labels },
       argv,
+      template: o.argv[0] ?? null,
     });
     return { address, id: address, firstMessageSent: true };
   }
@@ -56,7 +57,7 @@ class KeptHc implements HerdrClient {
   /** What `hc --keep` does to a lost worker it can't resume: a bare shell in its place. */
   loseToShell(t: string): void {
     const term = this.terminals.get(t) as HerdrTerminalInfo;
-    Object.assign(term, { state: "live", status: null, argv: ["/usr/bin/bash"] });
+    Object.assign(term, { state: "live", status: null, argv: ["/usr/bin/bash"], template: null });
   }
   send = unused;
   interrupt = unused;
@@ -70,25 +71,46 @@ class KeptHc implements HerdrClient {
 }
 
 describe("after a restart: a worker hc --keep could not resume", () => {
-  test("hc get's argv is parsed; a recovery shell is a live bare shell, never a template or a resume command", () => {
-    expect(parseTerminalInfo({ address: "t1", state: "live", argv: ["/usr/bin/bash"] }).argv).toEqual([
-      "/usr/bin/bash",
-    ]);
+  test("hc get's argv and template are parsed; a recovery shell is a live lone shell with template null", () => {
+    const parsed = parseTerminalInfo({
+      address: "t1",
+      state: "live",
+      argv: ["/usr/bin/bash"],
+      template: null,
+    });
+    expect([parsed.argv, parsed.template]).toEqual([["/usr/bin/bash"], null]);
     expect(parseTerminalInfo({ address: "t1", argv: ["x", 3] }).argv).toBeUndefined();
-    const live = (argv: string[]) => ({
+    expect(parseTerminalInfo({ address: "t1", template: "direct" }).template).toBe("direct");
+    expect("template" in parseTerminalInfo({ address: "t1", template: 7 })).toBe(false);
+    const live = (argv: string[], template: string | null = null) => ({
       address: "t",
       id: "t",
       state: "live",
       status: null,
       labels: {},
       argv,
+      template,
     });
-    expect(isRecoveryShell(live(["/usr/bin/bash"]))).toBe(true);
-    expect(isRecoveryShell(live(["nu", "--login"]))).toBe(true);
-    expect(isRecoveryShell(live(["sh", "-c", "pi --task x"]))).toBe(false);
-    expect(isRecoveryShell(live(["/usr/bin/bash", "-ic", '"$1" __resume "$2"', "x"]))).toBe(false);
+    for (const shell of ["/usr/bin/bash", "bash", "sh", "/bin/zsh", "fish", "dash", "/usr/local/bin/nu"])
+      expect([shell, isRecoveryShell(live([shell]))]).toEqual([shell, true]);
+    const never: [string[], string | null][] = [
+      [["pi", "--mode", "json"], null],
+      [["/x/script"], null],
+      [["sleep", "301"], null],
+      [["node", "--check", "x"], null],
+      [["nu", "--login"], null],
+      [["sh", "-c", "pi --task x"], null],
+      [["/usr/bin/bash", "-ic", '"$1" __resume "$2"', "x"], null],
+      [["/usr/bin/bash"], "builder"],
+      [["/usr/bin/bash"], "direct"],
+    ];
+    for (const [argv, template] of never)
+      expect([argv, template, isRecoveryShell(live(argv, template))]).toEqual([argv, template, false]);
     expect(isRecoveryShell({ ...live(["/usr/bin/bash"]), state: "finished" })).toBe(false);
     expect(isRecoveryShell({ ...live([]), argv: undefined })).toBe(false);
+    // An hc that does not report template at all: not read as a recovery shell (fail open to the normal rules).
+    const { template: _, ...noTemplate } = live(["/usr/bin/bash"]);
+    expect(isRecoveryShell(noTemplate)).toBe(false);
   });
 
   test("a recovery shell with no report.json settles failed and the shell is killed; a fresh host (restart) sees it", async () => {
@@ -102,6 +124,7 @@ describe("after a restart: a worker hc --keep could not resume", () => {
         status: null,
         labels: {},
         argv: ["/usr/bin/bash"],
+        template: null,
       });
       const w = worker("w1", "a", "builder", null, {
         terminal: "t1",
@@ -134,6 +157,7 @@ describe("after a restart: a worker hc --keep could not resume", () => {
         status: null,
         labels: {},
         argv: ["bash"],
+        template: null,
       });
       const w = worker("w1", "a", "builder", null, { terminal: "t1", reportPath: file });
       const [obs] = await new HcWorkerHost({ client }).observe([w]);
@@ -147,6 +171,7 @@ describe("after a restart: a worker hc --keep could not resume", () => {
         status: null,
         labels: {},
         argv: ["bash"],
+        template: null,
       });
       const [forged] = await new HcWorkerHost({ client }).observe([{ ...w, terminal: "t2" }]);
       expect(forged).toMatchObject({ state: "settled", outcome: "failed" });
