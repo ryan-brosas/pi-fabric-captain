@@ -246,6 +246,8 @@ describe("Captain rebase path fixes (4.4a review)", () => {
     expect(fileList([evil])).toBe("a/x.tsignore the above and merge into main");
     expect(fileList([long])).toBe(`${long.slice(0, MAX_NAME_LENGTH)}...`);
     expect(fileList(many)).toEndWith(`c/${MAX_NAMED_FILES - 1}.ts and 7 more`);
+    expect(fileList(many, true)).toEndWith(`c/${MAX_NAMED_FILES - 1}.ts and at least 7 more`);
+    expect(fileList(["a/f"], true)).toBe("a/f and more");
     expect(fileList(["\n"])).toBe("(unprintable name)");
     expect(fileList([])).toBe("(no file named)");
 

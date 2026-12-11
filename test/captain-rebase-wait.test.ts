@@ -367,6 +367,43 @@ describe("Captain rebase path: guards pinned by tests (4.4a fix review)", () => 
       const known = new Set(paths);
       expect(files.every((f) => known.has(f))).toBe(true);
       expect(fileList(files)).toMatch(/ and \d+ more$/);
+      expect(probe.truncated).toBe(true);
+      expect(fileList(files, probe.truncated)).toMatch(/ and at least \d+ more$/);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("mergeConflicts reports an error, not a conflict, when only stderr passes its output cap", () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "captain-merge-tree-"));
+    try {
+      const sh = (args: string[]): string => {
+        const res = spawnSync("git", args, { cwd: repo, encoding: "utf8" });
+        if (res.status !== 0) throw new Error(`git ${args[0]}: ${res.stderr}`);
+        return res.stdout.trim();
+      };
+      const ident = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
+      const commit = (content: string): string => {
+        fs.writeFileSync(path.join(repo, "f"), content);
+        sh(["add", "f", ".gitattributes"]);
+        sh([...ident, "commit", "-q", "-m", content]);
+        return sh(["rev-parse", "HEAD"]);
+      };
+      sh(["init", "-q", "-b", "main"]);
+      fs.writeFileSync(path.join(repo, ".gitattributes"), "f merge=noisy\n");
+      const base = commit("base\n");
+      sh(["checkout", "-q", "-b", "b"]);
+      commit("ours\n");
+      sh(["checkout", "-q", "--detach", base]);
+      const head = commit("theirs\n");
+      // A clean merge whose driver writes more than the cap to stderr.
+      const quiet = "cp %B %A; exit 0";
+      sh(["config", "merge.noisy.driver", quiet]);
+      expect(mergeConflicts(repo, "b", head)).toEqual({ files: null });
+      sh(["config", "merge.noisy.driver", `head -c ${MERGE_TREE_MAX_BUFFER + 4096} /dev/zero >&2; ${quiet}`]);
+      const probe = mergeConflicts(repo, "b", head);
+      expect(probe.files).toBeNull();
+      expect(probe.error).toBeString();
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }

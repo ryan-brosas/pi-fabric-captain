@@ -5,8 +5,9 @@ import type { Effect, EffectResult, Snapshot } from "./types.js";
 /**
  * How many builders one slice may get to resolve a conflicted rebase (spec Q25: one retry).
  * This limit stays in TypeScript for v0.2 (Q37 = A): a kernel decision needs a law in the user-owned
- * SPEC.bend. The kernel's `afterConflict` still decides reverify vs rebuild; this count only turns a rebuild
- * into a block, which escalates the slice to a human. v0.3: move it into SPEC.bend with the user.
+ * SPEC.bend. The kernel's `afterConflict` still decides reverify vs rebuild; this count turns a rebuild into a
+ * block, which escalates the slice to a human, and decides whether a conflicted slice still holds its scope
+ * and waits for its rebuild. v0.3: move it into SPEC.bend with the user.
  */
 export const MAX_REBUILDS = 1;
 
@@ -24,9 +25,9 @@ export const MAX_NAME_LENGTH = 200;
 /**
  * Conflict file names come from the repo, so before they reach a builder prompt or a stored reason:
  * control and format characters (newlines included) are stripped, each name is capped, and the list is
- * capped with "and N more".
+ * capped with "and N more". When `truncated` (the list was cut short), N is a lower bound: "and at least N more".
  */
-export function fileList(files: readonly string[]): string {
+export function fileList(files: readonly string[], truncated = false): string {
   if (files.length === 0) return "(no file named)";
   const named = files.slice(0, MAX_NAMED_FILES).map((f) => {
     const clean = f.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, "");
@@ -34,6 +35,7 @@ export function fileList(files: readonly string[]): string {
     return clean.length > MAX_NAME_LENGTH ? `${clean.slice(0, MAX_NAME_LENGTH)}...` : clean;
   });
   const more = files.length - named.length;
+  if (truncated) return `${named.join(", ")} and ${more > 0 ? `at least ${more} ` : ""}more`;
   return more > 0 ? `${named.join(", ")} and ${more} more` : named.join(", ");
 }
 

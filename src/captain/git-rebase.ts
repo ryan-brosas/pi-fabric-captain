@@ -27,7 +27,8 @@ const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
 /**
  * Output cap for git calls here. A rebase prints a CONFLICT line per file and `diff --name-only` lists every
  * conflicted name; Node's default 1 MiB would kill git on a big conflict. 64 MiB is far above any realistic
- * repo and still bounded. Past it git is killed, the call fails, and its partial stdout is kept.
+ * repo and still bounded. Past it git is killed, the call fails, and its partial stdout is kept; a rebase
+ * killed after its state dir exists is read as a conflict, then aborted.
  */
 const MAX_BUFFER = 64 * 1024 * 1024;
 
