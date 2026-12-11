@@ -7,6 +7,7 @@ import { answerCard } from "./cards.js";
 import { refuseMissionFolder } from "./control-guard.js";
 import { serviceDrive } from "./service/lifecycle.js";
 import { type PiConfirm, startFromPi } from "./service/pi-start.js";
+import { type ResumeCheck, resumeToolCheck } from "./service/resume-check.js";
 import type { StartDeps } from "./service/start.js";
 import { systemdWake, type Wake } from "./service/wake.js";
 import { CaptainStore } from "./store.js";
@@ -149,7 +150,15 @@ export function pauseFromPi(store: CaptainStore, slug: string, by: string, reaso
 export const wakeFor = (start?: Partial<StartDeps>): Wake =>
   systemdWake({ run: start?.run, paths: start?.paths });
 
-/** Resumes a paused mission for Pi, then wakes its service, which exits while paused (exit 3). */
+/** Resume's tool check (Q51 A) with start's own runner and paths, so tests stub both, as `wakeFor` does. */
+export const resumeCheckFor = (start?: Partial<StartDeps>): ResumeCheck =>
+  resumeToolCheck({ run: start?.run, paths: start?.paths });
+
+/**
+ * Resumes a paused mission for Pi, then wakes its service, which exits while paused (exit 3). `check` (Q51 A,
+ * `captain.resume` and `/captain resume` pass it; a card answer never runs it) comes first: any refusal leaves
+ * the mission paused, its card open and the service asleep, and the message lists each one as start does.
+ */
 export function resumeFromPi(
   store: CaptainStore,
   slug: string,
@@ -157,9 +166,15 @@ export function resumeFromPi(
   reason: string,
   wake?: Wake,
   at = Date.now(),
+  check?: ResumeCheck,
 ) {
   const mission = store.getMission(slug);
   if (!mission) throw new Error(`Unknown mission: ${slug}`);
+  const refusals = check ? check(store, slug) : [];
+  if (refusals.length > 0) {
+    const lines = [`resume ${slug} refused:`, ...refusals.map((r) => `  ${r.rule}: ${r.reason}`)];
+    return { resumed: false, status: mission.status, message: lines.join("\n"), wake: null, refusals };
+  }
   const resumed = store.meter.resume(slug, by, reason, at);
   const status = store.getMission(slug)?.status ?? mission.status;
   let woke = null;
@@ -177,7 +192,7 @@ export function resumeFromPi(
   const message = resumed
     ? `resumed ${slug}; a cap still reached pauses it again at the next step. Service: ${woke?.reason ?? "not woken"}.`
     : `mission ${slug} is ${status}, not paused; nothing to resume`;
-  return { resumed, status, message, wake: woke };
+  return { resumed, status, message, wake: woke, refusals };
 }
 
 function capsChange(args: Record<string, unknown>): CapsChange {
@@ -252,7 +267,15 @@ export async function invokeControl(
   try {
     if (actionName === "pause") return pauseFromPi(store, slug, by, text(args.reason, "no reason given"));
     if (actionName === "resume")
-      return resumeFromPi(store, slug, by, text(args.reason, "no reason given"), wake);
+      return resumeFromPi(
+        store,
+        slug,
+        by,
+        text(args.reason, "no reason given"),
+        wake,
+        Date.now(),
+        resumeCheckFor(startOverrides),
+      );
     if (actionName === "card_answer") {
       const n = (v: unknown) => (typeof v === "number" ? v : undefined);
       const values = { tokens: n(args.tokenCap), minutes: n(args.minuteCap), dollars: n(args.dollarCap) };

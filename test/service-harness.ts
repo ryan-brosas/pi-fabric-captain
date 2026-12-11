@@ -145,7 +145,12 @@ export function override(
   };
 }
 
-export const systemctlCalls = (h: Harness) => h.calls.filter((c) => c[0] === "systemctl");
+/**
+ * The systemctl calls that act on units. `show-environment` only reads the user manager's environment for the
+ * proof check (Q53 A), so a refused start may make it; the Q53 tests assert it on their own.
+ */
+export const systemctlCalls = (h: Harness) =>
+  h.calls.filter((c) => c[0] === "systemctl" && !c.includes("show-environment"));
 export const rules = (r: { refusals: { rule: string }[] }) => r.refusals.map((x) => x.rule);
 
 export async function refusedWith(h: Harness, repo: string, rule: string): Promise<StartResult> {

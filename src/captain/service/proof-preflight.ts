@@ -19,6 +19,7 @@ import { type CommandRunner, firstLine } from "./exec.js";
 import { checkUnitCode } from "./preflight.js";
 import { gdpWiredTool, PROOF_TOOLS, resolveTools, toolHomeDirs } from "./tools.js";
 import type { Refusal, ToolPin } from "./types.js";
+import { serviceEnv } from "./unit-env.js";
 
 /** What start's proof pre-flight checks (Q49 B, 4.6b), read once from the base start uses. */
 export interface ProofScope {
@@ -89,7 +90,10 @@ export function proofScope(
 /** Where start pins tools from: the caller's `PATH` and home. */
 export interface PinFrom {
   searchPath: string;
-  home?: string;
+  /** Where `~/.bend/bin` and `~/.elan/bin` are looked for; null: only `searchPath` counts (resume, Q51). */
+  home?: string | null;
+  /** How `searchPath` is named in a `tool-missing` reason. Default `PATH`. */
+  label?: string;
 }
 
 /**
@@ -121,9 +125,13 @@ export function pinProofTools(
   for (const f of scope.laws) {
     for (const t of LAW_TOOLCHAINS[path.extname(f)] ?? []) need(t, `gdp-wired check runs it for ${f}`);
   }
-  const r = resolveTools([...why.keys()], from.searchPath, toolHomeDirs(from.home ?? os.homedir()));
+  const homeDirs = from.home === null ? {} : toolHomeDirs(from.home ?? os.homedir());
+  const r = resolveTools([...why.keys()], from.searchPath, homeDirs);
   for (const name of r.missing)
-    refusals.push({ rule: "tool-missing", reason: `${name} is not on PATH, but ${why.get(name)}` });
+    refusals.push({
+      rule: "tool-missing",
+      reason: `${name} is not on ${from.label ?? "PATH"}, but ${why.get(name)}`,
+    });
   out.push(...r.pins);
   // The repo's own gdp-wired is the one in-repo program the unit may run (verify finds it by path).
   const own = path.join(root, "node_modules", ".bin", "gdp-wired");
@@ -142,6 +150,8 @@ export interface ProofCheckDeps {
   git: string;
   /** The unit's fixed `PATH`: the checks resolve and run every tool with it, as verify in the unit does. */
   pathEnv: string;
+  /** The env file the unit loads: its lines join the checks' environment (Q53 A). */
+  envFile: string;
   out: (line: string) => void;
   /** Limits per check; default 4.6's (`PROOF_TIMEOUT_MS`, the kill grace, the output caps). */
   options?: Omit<ProofOptions, "env">;
@@ -154,11 +164,16 @@ const MAX_LISTED = 10;
 const TMP_PREFIX = "captain-proof-preflight-";
 
 /**
- * The environment the pre-flight's checks run in: the caller's, with the unit's `PATH`, so every tool resolves as
- * the unit resolves it. One function, so the rest of the unit's environment (Q53) can join it here.
+ * The environment the pre-flight's checks run in (Q53 A): the unit's, not the caller's. `serviceEnv` builds it
+ * from the systemd user manager, the user's passwd entry, the env file and the unit's `PATH`, so a variable set
+ * only in the caller's shell (`GOFLAGS`, `JAVA_HOME`, `BENDTT`, ...) never reaches the check, and one set only in
+ * the env file does. Throws when the user manager can't be read.
  */
-export function preflightEnv(pathEnv: string): NodeJS.ProcessEnv {
-  return { ...process.env, PATH: pathEnv };
+export function preflightEnv(
+  pathEnv: string,
+  deps: Pick<ProofCheckDeps, "run" | "envFile">,
+): NodeJS.ProcessEnv {
+  return serviceEnv(pathEnv, deps);
 }
 
 /** This process's pre-flight temp folders whose start has not returned (a long-lived host may run several). */
@@ -246,6 +261,8 @@ export async function checkProofsAtStart(
   deps: ProofCheckDeps,
 ): Promise<Refusal[]> {
   if (!scope) return [];
+  // Before the temp folder: a user manager start can't read leaves nothing behind.
+  const env = preflightEnv(deps.pathEnv, deps);
   sweepOldPreflights();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `${TMP_PREFIX}${process.pid}-`));
   running.add(tmp);
@@ -269,7 +286,7 @@ export async function checkProofsAtStart(
       worktree: dir,
       repoRoot: root,
       logPrefix: path.join(tmp, "logs", "proof"),
-      options: { ...deps.options, env: preflightEnv(deps.pathEnv) },
+      options: { ...deps.options, env },
       lawLines: plans.some((p) => p.tool === "gdp-wired") ? lawLineAt(root, scope.base) : undefined,
     });
     const failed = runs.flatMap((r) => checkProblems(r, flagged, `${scope.ref} (${sha})`));

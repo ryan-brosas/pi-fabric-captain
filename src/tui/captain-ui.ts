@@ -3,7 +3,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { formatSpend } from "../captain/caps.js";
-import { controlRoot, pauseFromPi, piActor, resumeFromPi, wakeFor } from "../captain/provider-control.js";
+import {
+  controlRoot,
+  pauseFromPi,
+  piActor,
+  resumeCheckFor,
+  resumeFromPi,
+  wakeFor,
+} from "../captain/provider-control.js";
 import { startFromPi } from "../captain/service/pi-start.js";
 import type { StartDeps } from "../captain/service/start.js";
 import type { Wake } from "../captain/service/wake.js";
@@ -93,9 +100,12 @@ async function control(
   try {
     const reason = tokens.slice(2).join(" ") || "no reason given";
     const by = piActor(ctx);
-    const r =
-      sub === "pause" ? pauseFromPi(store, slug, by, reason) : resumeFromPi(store, slug, by, reason, wake);
-    ctx.ui.notify(r.message, "info");
+    if (sub === "pause") ctx.ui.notify(pauseFromPi(store, slug, by, reason).message, "info");
+    else {
+      const check = resumeCheckFor(startOverrides);
+      const r = resumeFromPi(store, slug, by, reason, wake, Date.now(), check);
+      ctx.ui.notify(r.message, r.refusals.length > 0 ? "error" : "info");
+    }
   } catch (e) {
     ctx.ui.notify(e instanceof Error ? e.message : String(e), "error");
   } finally {
