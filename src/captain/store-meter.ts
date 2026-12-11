@@ -37,8 +37,9 @@ export interface Charged {
 /**
  * Slot pool events (4.3b). `slot.lost`: a live worker's lease was reclaimed and no slot was free, so the step
  * stops it. `slot.busy`: the pool stayed locked past its busy timeout, so a sync, heartbeat or release was skipped.
+ * `slot.beat_error`: the heartbeat timer caught another error; the run rethrows it before its next step.
  */
-export type SlotEventKind = "slot.lost" | "slot.busy";
+export type SlotEventKind = "slot.lost" | "slot.busy" | "slot.beat_error";
 
 /** Why a mission stopped starting workers. `caps`: a cap was reached (4.3b's card answers it). */
 export type PauseCause = "caps";

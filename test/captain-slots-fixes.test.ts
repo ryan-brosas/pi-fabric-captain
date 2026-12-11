@@ -309,4 +309,185 @@ describe("slot pool review fixes (4.3b)", () => {
       r.close();
     }
   });
+
+  test("M1: a beat that throws (not busy) never throws out of the timer; the run rejects before its next step", async () => {
+    const r = openRepo(["s0"]);
+    const pool = new SlotPool({ path: r.file, cap: 2 });
+    const { timer, every } = manualTimer();
+    const steps: number[] = [];
+    const escaped: unknown[] = [];
+    let stepsAtBeat = -1;
+    try {
+      const run = runMission(r.store, "m", {
+        ...fast,
+        host: new FakeHost({ s0: { hang: true } }),
+        slots: pool,
+        every,
+        now: () => 5,
+        onStep: (s) => steps.push(s.step),
+        wait: async () => {
+          stepsAtBeat = steps.length;
+          pool.beat = () => {
+            throw new Error("disk I/O error");
+          };
+          // Fired as the timer would: anything it throws would be uncaught, so exit 1.
+          try {
+            timer.beat?.();
+            timer.beat?.();
+          } catch (e) {
+            escaped.push(e);
+          }
+        },
+      });
+      await expect(run).rejects.toThrow("disk I/O error");
+      expect(escaped).toEqual([]);
+      // No step ran after the beat that threw.
+      expect(stepsAtBeat).toBeGreaterThan(0);
+      expect(steps.length).toBe(stepsAtBeat);
+      expect(events(r.store, "slot.beat_error")).toEqual([{ error: "disk I/O error", at: 5 }]);
+      expect(timer.stopped).toBe(true);
+    } finally {
+      pool.close();
+      r.close();
+    }
+  });
+
+  test("M1: `run` exits RUN_EXIT.error (2) when its real heartbeat timer hits a pool error", async () => {
+    const r = openRepo(["a"]);
+    // A 60 ms TTL beats every 10 ms on the real timer.
+    const pool = new SlotPool({ path: r.file, cap: 2, ttlMs: 60 });
+    const errs: string[] = [];
+    let waits = 0;
+    try {
+      const code = await cliMain(["run", r.repo, "m"], {
+        envFile: path.join(os.tmpdir(), `captain-slots-no-env-${process.pid}`, "env"),
+        host: new FakeHost({ a: { hang: true } }),
+        slots: pool,
+        out: () => {},
+        err: (l) => errs.push(l),
+        wait: async () => {
+          waits += 1;
+          if (waits > 5) throw new Error("run did not end");
+          pool.beat = () => {
+            throw new Error("database or disk is full");
+          };
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        },
+      });
+      expect(code).toBe(2);
+      expect(waits).toBe(1);
+      expect(errs).toEqual(["run m failed: database or disk is full"]);
+      expect(events(r.store, "slot.beat_error").map((e) => e.error)).toEqual(["database or disk is full"]);
+    } finally {
+      pool.close();
+      r.close();
+    }
+  });
+
+  test("S1: a run's start keeps its live workers' leases, so no other service takes their slots first", async () => {
+    const r = openRepo(["s0"]);
+    const pool = new SlotPool({ path: r.file, cap: 1 });
+    const other = new SlotPool({ path: r.file, cap: 1 });
+    const host = new FakeHost({ s0: { hang: true } });
+    const taken: unknown[] = [];
+    const lost: string[][] = [];
+    try {
+      await runStep(r.store, "m", { ...fast, host, slots: pool });
+      const [w] = r.store.listUnsettledWorkers("m");
+      if (!w) throw new Error("no worker started");
+      const run = runMission(r.store, "m", {
+        ...fast,
+        host,
+        slots: pool,
+        maxSteps: 1,
+        wait: async () => {},
+        // Called right after the run start's free, before the first step: another service tries for the slot.
+        every: () => {
+          taken.push(other.take("x", H2, "worker", Date.now()));
+          return () => {};
+        },
+        onStep: (s) => lost.push(s.leasesLost),
+      });
+      await expect(run).rejects.toThrow("still had work");
+      expect(taken).toEqual([{ ok: false, why: "full", live: 1, cap: 1 }]);
+      expect(lost).toEqual([[]]);
+      expect(host.stopped).toEqual([]);
+      expect(pool.ids()).toEqual([w.id]);
+    } finally {
+      pool.close();
+      other.close();
+      r.close();
+    }
+  });
+
+  test("S2: a lost lease never stops a worker that already settled: it settles, and frees nothing twice", async () => {
+    const r = openRepo(["s0"]);
+    const ttl = 1000;
+    const pool = new SlotPool({ path: r.file, cap: 1, ttlMs: ttl });
+    const other = new SlotPool({ path: r.file, cap: 1, ttlMs: ttl });
+    const fake = new FakeHost({ s0: { hang: true } });
+    let done = false;
+    const host: WorkerHost = {
+      start: (req) => fake.start(req),
+      stop: (t) => fake.stop(t),
+      observe: async (ws) =>
+        done
+          ? ws.map((w) => ({
+              workerId: w.id,
+              state: "settled" as const,
+              outcome: "completed" as const,
+              verdict: null,
+              summary: "done",
+            }))
+          : fake.observe(ws),
+    };
+    let t = 0;
+    const opts = { ...fast, host, slots: pool, now: () => t };
+    try {
+      await runStep(r.store, "m", opts);
+      const [w] = r.store.listUnsettledWorkers("m");
+      if (!w) throw new Error("no worker started");
+      t = 5 * ttl;
+      expect(other.take("x", H2, "worker", t).ok).toBe(true);
+      done = true;
+      const step = await runStep(r.store, "m", opts);
+      expect(step.leasesLost).toEqual([w.id]);
+      expect(kinds(step)).not.toContain("stopWorker");
+      expect(step.applied.find((a) => a.effect.kind === "settle")?.effect).toMatchObject({
+        workerId: w.id,
+        outcome: "completed",
+      });
+      expect(fake.stopped).toEqual([]);
+      expect(pool.ids()).toEqual(["x"]);
+    } finally {
+      pool.close();
+      other.close();
+      r.close();
+    }
+  });
+
+  test("S3: a busy sync reports no live worker lost and stops none", async () => {
+    const r = openRepo(["s0"]);
+    const pool = new SlotPool({ path: r.file, cap: 2, busyTimeoutMs: 10 });
+    const host = new FakeHost({ s0: { hang: true } });
+    const lock = new DatabaseSync(r.file);
+    try {
+      await runStep(r.store, "m", { ...fast, host, slots: pool, now: () => 1 });
+      const [w] = r.store.listUnsettledWorkers("m");
+      if (!w) throw new Error("no worker started");
+      lock.exec("BEGIN IMMEDIATE");
+      const step = await runStep(r.store, "m", { ...fast, host, slots: pool, now: () => 2 });
+      lock.exec("COMMIT");
+      expect(step.leasesLost).toEqual([]);
+      expect(kinds(step)).not.toContain("stopWorker");
+      expect(host.stopped).toEqual([]);
+      expect(events(r.store, "slot.lost")).toEqual([]);
+      expect(events(r.store, "slot.busy")).toEqual([{ what: "sync", at: 2 }]);
+      expect(r.store.listUnsettledWorkers("m").map((x) => x.id)).toEqual([w.id]);
+    } finally {
+      lock.close();
+      pool.close();
+      r.close();
+    }
+  });
 });

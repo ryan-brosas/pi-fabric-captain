@@ -517,9 +517,11 @@ export async function runMission(
   const intervalMs = options.intervalMs ?? 60_000;
   const maxSteps = options.maxSteps ?? Number.POSITIVE_INFINITY;
   const results: StepResult[] = [];
-  const stopBeat = startHeartbeat(store, slug, options);
+  const beat = startHeartbeat(store, slug, options);
   try {
     while (results.length < maxSteps) {
+      // A beat's error ends the run as an error (`RUN_EXIT.error`, which the unit restarts), never mid-step.
+      if (beat.failure) throw beat.failure.error;
       const r = await runStep(store, slug, options);
       results.push(r);
       options.onStep?.(r);
@@ -529,7 +531,7 @@ export async function runMission(
       await wait(intervalMs);
     }
   } finally {
-    stopBeat();
+    beat.stop();
   }
   throw new Error(`Mission ${slug} still had work after ${maxSteps} steps`);
 }
@@ -540,22 +542,45 @@ const everyInterval = (beat: () => void, ms: number): (() => void) => {
   return () => clearInterval(timer);
 };
 
+/** A run's heartbeat timer: its stop, and the first error a beat threw (a busy pool is not an error). */
+interface Heartbeat {
+  stop: () => void;
+  failure: { error: unknown } | null;
+}
+
 /**
  * At a run's start nothing of the mission is in flight but its live workers, so every other lease of this holder
  * is freed (any kind). Then, while the run lasts, a timer beats this process's leases independent of steps, so a
- * long step keeps them and only a dead service lets them expire. Returns the timer's stop.
+ * long step keeps them and only a dead service lets them expire. A beat never throws out of the timer (that
+ * would exit 1, the blocked code): it keeps its first error, records `slot.beat_error`, and the run rethrows it.
  */
-function startHeartbeat(store: CaptainStore, slug: string, options: MissionRunOptions): () => void {
+function startHeartbeat(store: CaptainStore, slug: string, options: MissionRunOptions): Heartbeat {
+  const hb: Heartbeat = { stop: () => {}, failure: null };
   const pool = options.slots;
   const mission = store.getMission(slug);
-  if (!pool || !mission) return () => {};
+  if (!pool || !mission) return hb;
   const now = options.now ?? Date.now;
   const live = store.listUnsettledWorkers(slug).map((w) => w.id);
   if (!pool.freeHolder(leaseHolder(mission), live)) {
     store.meter.slotEvent(slug, "slot.busy", { what: "start", at: now() });
   }
   const ms = options.heartbeatMs ?? Math.max(1, Math.floor(pool.ttlMs / 6));
-  return (options.every ?? everyInterval)(() => beatLeases(store, mission, pool, now()), ms);
+  const tick = () => {
+    try {
+      beatLeases(store, mission, pool, now());
+    } catch (error) {
+      if (hb.failure) return;
+      hb.failure = { error };
+      const message = error instanceof Error ? error.message : String(error);
+      try {
+        store.meter.slotEvent(slug, "slot.beat_error", { error: message, at: now() });
+      } catch {
+        // The store may be failing too; the kept error still ends the run.
+      }
+    }
+  };
+  hb.stop = (options.every ?? everyInterval)(tick, ms);
+  return hb;
 }
 
 /**
