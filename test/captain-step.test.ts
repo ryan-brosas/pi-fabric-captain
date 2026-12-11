@@ -1,120 +1,23 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import childProcess, { execFileSync } from "node:child_process";
+import childProcess from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { verifySlice } from "../src/captain/git-refinery.js";
-import { classifyRisk } from "../src/captain/risk.js";
 import { decide } from "../src/captain/step/decide.js";
-import { runMission, runStep, type StepResult, tracePath } from "../src/captain/step/runner.js";
-import type { Observation, Snapshot, WorkerHost, WorkerStartRequest } from "../src/captain/step/types.js";
-import { CaptainStore } from "../src/captain/store.js";
-import type { SliceRecord, WorkerRecord } from "../src/captain/types.js";
-import { readHerdrReport } from "../src/herdr/settlement.js";
-
-function git(cwd: string, args: string[]): string {
-  return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-}
-
-function initGitRepo(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "captain-step-"));
-  git(dir, ["init", "-b", "main"]);
-  git(dir, ["config", "user.name", "Captain Test"]);
-  git(dir, ["config", "user.email", "captain@example.com"]);
-  fs.writeFileSync(path.join(dir, "README.md"), "# test\n", "utf8");
-  git(dir, ["add", "."]);
-  git(dir, ["commit", "-m", "initial"]);
-  return dir;
-}
-
-function commitFile(cwd: string, relPath: string, content: string): void {
-  const full = path.join(cwd, relPath);
-  fs.mkdirSync(path.dirname(full), { recursive: true });
-  fs.writeFileSync(full, content, "utf8");
-  git(cwd, ["add", relPath]);
-  git(cwd, ["commit", "-m", `add ${relPath}`]);
-}
-
-type Verdict = "pass" | "fail" | "none";
-interface Plan {
-  builder?: "completed" | "failed" | "blocked";
-  verdict?: Verdict;
-}
-
-/**
- * Each worker does its work on its first observation (reported as running) and settles on the next.
- * Builders commit `<slice>/file.txt` and write report.json; reviewers write a verdict.
- */
-class FakeHost implements WorkerHost {
-  readonly started: WorkerStartRequest[] = [];
-  /** The files each builder's worktree held when it started. */
-  readonly filesAtStart = new Map<string, string[]>();
-  private readonly runs = new Map<string, { req: WorkerStartRequest; worked: boolean }>();
-
-  constructor(private readonly plans: Record<string, Plan> = {}) {}
-
-  async start(req: WorkerStartRequest): Promise<{ terminal: string }> {
-    const terminal = `fake:${this.started.length + 1}`;
-    this.started.push(req);
-    this.runs.set(terminal, { req, worked: false });
-    if (req.role === "builder") this.filesAtStart.set(req.sliceId, git(req.cwd, ["ls-files"]).split("\n"));
-    return { terminal };
-  }
-
-  async observe(workers: readonly WorkerRecord[]): Promise<Observation[]> {
-    return workers.map((w): Observation => {
-      const run = this.runs.get(w.terminal);
-      if (!run) throw new Error(`unknown terminal ${w.terminal}`);
-      if (!run.worked) {
-        this.work(run.req);
-        run.worked = true;
-        return { workerId: w.id, state: "running" };
-      }
-      const report = readHerdrReport(w.reportPath);
-      if (!report) return { workerId: w.id, state: "running" };
-      return {
-        workerId: w.id,
-        state: "settled",
-        outcome: report.status,
-        verdict: report.verdict ?? null,
-        summary: report.summary ?? "",
-      };
-    });
-  }
-
-  async stop(): Promise<void> {}
-
-  private work(req: WorkerStartRequest): void {
-    const plan = this.plans[req.sliceId] ?? {};
-    let report: Record<string, unknown>;
-    if (req.role === "builder") {
-      const status = plan.builder ?? "completed";
-      if (status === "completed") commitFile(req.cwd, `${req.sliceId}/file.txt`, `${req.sliceId}\n`);
-      report = { status, summary: `${req.sliceId} ${status}` };
-    } else {
-      const verdict = plan.verdict ?? "pass";
-      report = { status: "completed", summary: verdict === "fail" ? "found a bug" : "looks good" };
-      if (verdict !== "none") report.verdict = verdict;
-    }
-    fs.writeFileSync(req.reportPath, JSON.stringify(report), "utf8");
-  }
-}
-
-const fast = { verifyCommands: ["true"], postMergeCommands: ["true"], maxSteps: 60 };
-const kinds = (r: StepResult): string[] => r.applied.map((a) => a.effect.kind);
-
-function withRepo(fn: (repo: string, store: CaptainStore) => Promise<void>): () => Promise<void> {
-  return async () => {
-    const repo = initGitRepo();
-    const store = new CaptainStore(repo);
-    try {
-      await fn(repo, store);
-    } finally {
-      store.close();
-      fs.rmSync(repo, { recursive: true, force: true });
-    }
-  };
-}
+import { runMission, runStep, tracePath } from "../src/captain/step/runner.js";
+import type { Snapshot } from "../src/captain/step/types.js";
+import {
+  commitFile,
+  FakeHost,
+  fast,
+  git,
+  kinds,
+  missionFixture,
+  receipt,
+  slice,
+  withRepo,
+  worker,
+} from "./step-fixtures.js";
 
 describe("Captain step: claim to merge against fake workers", () => {
   test(
@@ -172,7 +75,12 @@ describe("Captain step: claim to merge against fake workers", () => {
       ]);
       for (const r of host.started) {
         expect(r.cwd).toBe(path.join(mission.driveDir, "worktrees", r.sliceId));
-        expect(r.labels).toEqual({ mission: "m", slice: r.sliceId, role: r.role });
+        expect(r.labels).toEqual({
+          mission: "m",
+          slice: r.sliceId,
+          role: r.role,
+          worker: expect.any(String),
+        });
         expect(r.readOnly).toBe(r.role !== "builder");
         expect(r.template).toBe(r.role === "builder" ? "builder" : "reviewer");
         expect(r.reportPath.startsWith(path.join(mission.driveDir, "workers"))).toBe(true);
@@ -199,70 +107,16 @@ describe("Captain step: claim to merge against fake workers", () => {
   );
 
   test("decide is pure: the same snapshot gives the same effects and touches no file or process", async () => {
-    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "captain-decide-"));
-    const store = new CaptainStore(repo);
-    const mission = store.initMission({ slug: "p", goal: "Pure" });
-    store.close();
-    fs.rmSync(repo, { recursive: true, force: true });
-    const slice = (
-      id: string,
-      status: SliceRecord["status"],
-      extra: Partial<SliceRecord> = {},
-    ): SliceRecord => ({
-      missionSlug: "p",
-      id,
-      title: id.toUpperCase(),
-      description: "",
-      status,
-      kind: "parallel",
-      seatRunner: "pi-durable",
-      seatMachine: null,
-      scopeGlobs: [`${id}/**`],
-      dependsOn: [],
-      parentSliceId: null,
-      worktreePath: null,
-      branchName: null,
-      headSha: null,
-      terminalAddress: null,
-      retryCount: 0,
-      verifyReceipt: null,
-      reviews: [],
-      lastError: null,
-      createdAt: 1,
-      updatedAt: 1,
-      ...extra,
-    });
-    const worker = (id: string, sliceId: string, role: WorkerRecord["role"], patchId: string | null) => ({
-      id,
-      missionSlug: "p",
-      sliceId,
-      role,
-      terminal: `t-${id}`,
-      reportPath: `/nowhere/${id}/report.json`,
-      patchId,
-      startedAt: 1,
-      endedAt: null,
-      outcome: null,
-      verdict: null,
-      summary: null,
-    });
-    const receipt = {
-      headSha: "h1",
-      patchId: "p1",
-      dirty: false,
-      risk: classifyRisk(["b/file.txt"], 2),
-      commands: [],
-      passed: true,
-      verifiedAt: 1,
-    };
+    const mission = missionFixture("p");
     const snapshot: Snapshot = {
       mission,
       slices: [
         slice("a", "pending"),
-        slice("b", "completed", { verifyReceipt: receipt }),
+        slice("b", "completed", { verifyReceipt: receipt(["b/file.txt"]) }),
         slice("c", "in_progress"),
       ],
       workers: [worker("wc", "c", "builder", null), worker("wb", "b", "reviewer", "p1")],
+      settled: [],
       observations: [
         { workerId: "wc", state: "settled", outcome: "completed", verdict: null, summary: "built" },
         { workerId: "wb", state: "settled", outcome: "completed", verdict: "pass", summary: "ok" },
@@ -286,6 +140,11 @@ describe("Captain step: claim to merge against fake workers", () => {
       spyOn(fs, "mkdirSync"),
       spyOn(childProcess, "execFileSync"),
       spyOn(childProcess, "spawnSync"),
+      spyOn(Date, "now"),
+      spyOn(Math, "random"),
+      spyOn(performance, "now"),
+      spyOn(globalThis.crypto, "randomUUID"),
+      spyOn(globalThis.crypto, "getRandomValues"),
     ];
     let first: ReturnType<typeof decide>;
     let second: ReturnType<typeof decide>;
@@ -319,6 +178,8 @@ describe("Captain step: claim to merge against fake workers", () => {
         summary: "ok",
         endedAt: 1000,
       },
+      { kind: "complete", sliceId: "c", workerId: "wc" },
+      { kind: "verify", sliceId: "c" },
       {
         kind: "recordReview",
         sliceId: "b",
@@ -331,11 +192,17 @@ describe("Captain step: claim to merge against fake workers", () => {
         recordedAt: 1000,
       },
       { kind: "claim", sliceId: "a" },
+      { kind: "prepare", sliceId: "a" },
       { kind: "startWorker", sliceId: "a", role: "builder", patchId: null },
-      { kind: "complete", sliceId: "c" },
-      { kind: "verify", sliceId: "c" },
       { kind: "merge", sliceId: "b" },
     ]);
+  });
+
+  test("decide reads no clock and no randomness, and imports only pure modules", () => {
+    const source = fs.readFileSync(path.join(import.meta.dir, "../src/captain/step/decide.ts"), "utf8");
+    const imports = [...source.matchAll(/from "([^"]+)"/g)].map((m) => m[1]).sort();
+    expect(imports).toEqual(["../caps.js", "../kernel.js", "../scope.js", "../types.js", "./types.js"]);
+    expect(source).not.toMatch(/\bDate\b|Math\.random|crypto|performance|process\./);
   });
 
   test(
@@ -389,7 +256,7 @@ describe("Captain step: claim to merge against fake workers", () => {
       const host = new FakeHost();
       const step = () => runStep(store, "s", { host, ...fast });
 
-      expect(kinds(await step())).toEqual(["claim", "startWorker"]);
+      expect(kinds(await step())).toEqual(["claim", "prepare", "startWorker"]);
       expect(kinds(await step())).toEqual([]);
       expect(kinds(await step())).toEqual(["settle", "complete", "verify"]);
       const p1 = store.getSlice("s", "x")?.verifyReceipt?.patchId as string;

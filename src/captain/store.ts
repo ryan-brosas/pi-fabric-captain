@@ -9,27 +9,26 @@ import {
   rowToDecision,
   rowToMission,
   rowToSlice,
-  rowToWorker,
   sanitizeSlug,
   writeCapyDrive,
   writeMissionSnapshot,
 } from "./store-schema.js";
+import { type AddWorkerInput, type WorkerSettlement, WorkerTable } from "./store-workers.js";
 import type {
   Caps,
   DecisionCard,
   MissionRecord,
   MissionSnapshot,
   ReviewVerdict,
-  Role,
   SliceKind,
   SliceRecord,
   SliceStatus,
   Spend,
   VerifyReceipt,
-  WorkerOutcome,
   WorkerRecord,
-  WorkerVerdict,
 } from "./types.js";
+
+export type { AddWorkerInput, WorkerSettlement } from "./store-workers.js";
 
 export interface InitMissionInput {
   slug: string;
@@ -69,33 +68,12 @@ export interface AddSliceInput {
   parentSliceId?: string;
 }
 
-export interface AddWorkerInput {
-  id: string;
-  missionSlug: string;
-  sliceId: string;
-  role: Role;
-  terminal: string;
-  reportPath: string;
-  patchId?: string | null;
-  startedAt: number;
-}
-
-export interface WorkerSettlement {
-  outcome: WorkerOutcome;
-  verdict: WorkerVerdict | null;
-  summary: string;
-  endedAt: number;
-}
-
-const ROLES: readonly string[] = ["builder", ...LENSES];
-const OUTCOMES: readonly string[] = ["completed", "failed", "blocked"];
-const VERDICTS: readonly (string | null)[] = ["pass", "fail", null];
-
 export class CaptainStore {
   readonly repoRoot: string;
   readonly captainsRoot: string;
   readonly dbPath: string;
   private readonly db: DatabaseSync;
+  private readonly workers: WorkerTable;
 
   constructor(repoRoot: string, dbFileName = "captain.sqlite") {
     this.repoRoot = path.resolve(repoRoot);
@@ -111,6 +89,11 @@ export class CaptainStore {
       this.db.close();
       throw err;
     }
+    this.workers = new WorkerTable(
+      this.db,
+      (slug, kind, payload, sliceId) => this.recordEvent(slug, kind, payload, sliceId),
+      wholeNumber,
+    );
   }
 
   close(): void {
@@ -440,28 +423,21 @@ export class CaptainStore {
     reason: string,
     nextStatus: SliceStatus,
   ): { ok: true; slice: SliceRecord } | { ok: false; reason: string } {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const slice = this.getSlice(missionSlug, sliceId);
-      if (!slice) {
-        this.db.exec("ROLLBACK");
-        return { ok: false, reason: `Unknown slice: ${sliceId}` };
-      }
+    const found = this.transaction(() => {
+      if (!this.getSlice(missionSlug, sliceId)) return false;
       this.db
         .prepare(
           "UPDATE slices SET status = ?, last_error = ?, updated_at = ? WHERE mission_slug = ? AND id = ?",
         )
         .run(nextStatus, reason, Date.now(), missionSlug, sliceId);
       this.recordEvent(missionSlug, "slice.released", { reason, nextStatus }, sliceId);
-      this.db.exec("COMMIT");
-      this.writeSnapshot(missionSlug);
-      const updated = this.getSlice(missionSlug, sliceId);
-      if (!updated) return { ok: false, reason: "Failed to reload slice" };
-      return { ok: true, slice: updated };
-    } catch (err) {
-      if (this.db.isTransaction) this.db.exec("ROLLBACK");
-      throw err;
-    }
+      return true;
+    });
+    if (!found) return { ok: false, reason: `Unknown slice: ${sliceId}` };
+    this.writeSnapshot(missionSlug);
+    const updated = this.getSlice(missionSlug, sliceId);
+    if (!updated) return { ok: false, reason: "Failed to reload slice" };
+    return { ok: true, slice: updated };
   }
 
   markSliceIntegrated(missionSlug: string, sliceId: string, mergeSha: string): SliceRecord {
@@ -477,80 +453,64 @@ export class CaptainStore {
     return updated;
   }
 
-  /** Records a started builder or reviewer. It stays unsettled until `settleWorker`. */
+  /** Runs `fn` in one transaction, or inside the caller's transaction when one is open. */
+  transaction<T>(fn: () => T): T {
+    if (this.db.isTransaction) return fn();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const out = fn();
+      this.db.exec("COMMIT");
+      return out;
+    } catch (err) {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /** Counts one more step of a mission and returns its number. */
+  nextStep(slug: string): number {
+    const row = this.db
+      .prepare("UPDATE missions SET steps = steps + 1 WHERE slug = ? RETURNING steps")
+      .get(slug) as { steps: number } | undefined;
+    if (!row) throw new Error(`Unknown mission: ${slug}`);
+    return Number(row.steps);
+  }
+
+  /** Records a builder or reviewer, before its host starts it. It stays unsettled until `settleWorker`. */
   addWorker(input: AddWorkerInput): WorkerRecord {
-    if (!ROLES.includes(input.role)) throw new TypeError(`Unknown worker role: ${String(input.role)}`);
     if (!this.getSlice(input.missionSlug, input.sliceId)) {
       throw new Error(`Unknown slice: ${input.missionSlug}/${input.sliceId}`);
     }
-    this.db
-      .prepare(
-        `INSERT INTO workers (
-          id, mission_slug, slice_id, role, terminal, report_path, patch_id, started_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        input.id,
-        input.missionSlug,
-        input.sliceId,
-        input.role,
-        input.terminal,
-        input.reportPath,
-        input.patchId ?? null,
-        wholeNumber("worker.startedAt", input.startedAt),
-      );
-    this.recordEvent(
-      input.missionSlug,
-      "worker.started",
-      { id: input.id, role: input.role, terminal: input.terminal, patchId: input.patchId ?? null },
-      input.sliceId,
-    );
-    const worker = this.getWorker(input.id);
-    if (!worker) throw new Error(`Failed to load worker ${input.id}`);
-    return worker;
+    return this.transaction(() => this.workers.add(input));
   }
 
   getWorker(id: string): WorkerRecord | null {
-    const row = this.db.prepare("SELECT * FROM workers WHERE id = ?").get(id) as
-      | Record<string, unknown>
-      | undefined;
-    return row ? rowToWorker(row) : null;
+    return this.workers.get(id);
   }
 
   /** Workers of a mission that have not settled, oldest first. */
   listUnsettledWorkers(missionSlug: string): WorkerRecord[] {
-    const rows = this.db
-      .prepare(
-        "SELECT * FROM workers WHERE mission_slug = ? AND ended_at IS NULL ORDER BY started_at ASC, rowid ASC",
-      )
-      .all(missionSlug) as Record<string, unknown>[];
-    return rows.map((r) => rowToWorker(r));
+    return this.workers.list(missionSlug, "unsettled");
+  }
+
+  /** Settled workers of a mission whose result no step has acted on yet, oldest first. */
+  listUnappliedWorkers(missionSlug: string): WorkerRecord[] {
+    return this.workers.list(missionSlug, "unapplied");
+  }
+
+  /** Records the terminal a host started a worker in. A worker gets one terminal. */
+  setWorkerTerminal(id: string, terminal: string): WorkerRecord {
+    return this.transaction(() => this.workers.setTerminal(id, terminal));
   }
 
   /** Settles a worker once. Settling an unknown or settled worker throws. */
   settleWorker(id: string, settlement: WorkerSettlement): WorkerRecord {
-    if (!OUTCOMES.includes(settlement.outcome)) {
-      throw new TypeError(`Unknown worker outcome: ${String(settlement.outcome)}`);
-    }
-    if (!VERDICTS.includes(settlement.verdict)) {
-      throw new TypeError(`Unknown worker verdict: ${String(settlement.verdict)}`);
-    }
-    const res = this.db
-      .prepare(
-        "UPDATE workers SET ended_at = ?, outcome = ?, verdict = ?, summary = ? WHERE id = ? AND ended_at IS NULL",
-      )
-      .run(
-        wholeNumber("worker.endedAt", settlement.endedAt),
-        settlement.outcome,
-        settlement.verdict,
-        settlement.summary,
-        id,
-      );
-    const worker = this.getWorker(id);
-    if (!worker) throw new Error(`Unknown worker: ${id}`);
-    if (res.changes === 0) throw new Error(`Worker ${id} already settled`);
-    this.recordEvent(worker.missionSlug, "worker.settled", { id, ...settlement }, worker.sliceId);
-    return worker;
+    return this.transaction(() => this.workers.settle(id, settlement));
+  }
+
+  /** Marks a settled worker's result as acted on. Call it in the transaction that acts on it. */
+  markWorkerApplied(id: string, at: number): WorkerRecord {
+    return this.transaction(() => this.workers.markApplied(id, at));
   }
 
   upsertDecision(card: DecisionCard): void {

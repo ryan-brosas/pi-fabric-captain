@@ -87,7 +87,8 @@ export interface WorkerRecord {
   missionSlug: string;
   sliceId: string;
   role: Role;
-  terminal: string;
+  /** Null from when the worker is recorded until its host reports the terminal it started. */
+  terminal: string | null;
   reportPath: string;
   /** Reviewers: the patch-id of the change they review. Builders: null. */
   patchId: string | null;
@@ -96,6 +97,8 @@ export interface WorkerRecord {
   outcome: WorkerOutcome | null;
   verdict: WorkerVerdict | null;
   summary: string | null;
+  /** When a step acted on the settled result; null until then. */
+  appliedAt: number | null;
 }
 
 export interface SliceRecord {

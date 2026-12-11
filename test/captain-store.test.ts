@@ -201,6 +201,7 @@ describe("CaptainStore (SQLite WAL + Capy Drive + kernel caps + scope leases)", 
         outcome: null,
         verdict: null,
         summary: null,
+        appliedAt: null,
       });
       store.addWorker({
         id: "w2",
@@ -268,6 +269,80 @@ describe("CaptainStore (SQLite WAL + Capy Drive + kernel caps + scope leases)", 
       );
     } finally {
       store.close();
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("records a worker before its terminal, settles it, and marks its result applied once", () => {
+    const repo = tempRepo();
+    const store = new CaptainStore(repo);
+    try {
+      store.initMission({ slug: "wk", goal: "Workers" });
+      store.addSlice({ missionSlug: "wk", id: "s1", title: "One", scopeGlobs: ["a/**"] });
+      const base = {
+        missionSlug: "wk",
+        sliceId: "s1",
+        role: "builder" as const,
+        reportPath: "r",
+        startedAt: 1,
+      };
+      expect(store.addWorker({ ...base, id: "w1" }).terminal).toBeNull();
+      expect(store.setWorkerTerminal("w1", "t1").terminal).toBe("t1");
+      expect(() => store.setWorkerTerminal("w1", "t2")).toThrow("Worker w1 already has terminal t1");
+
+      expect(() => store.markWorkerApplied("w1", 5)).toThrow("Worker w1 has not settled");
+      expect(store.listUnappliedWorkers("wk")).toEqual([]);
+      store.settleWorker("w1", { outcome: "failed", verdict: null, summary: "x", endedAt: 4 });
+      expect(store.listUnappliedWorkers("wk").map((w) => w.id)).toEqual(["w1"]);
+      expect(store.markWorkerApplied("w1", 5).appliedAt).toBe(5);
+      expect(() => store.markWorkerApplied("w1", 6)).toThrow("Worker w1 was already applied");
+      expect(store.listUnappliedWorkers("wk")).toEqual([]);
+
+      store.addWorker({ ...base, id: "w2" });
+      expect(() =>
+        store.transaction(() => {
+          store.settleWorker("w2", { outcome: "completed", verdict: null, summary: "", endedAt: 7 });
+          throw new Error("crash");
+        }),
+      ).toThrow("crash");
+      expect(store.getWorker("w2")?.endedAt).toBeNull();
+
+      expect([store.nextStep("wk"), store.nextStep("wk")]).toEqual([1, 2]);
+      expect(() => store.nextStep("nope")).toThrow("Unknown mission: nope");
+    } finally {
+      store.close();
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("the workers table refuses bad roles, outcomes, half-settled rows and unknown slices", () => {
+    const repo = tempRepo();
+    const store = new CaptainStore(repo);
+    store.initMission({ slug: "wk", goal: "Workers" });
+    store.addSlice({ missionSlug: "wk", id: "s1", title: "One", scopeGlobs: ["a/**"] });
+    store.close();
+    const db = new DatabaseSync(store.dbPath);
+    try {
+      db.exec("PRAGMA foreign_keys = ON");
+      const insert = (cols: string, vals: string) =>
+        db.exec(
+          `INSERT INTO workers (id, mission_slug, slice_id, report_path, started_at, ${cols}) VALUES ('x', 'wk', 's1', 'r', 1, ${vals})`,
+        );
+      expect(() => insert("role", "'captain'")).toThrow("CHECK constraint failed");
+      expect(() => insert("role, ended_at, outcome", "'builder', 2, 'done'")).toThrow(
+        "CHECK constraint failed",
+      );
+      expect(() => insert("role, verdict", "'reviewer', 'maybe'")).toThrow("CHECK constraint failed");
+      expect(() => insert("role, ended_at", "'builder', 2")).toThrow("CHECK constraint failed");
+      expect(() => insert("role, applied_at", "'builder', 2")).toThrow("CHECK constraint failed");
+      expect(() =>
+        db.exec(
+          "INSERT INTO workers (id, mission_slug, slice_id, role, report_path, started_at) VALUES ('y', 'wk', 'zz', 'builder', 'r', 1)",
+        ),
+      ).toThrow("FOREIGN KEY constraint failed");
+      insert("role", "'builder'");
+    } finally {
+      db.close();
       fs.rmSync(repo, { recursive: true, force: true });
     }
   });

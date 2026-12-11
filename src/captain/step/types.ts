@@ -19,14 +19,20 @@ export interface WorkerStartRequest {
   cwd: string;
   prompt: string;
   reportPath: string;
-  labels: { mission: string; slice: string; role: Role };
+  /** `worker` is the worker's id. A host finds a worker with no recorded terminal by these labels. */
+  labels: { mission: string; slice: string; role: Role; worker: string };
   /** Reviewers may not change the worktree. */
   readOnly: boolean;
 }
 
 /** One unsettled worker as its host sees it now. */
 export type Observation =
-  | { workerId: string; state: "running" }
+  | {
+      workerId: string;
+      state: "running";
+      /** The terminal the host found by labels for a worker recorded without one. */
+      terminal?: string;
+    }
   | {
       workerId: string;
       state: "settled";
@@ -38,6 +44,10 @@ export type Observation =
 /** Runs builders and reviewers. `hc` in production (4.1b), a fake in tests. */
 export interface WorkerHost {
   start(request: WorkerStartRequest): Promise<{ terminal: string }>;
+  /**
+   * Reports each worker's state. A worker with a null terminal was recorded but may not have started:
+   * find it by its labels and report it running with its terminal, or settled `failed` if none exists.
+   */
   observe(workers: readonly WorkerRecord[]): Promise<Observation[]>;
   stop(terminal: string): Promise<void>;
 }
@@ -46,12 +56,18 @@ export interface WorkerHost {
 export interface Snapshot {
   mission: MissionRecord;
   slices: SliceRecord[];
-  /** Unsettled workers only. */
+  /** Unsettled workers. */
   workers: WorkerRecord[];
+  /** Settled workers whose result no step has acted on yet. */
+  settled: WorkerRecord[];
   observations: Observation[];
   now: number;
 }
 
+/**
+ * `recordReview`, `complete`, `discard` and `block` with a `workerId` act on that settled worker's
+ * result; the runner marks the worker applied in the same transaction, so each result is acted on once.
+ */
 export type Effect =
   | {
       kind: "settle";
@@ -63,6 +79,10 @@ export type Effect =
       summary: string;
       endedAt: number;
     }
+  /** Records the terminal a host found for a worker recorded without one. */
+  | { kind: "attach"; sliceId: string; workerId: string; terminal: string }
+  /** Stops a live worker whose slice is no longer in progress or completed, and settles it blocked. */
+  | { kind: "stopWorker"; sliceId: string; workerId: string; terminal: string; reason: string }
   | {
       kind: "recordReview";
       sliceId: string;
@@ -76,12 +96,16 @@ export type Effect =
       recordedAt: number;
     }
   | { kind: "claim"; sliceId: string }
+  /** Creates the slice worktree, or records an existing one. */
+  | { kind: "prepare"; sliceId: string }
   | { kind: "startWorker"; sliceId: string; role: Role; patchId: string | null }
-  | { kind: "complete"; sliceId: string }
+  | { kind: "complete"; sliceId: string; workerId: string }
   | { kind: "verify"; sliceId: string }
   | { kind: "merge"; sliceId: string }
   /** The tracer's stand-in for failure handling; 4.2 replaces it with the judge and an Accept Card. */
-  | { kind: "block"; sliceId: string; reason: string };
+  | { kind: "block"; sliceId: string; reason: string; workerId?: string }
+  /** Acts on a builder result that has nothing left to do: its slice is no longer in progress. */
+  | { kind: "discard"; sliceId: string; workerId: string; reason: string };
 
 /** What applying one effect did. */
 export type EffectResult =

@@ -4,21 +4,29 @@ import { findScopeConflicts } from "../scope.js";
 import type {
   ReviewVerdict,
   SliceRecord,
+  SliceStatus,
   VerifyReceipt,
   WorkerOutcome,
   WorkerRecord,
   WorkerVerdict,
 } from "../types.js";
-import type { Effect, EffectResult, Observation, Snapshot } from "./types.js";
+import type { Effect, EffectResult, Snapshot } from "./types.js";
 
-type Settled = Extract<Observation, { state: "settled" }>;
 type ReviewFact = Pick<ReviewVerdict, "lens" | "passed" | "patchId" | "findings">;
+
+/** A settled worker's result that no step has acted on yet. */
+interface Outcome {
+  worker: WorkerRecord;
+  outcome: WorkerOutcome;
+  verdict: WorkerVerdict | null;
+  summary: string;
+}
 
 /** A review passes only when the reviewer completed and said "pass". Anything else fails closed. */
 export const reviewPassed = (outcome: WorkerOutcome, verdict: WorkerVerdict | null): boolean =>
   outcome === "completed" && verdict === "pass";
 
-function reviewFindings(o: Settled): string {
+function reviewFindings(o: Outcome): string {
   if (o.outcome !== "completed") return `reviewer ${o.outcome}: ${o.summary}`;
   if (o.verdict === null) return `no verdict: ${o.summary}`;
   return o.summary;
@@ -31,52 +39,101 @@ function verifyFailure(r: VerifyReceipt): string {
   return `Verify failed: ${failed.map((c) => `${c.cmd} exited ${c.exitCode} (${c.logPath})`).join("; ")}`;
 }
 
+/** Slice statuses whose workers keep running. */
+const ACTIVE: readonly SliceStatus[] = ["in_progress", "completed"];
+
 interface Step {
   s: Snapshot;
   effects: Effect[];
-  /** Workers settled by this step, by id. */
-  settled: Map<string, { worker: WorkerRecord; obs: Settled }>;
-  /** Unsettled workers still running after this step's settles. */
+  /** Each slice's status as this step's effects leave it. */
+  status: Map<string, SliceStatus>;
+  /** Slices whose builder result this step acts on. */
+  touched: Set<string>;
+  /** Settled results to act on: the store's unapplied ones, then the ones settled by this step. */
+  outcomes: Outcome[];
+  /** Unsettled workers still running after this step's settles and stops. */
   live: WorkerRecord[];
   /** Reviews recorded by this step, by slice id. */
   newReviews: Map<string, ReviewFact[]>;
   canStart: boolean;
 }
 
+/** Settles finished workers, records terminals a host found, and stops workers of inactive slices. */
 function settlePhase(st: Step): void {
   const byId = new Map(st.s.observations.map((o) => [o.workerId, o]));
   for (const worker of st.s.workers) {
     const obs = byId.get(worker.id);
-    if (obs?.state !== "settled") continue;
-    st.settled.set(worker.id, { worker, obs });
-    st.effects.push({
-      kind: "settle",
-      workerId: worker.id,
-      sliceId: worker.sliceId,
-      role: worker.role,
-      outcome: obs.outcome,
-      verdict: obs.verdict,
-      summary: obs.summary,
-      endedAt: st.s.now,
-    });
-    if (worker.role === "builder") continue;
-    const review: ReviewFact = {
-      lens: worker.role,
-      passed: reviewPassed(obs.outcome, obs.verdict),
-      patchId: worker.patchId ?? "",
-      findings: reviewFindings(obs),
-    };
-    st.newReviews.set(worker.sliceId, [...(st.newReviews.get(worker.sliceId) ?? []), review]);
-    st.effects.push({
-      kind: "recordReview",
-      sliceId: worker.sliceId,
-      workerId: worker.id,
-      ...review,
-      reportPath: worker.reportPath,
-      recordedAt: st.s.now,
-    });
+    const { id: workerId, sliceId } = worker;
+    if (obs?.state === "settled") {
+      const { outcome, verdict, summary } = obs;
+      st.effects.push({
+        kind: "settle",
+        workerId,
+        sliceId,
+        role: worker.role,
+        outcome,
+        verdict,
+        summary,
+        endedAt: st.s.now,
+      });
+      st.outcomes.push({ worker, outcome, verdict, summary });
+      continue;
+    }
+    const found = obs?.state === "running" ? obs.terminal : undefined;
+    if (worker.terminal === null && found)
+      st.effects.push({ kind: "attach", sliceId, workerId, terminal: found });
+    const terminal = worker.terminal ?? found ?? null;
+    const status = st.status.get(sliceId);
+    if (terminal !== null && !(status && ACTIVE.includes(status))) {
+      const reason = `slice ${sliceId} is ${status ?? "gone"}`;
+      st.effects.push({ kind: "stopWorker", sliceId, workerId, terminal, reason });
+      continue;
+    }
+    st.live.push(worker);
   }
-  st.live = st.s.workers.filter((w) => !st.settled.has(w.id));
+}
+
+/**
+ * Acts on each settled result exactly once: a reviewer's becomes a review; a builder's completes or
+ * blocks its in-progress slice, or is discarded when the slice has moved on.
+ */
+function outcomePhase(st: Step): void {
+  for (const o of st.outcomes) {
+    const { worker } = o;
+    const { id: workerId, sliceId } = worker;
+    if (worker.role !== "builder") {
+      const review: ReviewFact = {
+        lens: worker.role,
+        passed: reviewPassed(o.outcome, o.verdict),
+        patchId: worker.patchId ?? "",
+        findings: reviewFindings(o),
+      };
+      st.newReviews.set(sliceId, [...(st.newReviews.get(sliceId) ?? []), review]);
+      st.effects.push({
+        kind: "recordReview",
+        sliceId,
+        workerId,
+        ...review,
+        reportPath: worker.reportPath,
+        recordedAt: st.s.now,
+      });
+      continue;
+    }
+    const status = st.status.get(sliceId);
+    if (status !== "in_progress") {
+      const reason = `Builder ${o.outcome}, but slice ${sliceId} is ${status ?? "gone"}`;
+      st.effects.push({ kind: "discard", sliceId, workerId, reason });
+      continue;
+    }
+    st.touched.add(sliceId);
+    if (o.outcome === "completed") {
+      st.status.set(sliceId, "completed");
+      st.effects.push({ kind: "complete", sliceId, workerId }, { kind: "verify", sliceId });
+    } else {
+      st.status.set(sliceId, "blocked");
+      st.effects.push({ kind: "block", sliceId, workerId, reason: `Builder ${o.outcome}: ${o.summary}` });
+    }
+  }
 }
 
 /** Claims every ready pending slice: dependencies integrated, no scope overlap with an active slice. */
@@ -90,29 +147,18 @@ function claimPhase(st: Step): Set<string> {
     if (!slice.dependsOn.every((d) => integrated.has(d))) continue;
     if (findScopeConflicts(slice.scopeGlobs, active).length > 0) continue;
     st.effects.push({ kind: "claim", sliceId: slice.id });
+    st.status.set(slice.id, "in_progress");
     claimed.add(slice.id);
     active.push(slice);
   }
   return claimed;
 }
 
-/** Starts a builder on each claimed slice without one, and finishes slices whose builder settled. */
+/** Prepares the worktree of each in-progress slice without one, and starts a builder where none runs. */
 function buildPhase(st: Step, claimed: Set<string>): void {
   for (const slice of st.s.slices) {
-    if (slice.status !== "in_progress" && !claimed.has(slice.id)) continue;
-    const done = [...st.settled.values()].filter(
-      ({ worker }) => worker.sliceId === slice.id && worker.role === "builder",
-    );
-    const last = done[done.length - 1];
-    if (last) {
-      const { outcome, summary } = last.obs;
-      if (outcome === "completed") {
-        st.effects.push({ kind: "complete", sliceId: slice.id }, { kind: "verify", sliceId: slice.id });
-      } else {
-        st.effects.push({ kind: "block", sliceId: slice.id, reason: `Builder ${outcome}: ${summary}` });
-      }
-      continue;
-    }
+    if (st.status.get(slice.id) !== "in_progress" || st.touched.has(slice.id)) continue;
+    if (claimed.has(slice.id) || !slice.worktreePath) st.effects.push({ kind: "prepare", sliceId: slice.id });
     const building = st.live.some((w) => w.sliceId === slice.id && w.role === "builder");
     if (!building && st.canStart) {
       st.effects.push({ kind: "startWorker", sliceId: slice.id, role: "builder", patchId: null });
@@ -169,9 +215,16 @@ function mergePhase(st: Step, ready: string[]): void {
   for (const sliceId of ready) st.effects.push({ kind: "merge", sliceId });
 }
 
+function toOutcome(worker: WorkerRecord): Outcome[] {
+  if (worker.outcome === null) return [];
+  return [{ worker, outcome: worker.outcome, verdict: worker.verdict, summary: worker.summary ?? "" }];
+}
+
 /**
  * The step's decisions: a pure function from a snapshot to the effects to apply, in order.
- * Phases: settle, claim, build, review, merge. Starts go through `kernel.mayStart`, lenses through
+ * Phases: settle, outcomes, claim, build, review, merge. Results come from the store's settled but
+ * unapplied workers as well as this step's observations, so a crash between settling a worker and
+ * acting on its result loses nothing. Starts go through `kernel.mayStart`, lenses through
  * `kernel.requiredLenses`; the merge effect goes through the refinery's `kernel.mayMerge`.
  */
 export function decide(s: Snapshot): Effect[] {
@@ -179,22 +232,29 @@ export function decide(s: Snapshot): Effect[] {
   const st: Step = {
     s,
     effects: [],
-    settled: new Map(),
+    status: new Map(s.slices.map((x) => [x.id, x.status])),
+    touched: new Set(),
+    outcomes: s.settled.flatMap(toOutcome),
     live: [],
     newReviews: new Map(),
     canStart: mayStart(m.tokens, m.minutes, m.dollars),
   };
   settlePhase(st);
+  outcomePhase(st);
   const claimed = claimPhase(st);
   buildPhase(st, claimed);
   mergePhase(st, reviewPhase(st));
   return st.effects;
 }
 
-/** Effects that follow from an applied effect's result: a refused merge blocks the slice. */
+/** Effects that follow from an applied effect's result: a refused merge or a failed worktree blocks. */
 export function followUp(effect: Effect, result: EffectResult): Effect[] {
-  if (effect.kind === "merge" && !result.ok) {
+  if (result.ok) return [];
+  if (effect.kind === "merge") {
     return [{ kind: "block", sliceId: effect.sliceId, reason: `Merge refused: ${result.reason}` }];
+  }
+  if (effect.kind === "prepare") {
+    return [{ kind: "block", sliceId: effect.sliceId, reason: `Worktree setup failed: ${result.reason}` }];
   }
   return [];
 }

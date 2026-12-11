@@ -23,6 +23,8 @@ export interface StepOptions {
 export interface StepResult {
   step: number;
   applied: AppliedEffect[];
+  /** Whether any effect succeeded. A step whose effects all failed changed nothing and counts as idle. */
+  progressed: boolean;
   /** Unsettled workers after the step. */
   live: number;
 }
@@ -46,12 +48,23 @@ export function tracePath(mission: Pick<MissionRecord, "driveDir">): string {
   return path.join(mission.driveDir, "trace.jsonl");
 }
 
-function nextStepNumber(file: string): number {
-  if (!fs.existsSync(file)) return 1;
-  const last = fs.readFileSync(file, "utf8").trimEnd().split("\n").pop();
-  if (!last) return 1;
-  const step = (JSON.parse(last) as { step?: unknown }).step;
-  return typeof step === "number" ? step + 1 : 1;
+/** Ends a line torn by a crash mid-append, so the next line starts clean. Reads one byte. */
+function mendTrace(file: string): void {
+  let fd: number;
+  try {
+    fd = fs.openSync(file, "r");
+  } catch {
+    return;
+  }
+  let torn = false;
+  try {
+    const size = fs.fstatSync(fd).size;
+    const last = Buffer.alloc(1);
+    torn = size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (torn) fs.appendFileSync(file, "\n");
 }
 
 function workerPrompt(
@@ -78,6 +91,7 @@ function workerPrompt(
   return buildHerdrTaskPrompt(task, reportPath, { readOnly: true, sliceId: slice.id, review: true });
 }
 
+/** Records the worker first, then starts it, so a crash never leaves a started worker untracked. */
 async function startWorker(
   ctx: Ctx,
   effect: Extract<Effect, { kind: "startWorker" }>,
@@ -88,29 +102,51 @@ async function startWorker(
   const id = (ctx.options.newId ?? randomUUID)();
   const reportPath = path.join(mission.driveDir, "workers", id, "report.json");
   fs.mkdirSync(path.dirname(reportPath), { recursive: true });
-  const { role } = effect;
+  const { role, patchId } = effect;
+  store.addWorker({
+    id,
+    missionSlug: mission.slug,
+    sliceId: slice.id,
+    role,
+    terminal: null,
+    reportPath,
+    patchId,
+    startedAt: ctx.now(),
+  });
   const { terminal } = await ctx.options.host.start({
     missionSlug: mission.slug,
     sliceId: slice.id,
     role,
     template: role === "builder" ? "builder" : LENS_TEMPLATES[role].template,
     cwd: slice.worktreePath,
-    prompt: workerPrompt(mission, slice, role, effect.patchId, reportPath),
+    prompt: workerPrompt(mission, slice, role, patchId, reportPath),
     reportPath,
-    labels: { mission: mission.slug, slice: slice.id, role },
+    labels: { mission: mission.slug, slice: slice.id, role, worker: id },
     readOnly: role !== "builder",
   });
-  store.addWorker({
-    id,
-    missionSlug: mission.slug,
-    sliceId: slice.id,
-    role,
-    terminal,
-    reportPath,
-    patchId: effect.patchId,
-    startedAt: ctx.now(),
-  });
+  store.setWorkerTerminal(id, terminal);
   return { ok: true, workerId: id, terminal };
+}
+
+class Refused extends Error {}
+
+/**
+ * Applies a write that acts on a settled worker's result, and marks the worker applied in the same
+ * transaction. A refused write rolls back and leaves the result for the next step.
+ */
+function consume(ctx: Ctx, workerId: string | undefined, write: () => EffectResult): EffectResult {
+  if (workerId === undefined) return write();
+  let result: EffectResult = { ok: true };
+  try {
+    ctx.store.transaction(() => {
+      result = write();
+      if (!result.ok) throw new Refused();
+      ctx.store.markWorkerApplied(workerId, ctx.now());
+    });
+  } catch (err) {
+    if (!(err instanceof Refused)) throw err;
+  }
+  return result;
 }
 
 async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
@@ -122,28 +158,54 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
       store.settleWorker(effect.workerId, { outcome, verdict, summary, endedAt });
       return { ok: true };
     }
-    case "recordReview":
-      store.recordReview(slug, effect.sliceId, {
-        lens: effect.lens,
-        runner: LENS_TEMPLATES[effect.lens].runner,
-        passed: effect.passed,
-        patchId: effect.patchId,
-        findings: effect.findings,
-        artifactPath: effect.reportPath,
-        recordedAt: effect.recordedAt,
+    case "attach":
+      store.setWorkerTerminal(effect.workerId, effect.terminal);
+      return { ok: true };
+    case "stopWorker": {
+      await options.host.stop(effect.terminal);
+      const summary = `Stopped: ${effect.reason}`;
+      store.transaction(() => {
+        store.settleWorker(effect.workerId, {
+          outcome: "blocked",
+          verdict: null,
+          summary,
+          endedAt: ctx.now(),
+        });
+        store.markWorkerApplied(effect.workerId, ctx.now());
       });
       return { ok: true };
+    }
+    case "recordReview":
+      return consume(ctx, effect.workerId, () => {
+        store.recordReview(slug, effect.sliceId, {
+          lens: effect.lens,
+          runner: LENS_TEMPLATES[effect.lens].runner,
+          passed: effect.passed,
+          patchId: effect.patchId,
+          findings: effect.findings,
+          artifactPath: effect.reportPath,
+          recordedAt: effect.recordedAt,
+        });
+        return { ok: true };
+      });
     case "claim": {
       const claim = store.claimSlice(slug, effect.sliceId);
-      if (!claim.ok) return { ok: false, reason: claim.reason };
-      const wt = prepareSliceWorktree(store, slug, effect.sliceId);
-      return { ok: true, worktreePath: wt.worktreePath, branchName: wt.branchName };
+      return claim.ok ? { ok: true } : { ok: false, reason: claim.reason };
     }
+    case "prepare":
+      try {
+        const wt = prepareSliceWorktree(store, slug, effect.sliceId);
+        return { ok: true, worktreePath: wt.worktreePath, branchName: wt.branchName };
+      } catch (err) {
+        return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+      }
     case "startWorker":
       return startWorker(ctx, effect);
     case "complete":
-      store.markSliceCompleted(slug, effect.sliceId);
-      return { ok: true };
+      return consume(ctx, effect.workerId, () => {
+        store.markSliceCompleted(slug, effect.sliceId);
+        return { ok: true };
+      });
     case "verify": {
       const r = verifySlice(store, slug, effect.sliceId, { commands: options.verifyCommands });
       return { ok: true, passed: r.passed, headSha: r.headSha, patchId: r.patchId };
@@ -154,17 +216,20 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
         ? { ok: true, mergeSha: r.mergeSha }
         : { ok: false, reason: r.reason ?? "Merge refused", reverted: r.reverted };
     }
-    case "block": {
-      const r = store.releaseSlice(slug, effect.sliceId, effect.reason, "blocked");
-      return r.ok ? { ok: true } : { ok: false, reason: r.reason };
-    }
+    case "block":
+      return consume(ctx, effect.workerId, () => {
+        const r = store.releaseSlice(slug, effect.sliceId, effect.reason, "blocked");
+        return r.ok ? { ok: true } : { ok: false, reason: r.reason };
+      });
+    case "discard":
+      return consume(ctx, effect.workerId, () => ({ ok: true }));
   }
 }
 
 /**
  * One step: build the snapshot, decide, then apply each effect in order through the store, the
- * refinery and the host, appending one trace line per applied effect. A refused claim skips the
- * rest of that slice's effects in this step.
+ * refinery and the host, appending one trace line per applied effect. A refused claim or a failed
+ * worktree skips the rest of that slice's effects in this step, except its block.
  */
 export async function runStep(store: CaptainStore, slug: string, options: StepOptions): Promise<StepResult> {
   const now = options.now ?? Date.now;
@@ -175,41 +240,50 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     mission,
     slices: store.listSlices(slug),
     workers,
+    settled: store.listUnappliedWorkers(slug),
     observations: await options.host.observe(workers),
     now: now(),
   };
+  const step = store.nextStep(slug);
   const trace = tracePath(mission);
-  const step = nextStepNumber(trace);
+  mendTrace(trace);
+  const write = (effect: Effect, result: EffectResult) =>
+    fs.appendFileSync(trace, `${JSON.stringify({ at: now(), step, effect, result })}\n`);
   const ctx: Ctx = { store, mission, options, now };
   const queue = decide(snapshot);
   const refused = new Set<string>();
   const applied: AppliedEffect[] = [];
   for (let i = 0; i < queue.length; i += 1) {
     const effect = queue[i] as Effect;
+    if (refused.has(effect.sliceId) && effect.kind !== "block") {
+      const result: EffectResult = {
+        ok: false,
+        reason: `Skipped: slice ${effect.sliceId} was not claimed or prepared`,
+      };
+      write(effect, result);
+      applied.push({ effect, result });
+      continue;
+    }
     let result: EffectResult;
     try {
-      result = refused.has(effect.sliceId)
-        ? { ok: false, reason: `Skipped: the claim on ${effect.sliceId} was refused` }
-        : await apply(ctx, effect);
+      result = await apply(ctx, effect);
     } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      fs.appendFileSync(
-        trace,
-        `${JSON.stringify({ at: now(), step, effect, result: { ok: false, reason } })}\n`,
-      );
+      write(effect, { ok: false, reason: err instanceof Error ? err.message : String(err) });
       throw err;
     }
-    if (effect.kind === "claim" && !result.ok) refused.add(effect.sliceId);
-    fs.appendFileSync(trace, `${JSON.stringify({ at: now(), step, effect, result })}\n`);
+    if ((effect.kind === "claim" || effect.kind === "prepare") && !result.ok) refused.add(effect.sliceId);
+    write(effect, result);
     applied.push({ effect, result });
     queue.splice(i + 1, 0, ...followUp(effect, result));
   }
-  return { step, applied, live: store.listUnsettledWorkers(slug).length };
+  const progressed = applied.some((a) => a.result.ok);
+  return { step, applied, progressed, live: store.listUnsettledWorkers(slug).length };
 }
 
 /**
- * Runs steps until one does nothing and no worker is live. Steps again at once after a step that
- * did something; waits `intervalMs` after an idle step while workers run.
+ * Runs steps until one makes no progress and no worker is live. Steps again at once after a step that
+ * changed something; waits `intervalMs` after an idle step while workers run. A step whose effects all
+ * failed is idle, so a stuck effect waits instead of spinning.
  */
 export async function runMission(
   store: CaptainStore,
@@ -223,7 +297,7 @@ export async function runMission(
   while (results.length < maxSteps) {
     const r = await runStep(store, slug, options);
     results.push(r);
-    if (r.applied.length > 0) continue;
+    if (r.progressed) continue;
     if (r.live === 0) return results;
     await wait(intervalMs);
   }
