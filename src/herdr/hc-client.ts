@@ -21,7 +21,12 @@ export interface CliHerdrClientOptions {
 
 const VALID_STATUSES = new Set<string>(["working", "idle", "done", "blocked", "error"]);
 
-function normalizeStatus(value: unknown): HerdrStatus {
+/**
+ * hc reports a status as a Status object, `{"state":"done",...}` (`hc get --json`, hc 0.1.23), and older
+ * shapes as a bare string; both read as the same word.
+ */
+function normalizeStatus(raw: unknown): HerdrStatus {
+  const value = typeof raw === "string" ? raw : asRecord(raw).state;
   if (typeof value !== "string") return null;
   const lowered = value.toLowerCase();
   return VALID_STATUSES.has(lowered) ? (lowered as HerdrStatus) : null;
@@ -295,7 +300,10 @@ export class CliHerdrClient implements HerdrClient {
     const handleLine = (line: string) => {
       const parsed = parseJsonSafe(line);
       if (!parsed || typeof parsed !== "object") return;
-      const obj = asRecord(parsed);
+      // hc 0.1.23 lines: {"jsonrpc":"2.0","method":"event","params":{"type","terminal","seq","data"}}.
+      const outer = asRecord(parsed);
+      const params = asRecord(outer.params);
+      const obj = outer.method === "event" ? { ...asRecord(params.data), ...params } : outer;
       const terminalObj = asRecord(obj.terminal);
       const event: HerdrEvent = {
         type: String(obj.type ?? obj.event ?? obj.kind ?? "update"),
@@ -314,7 +322,7 @@ export class CliHerdrClient implements HerdrClient {
             : typeof terminalObj.state === "string"
               ? terminalObj.state
               : undefined,
-        raw: obj,
+        raw: outer,
       };
       options.onEvent(event);
     };
