@@ -20,6 +20,7 @@ export type PreflightRule =
   | "bad-build"
   | "env-sets-path"
   | "env-file-unreadable"
+  | "no-slices"
   | "other-mission-running";
 
 /**

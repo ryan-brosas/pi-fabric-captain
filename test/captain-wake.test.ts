@@ -126,7 +126,8 @@ describe("the step wakes when a worker finishes (hc events), with the timer as b
         envFile,
         out: () => {},
       });
-      expect(code).toBe(RUN_EXIT.merged);
+      // An empty mission is never "merged" (review M2).
+      expect(code).toBe(RUN_EXIT.blocked);
       expect(closed).toBe(1);
 
       store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });

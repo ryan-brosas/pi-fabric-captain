@@ -3,9 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
-import { sliceOutcomes } from "./captain/scope.js";
 import { type CommandRunner, runCommand } from "./captain/service/exec.js";
-import { disableWhenDone, UNIT_NAME } from "./captain/service/lifecycle.js";
+import { disableWhenDone, missionExit, UNIT_NAME } from "./captain/service/lifecycle.js";
 import { defaultServicePaths } from "./captain/service/paths.js";
 import { checkEnvFile } from "./captain/service/preflight.js";
 import { type StartDeps, startMission } from "./captain/service/start.js";
@@ -208,23 +207,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
         for (const a of r.applied) out(formatEffect(r.step, a));
       },
     });
-    const slices = store.listSlices(slug);
-    const counts = new Map<string, number>();
-    for (const s of slices) counts.set(s.status, (counts.get(s.status) ?? 0) + 1);
-    out(`mission ${slug}: ${[...counts].map(([status, n]) => `${n} ${status}`).join(", ") || "no slices"}`);
-    const outcome = sliceOutcomes(slices);
-    for (const s of slices.filter((x) => x.status === "split")) {
-      const parts = slices.filter((x) => x.parentSliceId === s.id).map((x) => `${x.id} ${x.status}`);
-      out(`split ${s.id} (${outcome.get(s.id)}): ${parts.join(", ") || "no parts"}`);
-    }
-    const unmerged = slices.filter((s) => s.status !== "split" && outcome.get(s.id) !== "done");
-    for (const s of unmerged) out(`${s.status} ${s.id}: ${s.lastError ?? "no reason recorded"}`);
-    let code: number = RUN_EXIT.merged;
-    if (!slices.every((s) => outcome.get(s.id) === "done")) {
-      code = store.getMission(slug)?.status === "paused" ? RUN_EXIT.paused : RUN_EXIT.blocked;
-      if (code === RUN_EXIT.paused)
-        out(`paused ${slug}: ${store.meter.lastPause(slug)?.reason ?? "no reason recorded"}`);
-    }
+    const code = missionExit(store, slug, out);
     return args.unit === undefined ? code : afterUnitRun(store, args.unit, code, deps, out, err);
   } catch (e) {
     err(`run ${slug} failed: ${e instanceof Error ? e.message : String(e)}`);

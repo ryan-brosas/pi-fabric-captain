@@ -9,7 +9,7 @@ import { startMission } from "../src/captain/service/start.js";
 import { RUN_EXIT } from "../src/captain/service/types.js";
 import { BACKUP_INTERVAL_SEC, renderUnit, unitSlug } from "../src/captain/service/unit.js";
 import { type CliDeps, main as cliMain } from "../src/cli.js";
-import { harness, plan, systemctlCalls } from "./service-harness.js";
+import { harness, plan, refusedWith, systemctlCalls } from "./service-harness.js";
 import { FakeHost, withRepo } from "./step-fixtures.js";
 
 const NO_ENV_FILE = path.join(os.tmpdir(), `captain-life-no-env-${process.pid}`, "env");
@@ -91,7 +91,7 @@ describe("service lifecycle: the unit disables itself when its repo has no unfin
   );
 
   test(
-    "a blocked or paused mission is unfinished; completed and aborted ones are not",
+    "a blocked, paused or empty mission is unfinished; completed and aborted ones are not",
     withRepo(async (repo, store) => {
       for (const slug of ["act", "pau", "blk", "com", "abo"]) {
         store.initMission({ slug, goal: "g" });
@@ -103,7 +103,7 @@ describe("service lifecycle: the unit disables itself when its repo has no unfin
       expect(store.releaseSlice("blk", "a", "stuck", "blocked").ok).toBe(true);
       setStatus(repo, "com", "completed");
       setStatus(repo, "abo", "aborted");
-      expect(unfinishedMissions(store)).toEqual(["act", "blk", "pau"]);
+      expect(unfinishedMissions(store)).toEqual(["act", "blk", "empty", "pau"]);
     }),
   );
 
@@ -111,6 +111,7 @@ describe("service lifecycle: the unit disables itself when its repo has no unfin
     "a failed disable exits RUN_EXIT.error, so the unit restarts and tries again",
     withRepo(async (repo, store) => {
       store.initMission({ slug: "m", goal: "g" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
       const sys = fakeSystemctl(true);
       const errs: string[] = [];
       const code = await main(["run", "--unit", UNIT, repo, "m"], { run: sys.run, err: (l) => errs.push(l) });
@@ -123,6 +124,7 @@ describe("service lifecycle: the unit disables itself when its repo has no unfin
     "a foreground run without --unit never runs systemctl; a bad unit name is a usage error",
     withRepo(async (repo, store) => {
       store.initMission({ slug: "m", goal: "g" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
       const sys = fakeSystemctl();
       expect(await main(["run", repo, "m"], { run: sys.run, out: () => {} })).toBe(RUN_EXIT.merged);
       for (const bad of ["other.service", "pi-fabric-captain@x/y.service"])
@@ -169,6 +171,43 @@ describe("service lifecycle: the unit disables itself when its repo has no unfin
       } finally {
         h.cleanup();
       }
+    }),
+  );
+});
+
+describe("review M2: an empty mission is never finished or merged", () => {
+  test(
+    "pre-flight refuses a mission with no slices (no-slices); nothing is written and systemctl never runs",
+    withRepo(async (repo, store) => {
+      store.initMission({ slug: "m", goal: "g", caps: { tokens: 1000, minutes: 60 } });
+      const h = harness();
+      try {
+        const r = await refusedWith(h, repo, "no-slices");
+        expect(r.refusals.find((x) => x.rule === "no-slices")?.reason).toBe(
+          "mission m has no slices; add its slices, then start it",
+        );
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+
+  test(
+    "run on an empty mission exits blocked, not merged, and says why; under the unit it stays enabled",
+    withRepo(async (repo, store) => {
+      store.initMission({ slug: "m", goal: "g" });
+      const sys = fakeSystemctl();
+      const lines: string[] = [];
+      const out = (l: string) => lines.push(l);
+      expect(await main(["run", repo, "m"], { run: sys.run, out })).toBe(RUN_EXIT.blocked);
+      expect(lines).toContain("blocked m: it has no slices to drive");
+      expect(await main(["run", "--unit", UNIT, repo, "m"], { run: sys.run, out })).toBe(RUN_EXIT.blocked);
+      expect(sys.calls).toEqual([]);
+      expect(lines.at(-1)).toBe(`${UNIT} stays enabled: unfinished missions m`);
+      // Once its slice is added and merged, the same unit run disables itself.
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      expect(await main(["run", "--unit", UNIT, repo, "m"], { run: sys.run, out })).toBe(RUN_EXIT.merged);
+      expect(sys.calls).toEqual([["systemctl", "--user", "disable", UNIT]]);
     }),
   );
 });
