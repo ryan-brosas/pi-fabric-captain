@@ -322,10 +322,16 @@ export class MeterTable {
     this.store.recordEvent(missionSlug, "mission.started", { release: info.release, unit: info.unit, at });
   }
 
-  /** The slugs of every mission `start` launched (`markStarted`), at any time. */
+  /**
+   * The slugs of every mission started, at any time: `start` launched it (`markStarted`), or it has a worker
+   * record. Only a driver creates a worker (a 4.5a unit, which wrote no `mission.started`, or a foreground
+   * `run`), so a mission one was driving before an upgrade stays the unit's (re-check MF1).
+   */
   startedMissions(): Set<string> {
     const rows = this.db
-      .prepare("SELECT DISTINCT mission_slug FROM events WHERE kind = 'mission.started'")
+      .prepare(
+        "SELECT mission_slug FROM events WHERE kind = 'mission.started' UNION SELECT mission_slug FROM workers",
+      )
       .all() as { mission_slug: string }[];
     return new Set(rows.map((r) => String(r.mission_slug)));
   }

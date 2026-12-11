@@ -26,7 +26,7 @@ import {
   toolHomeDirs,
 } from "./tools.js";
 import type { Refusal, ServicePaths, ToolPin, UnitEnv } from "./types.js";
-import { renderUnit, unitName, verifyUnit } from "./unit.js";
+import { renderUnit, unitName, unitSlug, verifyUnit } from "./unit.js";
 import { applyRecovery, type PlannedMove, planRecovery, type Recovery } from "./worktree-recovery.js";
 
 export interface StartDeps {
@@ -326,6 +326,21 @@ function activate(run: StartRun, u: UnitPlan): StartResult {
   return { code: 0, refusals: [], recovered: run.recovered, unitPath: u.unitPath };
 }
 
+/**
+ * A 4.5a unit named its one mission in `ExecStart` and wrote no `mission.started`. The rewrite drops that slug,
+ * and a mission its unit started has no worker until its first pass starts one, so mark it started here, or the
+ * new unit would never drive it (re-check MF1).
+ */
+function keepOldSlug(run: StartRun, store: CaptainStore, u: UnitPlan, info: StartInfo): void {
+  const old = u.current === null ? null : unitSlug(u.current);
+  if (old === null || old === run.slug || !store.getMission(old)) return;
+  if (store.meter.startedMissions().has(old)) return;
+  store.meter.markStarted(old, info);
+  run.deps.out(`${u.name} was driving mission ${old}; the new unit drives it on`);
+}
+
+type StartInfo = Parameters<CaptainStore["meter"]["markStarted"]>[1];
+
 /** The phases after the store is open, in order; each returns a result to stop the start. */
 async function startIn(run: StartRun, root: string, store: CaptainStore): Promise<StartResult> {
   const { slug, deps } = run;
@@ -345,7 +360,9 @@ async function startIn(run: StartRun, root: string, store: CaptainStore): Promis
   const stuck = moveHalfMade(run, mission, store, u, leaveMoves);
   if (stuck) return stuck;
   // Before systemctl: an active unit's next pass, or the unit this start launches, must already see it.
-  store.meter.markStarted(slug, { release: ready.release.id, unit: u.name, at: deps.now() });
+  const info = { release: ready.release.id, unit: u.name, at: deps.now() };
+  keepOldSlug(run, store, u, info);
+  store.meter.markStarted(slug, info);
   return activate(run, u);
 }
 

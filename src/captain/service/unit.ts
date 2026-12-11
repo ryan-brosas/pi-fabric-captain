@@ -106,6 +106,25 @@ export function renderUnit(spec: UnitSpec): string {
   ].join("\n");
 }
 
+/**
+ * The mission a unit from 4.5a drives: its `ExecStart` ran `run [--flag <value>]... <repo> <slug>`. Null for
+ * the current unit (`run --unit <name> ... <repo>`, no slug) or text with no such `ExecStart`. `start` reads it
+ * before it rewrites an old unit, because that unit wrote no `mission.started` for its mission (re-check MF1).
+ */
+export function unitSlug(text: string): string | null {
+  const exec = /^ExecStart=(.*)$/m.exec(text)?.[1];
+  if (exec === undefined) return null;
+  const words = [...exec.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) =>
+    (m[1] ?? "").replace(/\$\$/g, "$").replace(/%%/g, "%").replace(/\\(.)/g, "$1"),
+  );
+  const at = words.indexOf("run");
+  if (at < 0) return null;
+  let i = at + 1;
+  while (words[i]?.startsWith("--")) i += 2;
+  const positional = words.slice(i);
+  return positional.length === 2 ? (positional[1] ?? null) : null;
+}
+
 /** `systemd-analyze --user verify` on the text, written to a temp folder. Null when it passes. */
 export function verifyUnit(name: string, text: string, run: CommandRunner): string | null {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "captain-unit-"));

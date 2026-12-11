@@ -14,8 +14,8 @@ export type DisableOutcome =
 export const UNIT_NAME = /^pi-fabric-captain@[^/\s]+\.service$/;
 
 /**
- * The repo's missions the service still has to drive, by slug: ones `start` launched (pre-flight passed,
- * `mission.started`), active or paused, with no slice yet or some slice not done (merged, or split with
+ * The repo's missions the service still has to drive, by slug: started ones (`start` launched it, or a driver
+ * already made a worker for it: `startedMissions`), active or paused, with no slice yet or some slice not done (merged, or split with
  * every part merged). A blocked slice is not done, so its mission stays unfinished until a human answers its
  * card. An empty mission is unfinished too. Completed and aborted missions are finished. A mission Pi
  * created but never started is not the service's yet: it stays untouched until `start` runs for it.

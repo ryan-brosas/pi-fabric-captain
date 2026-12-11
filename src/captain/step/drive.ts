@@ -84,6 +84,7 @@ export async function driveMissions(
         // A start waiting for a slot waits for a later step; it never ends the run.
         busy ||= r.live > 0 || r.slotWaits > 0 || awaitingTokens(store, slug, options);
       }
+      if (beat.failure) throw beat.failure.error;
       if (progressed) continue;
       if (!busy) {
         if (select(store).every((slug) => stepped.includes(slug))) return { results, stepped };
