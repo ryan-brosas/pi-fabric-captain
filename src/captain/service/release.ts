@@ -17,9 +17,16 @@ function hashTree(root: string, hash: crypto.Hash): void {
     .readdirSync(root, { withFileTypes: true })
     .sort((a, b) => a.name.localeCompare(b.name))) {
     const p = path.join(root, entry.name);
-    hash.update(`${entry.name}\0`);
-    if (entry.isDirectory()) hashTree(p, hash);
-    else hash.update(fs.readFileSync(p));
+    // Framed by type and length, so no two different trees feed the hash the same bytes.
+    if (entry.isDirectory()) {
+      hash.update(`d\0${entry.name}\0`);
+      hashTree(p, hash);
+      hash.update("u\0");
+    } else {
+      const content = fs.readFileSync(p);
+      hash.update(`f\0${entry.name}\0${content.length}\0`);
+      hash.update(content);
+    }
   }
 }
 
@@ -32,18 +39,46 @@ export function contentHash(root: string): string {
   return hash.digest("hex").slice(0, 12);
 }
 
+/** What `bun run build` (scripts/stamp-build.mjs) records in `dist/`: the source commit and a dirty flag. */
+export interface BuildStamp {
+  sha: string | null;
+  dirty: boolean;
+}
+
+export const STAMP_FILE = "build-stamp.json";
+
+export function readStamp(packageRoot: string): BuildStamp | null {
+  const file = path.join(packageRoot, "dist", STAMP_FILE);
+  if (!fs.existsSync(file)) return null;
+  const v = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<BuildStamp> | null;
+  if (!v || !(v.sha === null || typeof v.sha === "string") || typeof v.dirty !== "boolean")
+    throw new Error(`${file} is not a build stamp; run \`bun run build\` again`);
+  return { sha: v.sha, dirty: v.dirty };
+}
+
 /**
- * The release id for the package at `packageRoot`. The SHA counts only when `packageRoot` is its own
- * repo's top level, so an npm install inside a dotfiles repo is not named after that repo.
+ * The release id for the package at `packageRoot`: `<stamp sha>[-dirty]-<content hash>`. The SHA and dirty
+ * flag come from the stamp the build wrote, not from the checkout now, so the label names what `dist/`
+ * holds. Fails closed: in its own checkout, a `dist/` with no stamp or a stamp from another commit than
+ * HEAD is refused. The SHA counts only when `packageRoot` is its own repo's top level, so an npm install
+ * inside a dotfiles repo is not named after that repo.
  */
 export function releaseId(packageRoot: string, run: CommandRunner, git = "git"): string {
   const top = run(git, ["-C", packageRoot, "rev-parse", "--show-toplevel"]);
   const own = top.status === 0 && realish(top.stdout.trim()) === realish(packageRoot);
   const head = own ? run(git, ["-C", packageRoot, "rev-parse", "HEAD"]) : null;
-  const status = own ? run(git, ["-C", packageRoot, "status", "--porcelain"]) : null;
-  const sha = head?.status === 0 ? head.stdout.trim() : "untracked";
-  const clean = head?.status === 0 && status?.status === 0 && status.stdout.trim() === "";
-  return `${sha}${clean ? "" : "-dirty"}-${contentHash(packageRoot)}`;
+  const stamp = readStamp(packageRoot);
+  const dist = path.join(packageRoot, "dist");
+  if (head?.status === 0) {
+    const sha = head.stdout.trim();
+    if (!stamp) throw new Error(`${dist} has no build stamp; run \`bun run build\` first`);
+    if (stamp.sha !== sha)
+      throw new Error(
+        `${dist} was built from ${stamp.sha ?? "no commit"}, but HEAD is ${sha}; run \`bun run build\` again`,
+      );
+  }
+  const label = stamp?.sha ? `${stamp.sha}${stamp.dirty ? "-dirty" : ""}` : "untracked-dirty";
+  return `${label}-${contentHash(packageRoot)}`;
 }
 
 /** Names the release without writing anything, so pre-flight can refuse first. */

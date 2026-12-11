@@ -60,7 +60,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json && node -e \"const fs=require('fs');fs.mkdirSync('dist/captain/kernel',{recursive:true});fs.copyFileSync('src/captain/kernel/kernel.mjs','dist/captain/kernel/kernel.mjs');fs.chmodSync('dist/cli.js',0o755)\"",
+    "build": "tsc -p tsconfig.json && node -e \"const fs=require('fs');fs.mkdirSync('dist/captain/kernel',{recursive:true});fs.copyFileSync('src/captain/kernel/kernel.mjs','dist/captain/kernel/kernel.mjs');fs.chmodSync('dist/cli.js',0o755)\" && node scripts/stamp-build.mjs",
     "build:kernel": "cd src/captain/kernel && BEND_NO_TELEMETRY=1 bend main.bend -o kernel.mjs",
     "check:kernel": "bun scripts/check-kernel.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",

@@ -3,10 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { runCommand } from "../src/captain/service/exec.js";
+import { contentHash, planRelease, STAMP_FILE, writeRelease } from "../src/captain/service/release.js";
 import { startMission } from "../src/captain/service/start.js";
 import { renderUnit, unitName, verifyUnit } from "../src/captain/service/unit.js";
-import { halfMade, harness, plan, systemctlCalls } from "./service-harness.js";
-import { withRepo } from "./step-fixtures.js";
+import { halfMade, harness, plan, stampBuild, systemctlCalls } from "./service-harness.js";
+import { git, withRepo } from "./step-fixtures.js";
 
 const NODE = runCommand("sh", ["-c", "command -v node"]).stdout.trim();
 const touched = (calls: string[][]) => calls.filter((c) => c.includes("prune") || c.includes("unlock"));
@@ -137,6 +138,91 @@ describe("restart limits", () => {
       expect(verifyUnit(unitName("/srv/a$B", runCommand), text, runCommand)).toBeNull();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+/** A git repo at `<tmp>/pkg` with `/dist/` ignored and one commit; returns its path. */
+function pkgRepo(tmp: string): string {
+  const pkg = path.join(tmp, "pkg");
+  fs.mkdirSync(path.join(pkg, "dist"), { recursive: true });
+  git(pkg, ["init", "-q", "-b", "main"]);
+  fs.writeFileSync(path.join(pkg, ".gitignore"), "/dist/\n");
+  fs.writeFileSync(path.join(pkg, "package.json"), "{}\n");
+  fs.writeFileSync(path.join(pkg, "src.txt"), "v1\n");
+  commitAll(pkg, "v1");
+  return pkg;
+}
+
+function commitAll(pkg: string, msg: string): string {
+  git(pkg, ["add", "."]);
+  git(pkg, ["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", msg]);
+  return git(pkg, ["rev-parse", "HEAD"]);
+}
+
+describe("release label", () => {
+  test("should-fix 3: a dist built from an older commit is refused, and a dirty build stays -dirty", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-stamp-"));
+    try {
+      const pkg = pkgRepo(tmp);
+      const releases = path.join(tmp, "releases");
+      // Commit, build, commit again without rebuilding: refused, never labelled with the new SHA.
+      fs.writeFileSync(path.join(pkg, "dist", "cli.js"), "built from v1");
+      stampBuild(pkg);
+      const v1 = git(pkg, ["rev-parse", "HEAD"]);
+      expect(planRelease(pkg, releases, runCommand).id.startsWith(`${v1}-`)).toBe(true);
+      fs.writeFileSync(path.join(pkg, "src.txt"), "v2\n");
+      const v2 = commitAll(pkg, "v2");
+      expect(() => planRelease(pkg, releases, runCommand)).toThrow(`was built from ${v1}, but HEAD is ${v2}`);
+      // No stamp at all in a checkout: refused too.
+      fs.rmSync(path.join(pkg, "dist", STAMP_FILE));
+      expect(() => planRelease(pkg, releases, runCommand)).toThrow("no build stamp");
+      // A dirty build, then git stash: the label still says dirty.
+      fs.writeFileSync(path.join(pkg, "src.txt"), "uncommitted\n");
+      stampBuild(pkg);
+      git(pkg, ["stash", "-q"]);
+      expect(git(pkg, ["status", "--porcelain"])).toBe("");
+      expect(planRelease(pkg, releases, runCommand).id.startsWith(`${v2}-dirty-`)).toBe(true);
+      expect(fs.existsSync(releases)).toBe(false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("nit 5: the content hash frames names and lengths, so moved bytes change it", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-hash-"));
+    try {
+      const tree = (name: string, files: Record<string, string>) => {
+        const root = path.join(tmp, name);
+        fs.mkdirSync(path.join(root, "dist"), { recursive: true });
+        fs.writeFileSync(path.join(root, "package.json"), "{}");
+        for (const [f, c] of Object.entries(files)) fs.writeFileSync(path.join(root, "dist", f), c);
+        return root;
+      };
+      // Unframed, both feed "x\0y\0z": file x holding "y\0z", or an empty x then y holding "z".
+      const one = tree("one", { x: "y\0z" });
+      const two = tree("two", { x: "", y: "z" });
+      expect(contentHash(one)).not.toBe(contentHash(two));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("tests for surviving mutants", () => {
+  test("should-fix 4a: writeRelease refuses a dist that changed after planRelease", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-race-"));
+    try {
+      const pkg = pkgRepo(tmp);
+      fs.writeFileSync(path.join(pkg, "dist", "cli.js"), "planned");
+      stampBuild(pkg);
+      const release = planRelease(pkg, path.join(tmp, "releases"), runCommand);
+      fs.writeFileSync(path.join(pkg, "dist", "cli.js"), "rebuilt mid-start");
+      expect(() => writeRelease(release)).toThrow("dist changed during start");
+      expect(fs.existsSync(release.dir)).toBe(false);
+      expect(fs.readdirSync(path.join(tmp, "releases"))).toEqual([]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

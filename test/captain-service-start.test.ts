@@ -17,6 +17,7 @@ import {
   override,
   plan,
   refusedWith,
+  stampBuild,
   systemctlCalls,
   writeTools,
 } from "./service-harness.js";
@@ -323,6 +324,7 @@ describe("release id", () => {
       git(pkg, ["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "init"]);
       const sha = git(pkg, ["rev-parse", "HEAD"]);
       fs.writeFileSync(path.join(pkg, "dist", "cli.js"), "old");
+      stampBuild(pkg);
       const first = releaseId(pkg, runCommand);
       expect(first.startsWith(`${sha}-`)).toBe(true);
       expect(first).not.toContain("dirty");

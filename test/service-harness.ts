@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -93,6 +94,16 @@ export function harness(tools: readonly string[] = REQUIRED_TOOLS): Harness {
 export function plan(store: CaptainStore, caps: { tokens?: number | null; minutes?: number | null } = {}) {
   store.initMission({ slug: "m", goal: "g", caps: { tokens: 1000, minutes: 60, ...caps } });
   store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+}
+
+/** Runs the build's stamp step in `pkg`, as `bun run build` does after compiling. */
+export function stampBuild(pkg: string): void {
+  const s = spawnSync(process.execPath, [path.join(PACKAGE_ROOT, "scripts", "stamp-build.mjs")], {
+    cwd: pkg,
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  if (s.status !== 0) throw new Error(`stamp-build failed: ${s.stderr}`);
 }
 
 /** A non-empty slice `a` worktree folder with no `.git`: what a crash in `git worktree add` leaves. */
