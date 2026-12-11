@@ -142,7 +142,7 @@ describe("a law is matched by its line, not by a count (4.6 N6)", () => {
 });
 
 describe("a law gdp-wired can never read says why, and a refusal appears once (4.6 N9)", () => {
-  const MOVE_GO = "gdp-wired doesn't read laws in Go test files; move the law";
+  const MOVE_GO = "gdp-wired doesn't read laws in Go test or spec files; move the law";
   const MOVE_RS =
     "gdp-wired doesn't read laws in nested Rust modules, only in its crate's src/*.rs; move the law";
 
@@ -180,6 +180,24 @@ describe("a law gdp-wired can never read says why, and a refusal appears once (4
         `src/a/lib.rs: gdp-wired read 0 of its 1 laws, not src/a/lib.rs:5 (${MOVE_RS})`,
       ]);
       expect(unreadCause("src/lib.rs", repo)).toBeNull();
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("two different faults never collapse into one (4.6 N11)", () => {
+  test("two nested Rust files whose clipped texts match keep one fault each", () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "captain-names-"));
+    try {
+      fs.writeFileSync(path.join(repo, "Cargo.toml"), "[package]\n");
+      // The read fault keeps the first 150 and the last 85 characters; the cause fills the last 85, so the
+      // two texts differ only in the clipped middle (re-check 6, T7).
+      const deep = `src/${"d".repeat(150)}`;
+      const files = [`${deep}/aa/lib.rs`, `${deep}/bb/lib.rs`];
+      const faults = gdpFaults({ rules: [], exit: 0 } as unknown as GdpReport, repo, files, () => [5]);
+      expect(faults[0]?.text).toBe(faults[1]?.text);
+      expect(faults.map((f) => f.key)).toEqual(files.map((f) => `${f}#read`));
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }

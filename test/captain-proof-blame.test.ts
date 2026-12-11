@@ -217,7 +217,7 @@ describe("a fault is excused only by the same fault on the same files at base (4
   );
 
   test(
-    "gdp-wired with no report: a base run on other law files excuses nothing; on the same files it does",
+    "gdp-wired with no report: a base run on other law files excuses nothing",
     withRepo(async (repo, store) => {
       commitFile(repo, "src/a.ts", LAW);
       const f = fakes();

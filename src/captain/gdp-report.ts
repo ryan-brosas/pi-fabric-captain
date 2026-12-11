@@ -122,9 +122,10 @@ export function gdpFaults(
       ),
     });
   }
-  // gdp-wired checks a Go package or Rust crate once per target file, so one refusal can repeat (N9).
+  // gdp-wired checks a Go package or Rust crate once per target file, so one refusal can repeat (N9). Drop
+  // repeats by key: two different faults can clip to the same text, and one would vanish (N11).
   const seen = new Set<string>();
-  return faults.filter((f) => !seen.has(f.text) && seen.add(f.text));
+  return faults.filter((f) => !seen.has(f.key) && seen.add(f.key));
 }
 
 /**
@@ -134,7 +135,7 @@ export function gdpFaults(
 export function unreadCause(file: string, worktree: string): string | null {
   const name = path.basename(file);
   if (path.extname(file) === ".go" && /_test\.go$|\.test\.|_spec\./.test(name)) {
-    return "gdp-wired doesn't read laws in Go test files; move the law";
+    return "gdp-wired doesn't read laws in Go test or spec files; move the law";
   }
   if (path.extname(file) !== ".rs") return null;
   const dir = path.dirname(path.join(worktree, file));
