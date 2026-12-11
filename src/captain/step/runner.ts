@@ -187,15 +187,28 @@ async function startWorker(
   const wait = leaseSlot(ctx.options.slots, id, leaseHolder(mission), "worker", ctx.now());
   if (wait) return wait;
   const reportPath = path.join(mission.driveDir, "workers", id, "report.json");
-  fs.mkdirSync(path.dirname(reportPath), { recursive: true });
   const { role, patchId } = effect;
   const { token, hash } = newWorkerToken();
+  // The status is read in the transaction that records the worker: a pause from Pi that lands after the
+  // step's snapshot still stops the start. A pause after this commit finds the worker running, as any pause.
+  // A refused or failed record frees the lease it took.
+  let refused: string | null;
   try {
-    addRecord(ctx, id, slice.id, reportPath, hash, effect);
+    refused = store.transaction(() => {
+      const status = store.getMission(mission.slug)?.status ?? "gone";
+      if (status !== "active") return `Mission ${mission.slug} is ${status}, not active: no worker starts`;
+      addRecord(ctx, id, slice.id, reportPath, hash, effect);
+      return null;
+    });
   } catch (err) {
     freeLease(store, mission, ctx.options.slots, id, ctx.now());
     throw err;
   }
+  if (refused !== null) {
+    freeLease(store, mission, ctx.options.slots, id, ctx.now());
+    return { ok: false, reason: refused };
+  }
+  fs.mkdirSync(path.dirname(reportPath), { recursive: true });
   let terminal: string;
   try {
     ({ terminal } = await ctx.options.host.start({

@@ -490,4 +490,44 @@ describe("slot pool review fixes (4.3b)", () => {
       r.close();
     }
   });
+
+  test("4.5b merge: a pause from Pi after the snapshot refuses a reviewer's start and leaves no lease held", async () => {
+    const r = openRepo(["s0"]);
+    const pool = new SlotPool({ path: r.file, cap: 4 });
+    const fake = new FakeHost();
+    let pauseNext = false;
+    // Pauses the mission inside observe: after the step's snapshot, before its effects.
+    const host: WorkerHost = {
+      start: (req) => fake.start(req),
+      stop: (t) => fake.stop(t),
+      observe: async (ws) => {
+        if (pauseNext) {
+          pauseNext = false;
+          r.store.meter.pause("m", "pi", "Paused from Pi mid-step", Date.now(), "test");
+        }
+        return fake.observe(ws);
+      },
+    };
+    try {
+      for (let i = 0; i < 10; i += 1) {
+        const s = r.store.getSlice("m", "s0");
+        if (s?.status === "completed" && s.verifyReceipt?.passed) break;
+        await runStep(r.store, "m", { ...fast, host, slots: pool });
+      }
+      expect(r.store.getSlice("m", "s0")?.verifyReceipt?.passed).toBe(true);
+      expect(pool.ids()).toEqual([]);
+      pauseNext = true;
+      const step = await runStep(r.store, "m", { ...fast, host, slots: pool });
+      const starts = step.applied.filter((a) => a.effect.kind === "startWorker").map((a) => a.result);
+      expect(starts.length).toBeGreaterThan(0);
+      for (const s of starts)
+        expect(s).toEqual({ ok: false, reason: "Mission m is paused, not active: no worker starts" });
+      expect(r.store.listUnsettledWorkers("m")).toEqual([]);
+      expect(pool.ids()).toEqual([]);
+      expect(events(r.store, "slot.busy")).toEqual([]);
+    } finally {
+      pool.close();
+      r.close();
+    }
+  });
 });
