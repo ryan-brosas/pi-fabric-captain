@@ -208,8 +208,15 @@ function otherMissionRunning(run: StartRun, root: string, u: UnitPlan): StartRes
   if (driving === null || driving === run.slug) return null;
   const r = run.systemctl("is-active", u.name);
   const said = r.stdout.trim();
-  if (r.status === 3 && !mayRun(r)) return null;
-  const how = r.status === 0 ? said || "active" : said || `is-active: ${firstLine(r)}`;
+  if (r.status !== 0 && r.status !== 3)
+    return refuse(run, [
+      {
+        rule: "other-mission-running",
+        reason: `mission ${driving} owns ${u.name}, and start could not tell whether it runs (${firstLine(r)}); check \`systemctl --user status ${u.name}\`, or remove ${u.unitPath} if it is stale, then start ${run.slug}`,
+      },
+    ]);
+  if (!mayRun(r)) return null;
+  const how = said || "active";
   return refuse(run, [
     {
       rule: "other-mission-running",

@@ -2,7 +2,14 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import type { CommandResult } from "../src/captain/service/exec.js";
 import { startMission } from "../src/captain/service/start.js";
-import { type Harness, halfMade, harness, installedThenChanged, plan } from "./service-harness.js";
+import {
+  type Harness,
+  halfMade,
+  harness,
+  installedThenChanged,
+  plan,
+  systemctlCalls,
+} from "./service-harness.js";
 import { withRepo } from "./step-fixtures.js";
 
 const ACTIVATING: CommandResult = { status: 3, stdout: "activating\n", stderr: "" };
@@ -22,6 +29,51 @@ function autoRestarting(h: Harness, fail: (verb: string) => boolean): string[] {
   };
   return log;
 }
+
+describe("fix7 nit 1: the one-unit guard when is-active exits neither 0 nor 3", () => {
+  for (const [label, answer, line] of [
+    ["exit 4, the unit unknown to systemd", { status: 4, stdout: "inactive\n", stderr: "" }, "inactive"],
+    [
+      "exit 1, no user bus",
+      { status: 1, stdout: "", stderr: "Failed to connect to bus: No medium found\n" },
+      "Failed to connect to bus: No medium found",
+    ],
+  ] as const) {
+    test(
+      `${label}: start n says it could not tell, points at status or the stale file, not at stop`,
+      withRepo(async (repo, store) => {
+        plan(store);
+        store.initMission({ slug: "n", goal: "g", caps: { tokens: 1000, minutes: 60 } });
+        store.addSlice({ missionSlug: "n", id: "a", title: "A", scopeGlobs: ["a/**"] });
+        const h = harness();
+        try {
+          const first = await startMission(repo, "m", h.deps);
+          expect(first.code).toBe(0);
+          const unitPath = first.unitPath ?? "";
+          const text = fs.readFileSync(unitPath, "utf8");
+          h.calls.length = 0;
+          const base = h.deps.run;
+          h.deps.run = (f, a, o) => {
+            if (f !== "systemctl" || a[1] !== "is-active") return base(f, a, o);
+            h.calls.push([f, ...a]);
+            return answer;
+          };
+          const r = await startMission(repo, "n", h.deps);
+          expect(r.code).toBe(1);
+          const reason = r.refusals.find((x) => x.rule === "other-mission-running")?.reason ?? "";
+          expect(reason).toContain(`start could not tell whether it runs (${line})`);
+          expect(reason).toContain("check `systemctl --user status pi-fabric-captain@");
+          expect(reason).toContain(`or remove ${unitPath} if it is stale`);
+          expect(reason).not.toContain("systemctl --user stop");
+          expect(systemctlCalls(h).map((c) => c[2])).toEqual(["is-active"]);
+          expect(fs.readFileSync(unitPath, "utf8")).toBe(text);
+        } finally {
+          h.cleanup();
+        }
+      }),
+    );
+  }
+});
 
 describe("fix7 should-fix 1: an auto-restarting unit (is-active exit 3, activating) may run", () => {
   test(
