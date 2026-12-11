@@ -79,12 +79,15 @@ export const lawSource = (file: string): boolean => LAW_EXTS.has(path.extname(fi
 /**
  * The `git grep` argvs (after `git`) for law lines, one per `LAW_RULES` entry, at `rev` or, when null, in
  * the work tree's tracked files. Callers run each and merge (the file sets are disjoint). `planProofs`,
- * `lawEdits` and the pre-flight's `gdpWiredNeed` use it.
+ * `lawEdits` and the pre-flight's `gdpWiredNeed` use it. `-a` greps a file `.gitattributes` marks binary
+ * too. `--threads=4`: each thread compiles the `SP` alternations again, which with one per CPU (32 here)
+ * took 55 ms on a tiny tree, against 6 ms with 4.
  */
 export function lawGrep(rev: string | null, flags: readonly string[] = []): string[][] {
   return LAW_RULES.map((r) => [
     "grep",
     "-a",
+    "--threads=4",
     ...flags,
     "-E",
     "-e",
