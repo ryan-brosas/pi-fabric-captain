@@ -348,8 +348,9 @@ export const MERGE_TREE_MAX_BUFFER = 4 * 1024 * 1024;
  * The files a merge of `head` into `branch` would conflict in, or null files when it merges clean.
  * Stdout past `MERGE_TREE_MAX_BUFFER` means conflicts (a clean merge prints only a tree id): git is killed
  * and the probe reports a truncated conflict in the names read so far, dropping the last one, which may be
- * cut off. Stderr past the cap (a noisy merge driver or filter) kills git too, but says nothing about
- * conflicts, so it is an error, as is a stdout overflow with no whole name read.
+ * cut off. Stderr, or under Node stdout and stderr together, past the cap (a noisy merge driver or filter)
+ * kills git too, but says nothing about conflicts, so it is an error (fail safe: the slice blocks), as is a
+ * stdout overflow with no whole name read.
  * `git merge-tree --write-tree` writes only objects: no ref, index or worktree changes.
  * `core.fsmonitor=false` is belt and braces: merge-tree reads trees from the object store and never the
  * index or worktree, which is the only thing a monitor speeds up, so git never starts one here (a mutation
@@ -375,16 +376,26 @@ export function mergeConflicts(
     ],
     { cwd, encoding: "utf8", maxBuffer: MERGE_TREE_MAX_BUFFER },
   );
+  return classifyMergeTree(res);
+}
+
+/**
+ * Classifies a `git merge-tree --write-tree --name-only -z` spawnSync result run with `maxBuffer: cap`, as
+ * `mergeConflicts` describes. Pure, so each half of the overflow guard is unit-tested on its own.
+ */
+export function classifyMergeTree(
+  res: { status: number | null; stdout?: string | null; stderr?: string | null; error?: Error },
+  cap: number = MERGE_TREE_MAX_BUFFER,
+): { files: string[] | null; truncated?: boolean; error?: string } {
   const overflow = (res.error as NodeJS.ErrnoException | undefined)?.code === "ENOBUFS";
   if (overflow) {
     const stdout = res.stdout ?? "";
     const [, ...names] = stdout.split("\0");
     const files = [...new Set(names.slice(0, -1).filter(Boolean))];
-    if (Buffer.byteLength(stdout) >= MERGE_TREE_MAX_BUFFER && files.length > 0)
-      return { files, truncated: true };
+    if (Buffer.byteLength(stdout) >= cap && files.length > 0) return { files, truncated: true };
     return {
       files: null,
-      error: `output passed the ${MERGE_TREE_MAX_BUFFER}-byte cap with no conflict named`,
+      error: `output passed the ${cap}-byte cap with no conflict named`,
     };
   }
   if (res.status === 0) return { files: null };

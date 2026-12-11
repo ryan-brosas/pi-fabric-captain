@@ -11,6 +11,7 @@ import {
   sliceWorktree,
 } from "../src/captain/git-rebase.js";
 import {
+  classifyMergeTree,
   MERGE_TREE_MAX_BUFFER,
   mergeConflicts,
   prepareSliceWorktree,
@@ -407,5 +408,40 @@ describe("Captain rebase path: guards pinned by tests (4.4a fix review)", () => 
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }
+  });
+
+  test("classifyMergeTree: a stdout overflow is a conflict only with the cap reached and a whole name read", () => {
+    const cap = 16;
+    const enobufs = Object.assign(new Error("spawnSync git ENOBUFS"), { code: "ENOBUFS" });
+    const killed = { status: null, stderr: "", error: enobufs };
+    expect(classifyMergeTree({ status: 0, stdout: "tree\0", stderr: "" }, cap)).toEqual({ files: null });
+    expect(classifyMergeTree({ status: 1, stdout: "tree\0a\0b\0a\0", stderr: "" }, cap)).toEqual({
+      files: ["a", "b"],
+    });
+    // Stdout over the cap with names: a truncated conflict, last (possibly cut) name dropped.
+    const over = "tree\0aaaa\0bbbb\0cut";
+    expect(over.length).toBeGreaterThanOrEqual(cap);
+    expect(classifyMergeTree({ ...killed, stdout: over }, cap)).toEqual({
+      files: ["aaaa", "bbbb"],
+      truncated: true,
+    });
+    // Stdout over the cap with no NUL: no name read, so an error, never a conflict with no file named.
+    const noName = classifyMergeTree({ ...killed, stdout: "x".repeat(cap + 1) }, cap);
+    expect(noName.files).toBeNull();
+    expect(noName.error).toBeString();
+    // Node's combined stdout+stderr budget: ENOBUFS with names read but stdout under the cap is an error.
+    const under = "tree\0a\0b\0";
+    expect(under.length).toBeLessThan(cap);
+    const combined = classifyMergeTree({ ...killed, stdout: under }, cap);
+    expect(combined.files).toBeNull();
+    expect(combined.error).toBeString();
+    const empty = classifyMergeTree({ ...killed, stdout: "" }, cap);
+    expect(empty.files).toBeNull();
+    expect(empty.error).toBeString();
+    // Killed from outside (no ENOBUFS): an error even with names on stdout.
+    expect(classifyMergeTree({ status: null, stdout: over, stderr: "" }, cap)).toEqual({
+      files: null,
+      error: "exit null",
+    });
   });
 });
