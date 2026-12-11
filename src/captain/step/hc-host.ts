@@ -1,7 +1,7 @@
 import { evaluateSettlement } from "../../herdr/settlement.js";
 import type { HerdrClient, HerdrReportPayload, HerdrTerminalInfo } from "../../herdr/types.js";
 import type { WorkerOutcome, WorkerRecord } from "../types.js";
-import { readWorkerReport, settlingReport } from "./report.js";
+import { cleanScreen, readWorkerReport, settlingReport } from "./report.js";
 import type { Observation, WorkerHost, WorkerStartRequest } from "./types.js";
 
 /** A failed `hc` call. `observe` treats only these as an outage; any other error is a bug and throws. */
@@ -150,7 +150,9 @@ export class HcWorkerHost implements WorkerHost {
         terminal.status === "blocked" ||
         terminal.status === "error" ||
         graceElapsed);
-    const screenTail = needsScreen ? await this.client.read(w.terminal, 100).catch(() => "") : "";
+    const screen = needsScreen ? await this.client.read(w.terminal, 100).catch(() => "") : "";
+    // Screen text becomes the summary that is stored, traced and put in a judge prompt.
+    const screenTail = cleanScreen(screen);
     const saysCompleted = read.kind === "ok" && read.saysCompleted;
     const obs = observeTerminal(w, terminal, report, screenTail, saysCompleted, graceElapsed);
     if (obs.state !== "settled") return obs;

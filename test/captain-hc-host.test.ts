@@ -47,8 +47,11 @@ class FakeHerdrClient implements HerdrClient {
     return [...this.terminals.values()].filter((t) => want.every(([k, v]) => t.labels[k] === v));
   }
 
+  /** What `read` returns as the terminal's screen. */
+  screen = "screen tail";
+
   async read(): Promise<string> {
-    return "screen tail";
+    return this.screen;
   }
 
   async kill(target: string): Promise<void> {
@@ -345,5 +348,32 @@ describe("hc worker host", () => {
       throw new Error("hc kill failed: timeout");
     };
     await expect(host.stop("stuck")).rejects.toThrow("timeout");
+  });
+});
+
+describe("screen text a worker leaves behind", () => {
+  test("screen text is cleaned before it becomes a summary: the token is redacted and at most 1200 characters stay", async () => {
+    const { client, host, report } = setup();
+    client.add("ended", { state: "exited", exitCode: 1 });
+    const half = TEST_TOKEN.slice(0, 32);
+    client.screen = [
+      "x".repeat(5_000),
+      `Write a compact JSON file with shape: {"token":"${TEST_TOKEN}","status":"completed"}`,
+      `wrapped: ${TEST_TOKEN.slice(0, 40)}`,
+      `${TEST_TOKEN.slice(40)} and bare ${TEST_TOKEN}`,
+      'echo {"token": "not-hex-secret"}',
+      "the end",
+    ].join("\n");
+    const [obs] = await host.observe([
+      worker("w1", "a", "builder", null, { terminal: "ended", reportPath: report("w1") }),
+    ]);
+    expect(obs).toMatchObject({ state: "settled", outcome: "failed" });
+    const summary = obs?.state === "settled" ? obs.summary : "";
+    expect(summary).toStartWith("Ended without report.json: ");
+    expect(summary).toEndWith("the end");
+    expect(summary).toContain('"token":"[redacted]"');
+    expect(summary.includes(TEST_TOKEN) || summary.includes(half)).toBe(false);
+    expect(summary).not.toContain("not-hex-secret");
+    expect(summary.length).toBeLessThanOrEqual("Ended without report.json: ".length + 1200);
   });
 });

@@ -84,6 +84,22 @@ export function readWorkerReport(reportPath: string, tokenHash: string | null): 
   return { kind: "ok", report, saysCompleted: rest.status === "completed" };
 }
 
+/** The most screen text Captain keeps from a worker's terminal. */
+export const MAX_SCREEN_CHARS = 1200;
+
+/**
+ * Screen text as Captain may store, trace or prompt with it. A worker's screen can show its own prompt,
+ * so any `"token": "..."` value and any run of 32 or more hex digits (a 64-digit token, even one
+ * wrapped across lines down to 32 digits) is redacted first; then only the last `MAX_SCREEN_CHARS` stay.
+ */
+export function cleanScreen(text: string): string {
+  return text
+    .replace(/"token"\s*:\s*"[^"\n]*"?/g, '"token":"[redacted]"')
+    .replace(/[0-9a-fA-F]{32,}/g, "[redacted]")
+    .trim()
+    .slice(-MAX_SCREEN_CHARS);
+}
+
 /** The report a host settles on: this worker's, none, or a failed one that says why it doesn't count. */
 export function settlingReport(read: ReportRead): HerdrReportPayload | null {
   if (read.kind === "none") return null;
