@@ -10,18 +10,40 @@ import type { ProofLens, ProofReceipt, ProofTool } from "./types.js";
 export const PROOF_PASS = "ALL PROOFS CHECK";
 
 /**
- * The marks that state a law for `gdp-wired check`: the law comment (`// gdp<colon> law ...`,
- * `# gdp<colon> law ...`) and the Java and Kotlin `@GdpLaw(...)` annotation. Built, not written out, so
- * this file holds no mark and never reads as a law file itself.
+ * A line that states a law where gdp-wired 0.66.0 reads one (its `laws.js` forms, own-line as its
+ * `cli.js` requires), as a POSIX ERE for `git grep -E`. After leading whitespace: a comment opener
+ * (`//`, `/*`, `*`, `#`, `--`, `%`) then the law tag; or the `GdpLaw`, `gdp.law` or `gdp_law`
+ * annotation; or a Rust `#[doc = "..."]` holding the tag. A mark inside a string, or mid-line in prose,
+ * is not a law gdp-wired reads, so it is not one here.
  */
-export const LAW_MARKS: readonly string[] = [["gdp", "law"].join(": "), `@${"Gdp"}Law(`];
+export const LAW_LINE = [
+  "^[[:space:]]*(",
+  "(//+|/\\*+|\\*+|#+|--|%+)[[:space:]]*gdp:[[:space:]]*law([^[:alnum:]_]|$)",
+  "|@(GdpLaw|gdp\\.law|gdp_law)([^[:alnum:]_]|$)",
+  '|#\\[doc[[:space:]]*=[[:space:]]*"[[:space:]]*gdp:[[:space:]]*law([^[:alnum:]_]|$)',
+  ")",
+].join("");
+
+/** Every extension gdp-wired 0.66.0 reads (`EXT` in its `dist/core/cli.js`), as `git grep` pathspecs. */
+export const LAW_FILES: readonly string[] = [
+  ...["py", "rb", "ex", "exs", "java", "kt", "go", "rs", "swift", "c", "h", "cpp", "cc", "cxx", "hpp"],
+  ...["ts", "mts", "tsx", "js", "mjs", "sol"],
+].map((ext) => `*.${ext}`);
+
+/**
+ * The one `git grep` (after `git`) for law lines: `LAW_LINE` in `LAW_FILES`, at `rev` or, when null,
+ * in the work tree's tracked files. `planProofs`, `lawEdits` and the pre-flight's `gdpWiredNeed` use it.
+ */
+export function lawGrep(rev: string | null, flags: readonly string[] = []): string[] {
+  return ["grep", "-I", ...flags, "-E", "-e", LAW_LINE, ...(rev ? [rev] : []), "--", ...LAW_FILES];
+}
 
 /** One check Captain runs itself on a slice's verified commit (spec, Formal proofs). */
 export interface ProofPlan {
   tool: ProofTool;
   /** The lens whose failure this check's failure is: a failed one always escalates (`kernel.afterFailure`). */
   lens: ProofLens;
-  /** Paths relative to the worktree: one `PROOF.bend`, or every changed file with a law mark (`LAW_MARKS`). */
+  /** Paths relative to the worktree: one `PROOF.bend`, or every changed file with a law line (`LAW_LINE`). */
   files: string[];
 }
 
@@ -40,30 +62,6 @@ export const PROOF_TIMEOUT_MS = 600_000;
 export const PROOF_KILL_GRACE_MS = 5_000;
 export const PROOF_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 
-/** True when the regular file holds one of `marks`. Reads in chunks, so a big file never sits in memory whole. */
-function holdsMark(file: string, marks: readonly string[]): boolean {
-  let fd: number;
-  try {
-    if (!fs.lstatSync(file).isFile()) return false;
-    fd = fs.openSync(file, "r");
-  } catch {
-    return false;
-  }
-  try {
-    const chunk = Buffer.alloc(64 * 1024);
-    let tail = "";
-    for (;;) {
-      const n = fs.readSync(fd, chunk, 0, chunk.length, null);
-      if (n <= 0) return false;
-      const text = tail + chunk.subarray(0, n).toString("latin1");
-      if (marks.some((m) => text.includes(m))) return true;
-      tail = text.slice(-(Math.max(...marks.map((m) => m.length)) - 1));
-    }
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
 /** Every `PROOF.bend` git tracks in the worktree. Throws when git fails, so a verify can't skip the check. */
 export function trackedProofs(worktree: string): string[] {
   const r = spawnSync("git", ["ls-files", "-z", "--", "PROOF.bend", "*/PROOF.bend"], {
@@ -76,7 +74,8 @@ export function trackedProofs(worktree: string): string[] {
 
 /**
  * The checks a change needs: `bend <PROOF.bend> --verdict` for every tracked `PROOF.bend` when it touches a
- * `.bend` file, and `gdp-wired check` on the changed files that hold a law mark at HEAD.
+ * `.bend` file, and `gdp-wired check` on the changed files that hold a law line (`lawLines`) at HEAD.
+ * Throws when git fails, so a verify can't skip the check.
  */
 export function planProofs(
   worktree: string,
@@ -88,24 +87,24 @@ export function planProofs(
     for (const file of trackedProofs(worktree))
       plans.push({ tool: "bend", lens: "bend-prover", files: [file] });
   }
-  const laws = changedFiles.filter((f) => holdsMark(path.join(worktree, f), LAW_MARKS));
+  const marked = lawLines(worktree, "HEAD");
+  const laws = changedFiles.filter((f) => marked.has(f));
   if (laws.length > 0) plans.push({ tool: "gdp-wired", lens: "law-guard", files: laws });
   return plans;
 }
 
 /**
- * Each tracked text file's trimmed lines that hold a law mark at commit `rev`; files without one are absent.
+ * Each tracked file's trimmed law lines (`lawGrep`) at commit `rev`; files without one are absent.
  * One `git grep` over the whole tree. Throws when git fails, so a verify can't skip the check.
  */
 export function lawLines(worktree: string, rev: string): Map<string, string[]> {
-  const marks = LAW_MARKS.flatMap((m) => ["-e", m]);
-  const r = spawnSync("git", ["grep", "-I", "-z", "-F", ...marks, rev, "--"], {
+  const r = spawnSync("git", lawGrep(rev, ["-z"]), {
     cwd: worktree,
     encoding: "utf8",
     maxBuffer: 256 * 1024 * 1024,
   });
   if (r.status !== 0 && r.status !== 1)
-    throw new Error(`git grep for law marks at ${rev} failed: ${(r.stderr ?? "").trim()}`);
+    throw new Error(`git grep for law lines at ${rev} failed: ${(r.stderr ?? "").trim()}`);
   // Each match is `<rev>:<path>\0<line>\n`; a path may hold a newline, a line never holds a NUL (-I).
   const out = new Map<string, string[]>();
   const text = r.stdout ?? "";
@@ -124,7 +123,7 @@ export function lawLines(worktree: string, rev: string): Map<string, string[]> {
 }
 
 /**
- * Files whose laws a change removed or weakened: each file that held a law mark at `base` and, at HEAD, no
+ * Files whose laws a change removed or weakened: each file that held a law line at `base` and, at HEAD, no
  * longer has every one of those lines (a deleted mark, an edited law text, a deleted or renamed file).
  * A law the change adds is not an edit. These escalate like a law-file edit (4.2a).
  */

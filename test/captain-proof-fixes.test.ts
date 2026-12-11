@@ -236,7 +236,7 @@ describe("pre-flight needs gdp-wired when the repo has laws (4.6 S4a)", () => {
       try {
         const r = await refusedWith(h, repo, "tool-missing");
         expect(r.refusals.map((x) => x.reason)).toEqual([
-          "gdp-wired is not on PATH, but the repo tracks law marks (src/limiter.ts), so verify runs gdp-wired check",
+          "gdp-wired is not on PATH, but the repo tracks laws (src/limiter.ts), so verify runs gdp-wired check",
         ]);
         writeTools(h.bin, ["gdp-wired"]);
         const ok = await startMission(repo, "m", h.deps);

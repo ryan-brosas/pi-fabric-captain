@@ -31,7 +31,7 @@ export const LENS_TEMPLATES: Record<Lens, { template: string; runner: string }> 
 
 /**
  * The kernel risk facts for a diff, the paths behind each, and the lenses the kernel requires.
- * `lawEdits` are files whose law marks the diff removed or changed (`proof-check.lawEdits`): they count as
+ * `lawEdits` are files whose law lines the diff removed or changed (`proof-check.lawEdits`): they count as
  * law-file edits (escalate, 4.2a) and as stateful (law-guard).
  */
 export function classifyRisk(
