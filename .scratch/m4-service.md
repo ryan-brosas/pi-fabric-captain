@@ -62,8 +62,8 @@ Build split (child turn cap is 40): **4.1a** step core, store table, runner, tra
 
 ## 4.2 Failures, judge, Accept Cards, notifications (AFK, one HITL box)
 
-- [ ] Judge host: `pi-fabric -p --mode json`; malformed, refused or missing answer means `escalate`; judge runs count toward caps (4.2a: host, escalation and `judge_runs` rows done; metering them is 4.3)
-- [x] `kernel.afterFailure` with cause: retry back to pending, split up to depth 2, escalate; security and formal review failures always escalate
+- [ ] Judge host: `pi-fabric -p --mode json`; malformed, refused or missing answer means `escalate`; judge runs count toward caps (4.2a: host, escalation and `judge_runs` rows done; the prompt goes by `@file`, and a judge past its timeout gets SIGTERM then SIGKILL to its process group after 5 s; metering them is 4.3)
+- [x] `kernel.afterFailure` with cause: retry back to pending, split up to depth 2, escalate; security and formal review failures always escalate. A split slice is done once all its parts merge and failed once any part fails (dependants and the CLI read this), and a part's globs must sit inside the slice's
 - [ ] Accept Cards as pi-fabric decisions (`pi-fabric decisions list/answer --root <meshRoot>`); every blocked slice has an open card after a step
 - [ ] Law-edit card: answering it sets `lawEditsApproved` for that slice and patch-id only
 - [x] Missing lens template escalates
