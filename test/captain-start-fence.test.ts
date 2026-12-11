@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { CommandRunner } from "../src/captain/service/exec.js";
 import { startMission } from "../src/captain/service/start.js";
 import { RUN_EXIT } from "../src/captain/service/types.js";
-import { main } from "../src/cli.js";
+import { main } from "./cli-harness.js";
 import { harness, installedThenChanged, plan, systemctlCalls } from "./service-harness.js";
 import { FakeHost, withRepo } from "./step-fixtures.js";
 

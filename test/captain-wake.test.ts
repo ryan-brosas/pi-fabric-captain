@@ -5,7 +5,7 @@ import path from "node:path";
 import { RUN_EXIT } from "../src/captain/service/types.js";
 import { runMission } from "../src/captain/step/drive.js";
 import { HcEventWake, type Wake, type WakeReason, wakesStep } from "../src/captain/step/wake.js";
-import { main } from "../src/cli.js";
+import { main } from "./cli-harness.js";
 import { FakeHost, fast, withRepo } from "./step-fixtures.js";
 
 const ev = (type: string, data: Record<string, unknown> = {}) =>

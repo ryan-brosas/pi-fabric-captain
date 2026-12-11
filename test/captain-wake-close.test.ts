@@ -6,7 +6,7 @@ import path from "node:path";
 import { closeOnSignal } from "../src/captain/service/lifecycle.js";
 import { RUN_EXIT } from "../src/captain/service/types.js";
 import { HcEventWake } from "../src/captain/step/wake.js";
-import { main } from "../src/cli.js";
+import { main } from "./cli-harness.js";
 import { FakeHost, withRepo } from "./step-fixtures.js";
 
 const ROOT = path.resolve(import.meta.dir, "..");
@@ -102,7 +102,7 @@ describe("review S3: the wake's hc events child never outlives run", () => {
       fs.writeFileSync(
         script,
         [
-          `import { main } from ${JSON.stringify(path.join(ROOT, "src", "cli.ts"))};`,
+          `import { main } from ${JSON.stringify(path.join(ROOT, "test", "cli-harness.ts"))};`,
           `import { HcEventWake } from ${JSON.stringify(path.join(ROOT, "src", "captain", "step", "wake.ts"))};`,
           `import { FakeHost } from ${JSON.stringify(path.join(ROOT, "test", "step-fixtures.ts"))};`,
           "const [repo, hcBin, envFile] = process.argv.slice(2);",

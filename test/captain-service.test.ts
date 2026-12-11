@@ -8,7 +8,7 @@ import { checkDrivePaths, findCycle } from "../src/captain/service/preflight.js"
 import { startMission } from "../src/captain/service/start.js";
 import { probeTools, REQUIRED_TOOLS, resolveTools } from "../src/captain/service/tools.js";
 import { renderUnit, unitName, verifyUnit } from "../src/captain/service/unit.js";
-import { main } from "../src/cli.js";
+import { main } from "./cli-harness.js";
 import { fakeTool, harness, plan, refusedWith, systemctlCalls } from "./service-harness.js";
 import { commitFile, git, withRepo } from "./step-fixtures.js";
 

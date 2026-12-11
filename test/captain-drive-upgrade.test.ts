@@ -10,7 +10,7 @@ import { unitName, unitSlug } from "../src/captain/service/unit.js";
 import { SlotPool } from "../src/captain/slots.js";
 import { driveMissions, runMission } from "../src/captain/step/drive.js";
 import type { CaptainStore } from "../src/captain/store.js";
-import { main } from "../src/cli.js";
+import { main } from "./cli-harness.js";
 import { harness } from "./service-harness.js";
 import { commitFile, FakeHost, fast, markStarted, withRepo } from "./step-fixtures.js";
 

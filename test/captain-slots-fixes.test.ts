@@ -10,7 +10,7 @@ import { runStep } from "../src/captain/step/runner.js";
 import { beatLeases, leaseHolder, leaseSlot } from "../src/captain/step/slot.js";
 import type { WorkerHost } from "../src/captain/step/types.js";
 import { CaptainStore } from "../src/captain/store.js";
-import { main as cliMain } from "../src/cli.js";
+import { main as cliMain } from "./cli-harness.js";
 import { FakeHost, FakeJudge, fast, initGitRepo, kinds } from "./step-fixtures.js";
 
 const H1 = { repoRoot: "/r1", missionSlug: "m" };

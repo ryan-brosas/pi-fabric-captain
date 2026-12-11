@@ -7,7 +7,7 @@ import { startMission } from "../src/captain/service/start.js";
 import { RUN_EXIT } from "../src/captain/service/types.js";
 import { renderUnit } from "../src/captain/service/unit.js";
 import { runMission } from "../src/captain/step/drive.js";
-import { main } from "../src/cli.js";
+import { main } from "./cli-harness.js";
 import { harness, plan, refusedWith } from "./service-harness.js";
 import { FakeHost, fast, git, kinds, withRepo } from "./step-fixtures.js";
 

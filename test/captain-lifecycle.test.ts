@@ -8,7 +8,8 @@ import { combineExits, unfinishedMissions } from "../src/captain/service/lifecyc
 import { startMission } from "../src/captain/service/start.js";
 import { RUN_EXIT } from "../src/captain/service/types.js";
 import { BACKUP_INTERVAL_SEC, renderUnit } from "../src/captain/service/unit.js";
-import { type CliDeps, main as cliMain } from "../src/cli.js";
+import type { CliDeps } from "../src/cli.js";
+import { main as cliMain } from "./cli-harness.js";
 import { harness, plan, refusedWith, systemctlCalls } from "./service-harness.js";
 import { FakeHost, markStarted, withRepo } from "./step-fixtures.js";
 

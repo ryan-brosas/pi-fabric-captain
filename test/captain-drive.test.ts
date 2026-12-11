@@ -9,7 +9,7 @@ import { RUN_EXIT } from "../src/captain/service/types.js";
 import type { WorkerStartRequest } from "../src/captain/step/types.js";
 import { repoLabel } from "../src/captain/step/wake.js";
 import type { CaptainStore } from "../src/captain/store.js";
-import { main } from "../src/cli.js";
+import { main } from "./cli-harness.js";
 import { harness } from "./service-harness.js";
 import { FakeHost, markStarted, withRepo } from "./step-fixtures.js";
 
