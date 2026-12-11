@@ -60,6 +60,8 @@ interface Step {
   /** Completed slices a crash left mid-rebase: this step rebases them instead of reviewing or merging. */
   rebasing: Set<string>;
   canStart: boolean;
+  /** The mission is completed or aborted: its slices never change again, and every live worker stops. */
+  ended: boolean;
 }
 
 /**
@@ -93,8 +95,10 @@ function settlePhase(st: Step): void {
       st.effects.push({ kind: "attach", sliceId, workerId, terminal: found });
     const terminal = worker.terminal ?? found ?? null;
     const status = st.status.get(sliceId);
-    if (terminal !== null && !(status && ACTIVE.includes(status))) {
-      const reason = `slice ${sliceId} is ${status ?? "gone"}`;
+    if (terminal !== null && (st.ended || !(status && ACTIVE.includes(status)))) {
+      const reason = st.ended
+        ? `mission ${st.s.mission.slug} is ${st.s.mission.status}`
+        : `slice ${sliceId} is ${status ?? "gone"}`;
       st.effects.push({ kind: "stopWorker", sliceId, workerId, terminal, reason });
       continue;
     }
@@ -328,8 +332,10 @@ export function decideStep(s: Snapshot): { effects: Effect[]; gate: StartGate } 
     newReviews: new Map(),
     rebasing: new Set(),
     canStart: false,
+    ended: s.mission.status === "completed" || s.mission.status === "aborted",
   };
   settlePhase(st);
+  if (st.ended) return endedStep(st);
   outcomePhase(st);
   const gate = meterPhase(s, st.live);
   st.effects.push(...gate.effects);
@@ -342,6 +348,26 @@ export function decideStep(s: Snapshot): { effects: Effect[]; gate: StartGate } 
   return {
     effects: st.effects,
     gate: { canStart: gate.canStart, startRefusal: gate.startRefusal, spend: gate.spend },
+  };
+}
+
+/**
+ * The whole step of a completed or aborted mission (laws/slice.laws.ts: an ended mission's slices never
+ * change). `settlePhase` already settled finished workers and stopped every live one; each settled result
+ * is discarded, and only spend is still charged. Nothing claims, builds, verifies, reviews, judges,
+ * rebases, merges or reverts, so no slice status and no card changes.
+ */
+function endedStep(st: Step): { effects: Effect[]; gate: StartGate } {
+  for (const o of st.outcomes) {
+    const { id: workerId, sliceId } = o.worker;
+    const reason = `${o.worker.role} ${o.outcome}, but mission ${st.s.mission.slug} is ${st.s.mission.status}`;
+    st.effects.push({ kind: "discard", sliceId, workerId, reason });
+  }
+  const gate = meterPhase(st.s, st.live);
+  st.effects.push(...gate.effects.filter((e) => e.kind === "meter"));
+  return {
+    effects: st.effects,
+    gate: { canStart: false, startRefusal: gate.startRefusal, spend: gate.spend },
   };
 }
 

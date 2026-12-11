@@ -283,7 +283,11 @@ describe("pause cards", () => {
       await runStep(store, "m", { host, ...fast });
       expect(store.getMission("m")?.status).toBe("aborted");
       expect(store.cards.get("m", second.id)?.result).toBe("mission m ended early; its branches stay");
-      expect(store.getSlice("m", "a")?.status).toBe("pending");
+      // Q45: End drops every slice not merged or split, in the transaction that ends the mission.
+      expect(store.getSlice("m", "a")).toMatchObject({
+        status: "dropped",
+        lastError: `Dropped: mission ended early by tester (card ${second.id} via cli)`,
+      });
       expect(host.started).toHaveLength(0);
       const { execFileSync } = await import("node:child_process");
       const branches = execFileSync("git", ["branch", "--list", "captain/m/*"], {

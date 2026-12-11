@@ -1,12 +1,21 @@
 import type { Notifier } from "../notify.js";
 import type { CaptainStore } from "../store.js";
-import type { DecisionCard } from "../types.js";
+import type { DecisionCard, SliceBlock } from "../types.js";
 import type { AppliedEffect } from "./types.js";
 
 const BLOCKED = new Set(["blocked", "reverted"]);
 
+/**
+ * What applying an answer did. `reopen`: the slice is still blocked and needs its next card, which
+ * `applyAnswers` opens right after marking this one applied, in the same transaction.
+ */
+interface Applied {
+  text: string;
+  reopen?: SliceBlock;
+}
+
 /** Applies one answer and returns what it did. Runs inside the transaction that marks it applied. */
-function applyOne(store: CaptainStore, card: DecisionCard, at: number): string {
+function applyOne(store: CaptainStore, card: DecisionCard, at: number): string | Applied {
   const answer = card.answer;
   if (!answer) return "no answer";
   const slug = card.missionSlug;
@@ -20,9 +29,16 @@ function applyOne(store: CaptainStore, card: DecisionCard, at: number): string {
       if (option !== "retry" && option !== "drop" && option !== "approve") return `unknown option ${option}`;
       if (option === "approve") {
         // An approval covers one patch-id: a slice whose verified change moved on stays blocked for a new card.
-        const receipt = store.getSlice(slug, id)?.verifyReceipt;
-        if (!receipt || receipt.patchId !== card.patchId)
-          return `slice ${id}'s change is no longer patch-id ${card.patchId}; nothing approved`;
+        // It gets a new law-edit card in this transaction, so a blocked slice is never without an open card.
+        const slice = store.getSlice(slug, id);
+        const receipt = slice?.verifyReceipt;
+        if (!receipt || receipt.patchId !== card.patchId) {
+          const text = `slice ${id}'s change is no longer patch-id ${card.patchId}; nothing approved`;
+          if (slice?.status !== "blocked") return text;
+          const paths = receipt?.risk.lawPaths ?? [];
+          const reason = `Edits law files: ${paths.join(", ")}; the approved patch-id ${card.patchId} moved on`;
+          return { text, reopen: { trigger: "law-edit", reason } };
+        }
       }
       const verb = option === "retry" ? "Retried" : option === "drop" ? "Dropped" : "Approved";
       return store.failures.answerSlice(slug, id, option, `${verb} by ${by}`, at);
@@ -58,14 +74,17 @@ export function applyAnswers(store: CaptainStore, slug: string, now: () => numbe
     const at = now();
     const result = store.transaction(() => {
       let text: string;
+      let reopen: SliceBlock | undefined;
       let ok = true;
       try {
-        text = store.savepoint(() => applyOne(store, card, at));
+        const did = store.savepoint(() => applyOne(store, card, at));
+        ({ text, reopen } = typeof did === "string" ? { text: did, reopen: undefined } : did);
       } catch (err) {
         ok = false;
         text = `refused: ${err instanceof Error ? err.message : String(err)}`;
       }
       store.cards.markApplied(slug, card.id, text, at);
+      if (reopen && card.sliceId) store.cards.openForSlice(slug, card.sliceId, reopen, at);
       return ok ? { ok: true as const, did: text } : { ok: false as const, reason: text };
     });
     const effect = { kind: "applyAnswer" as const, cardId: card.id, option: card.answer?.option ?? "" };

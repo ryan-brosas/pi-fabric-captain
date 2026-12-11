@@ -104,7 +104,7 @@ export class CaptainStore {
       openSliceCard: (slug, id, block, at) => this.cards.openForSlice(slug, id, block, at),
     });
     this.meter = new MeterTable(this.db, {
-      recordEvent: (slug, kind, payload) => this.recordEvent(slug, kind, payload),
+      recordEvent: (slug, kind, payload, sliceId) => this.recordEvent(slug, kind, payload, sliceId),
       wholeNumber,
       transaction: (fn) => this.transaction(fn),
       addSpend: (slug, spend) => this.addSpend(slug, spend),
@@ -215,6 +215,9 @@ export class CaptainStore {
     checkSliceId(input.id);
     const mission = this.getMission(input.missionSlug);
     if (!mission) throw new Error(`Unknown mission: ${input.missionSlug}`);
+    // An ended mission's slices never change (laws/slice.laws.ts), so it takes no new slice either.
+    if (mission.status === "completed" || mission.status === "aborted")
+      throw new Error(`Mission ${input.missionSlug} is ${mission.status}; it takes no new slices`);
     const now = Date.now();
     const defaultRunner = input.kind === "formal" ? "herdr.law-guard" : (input.seatRunner ?? "pi-durable");
 

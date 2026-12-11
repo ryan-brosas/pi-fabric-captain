@@ -76,7 +76,7 @@ export function changedCaps(before: Caps, change: CapsChange): Caps {
 
 /** What `MeterTable` needs from `CaptainStore`. */
 export interface MeterStore {
-  recordEvent(missionSlug: string, kind: string, payload: unknown): void;
+  recordEvent(missionSlug: string, kind: string, payload: unknown, sliceId?: string): void;
   wholeNumber(what: string, n: unknown): number;
   transaction<T>(fn: () => T): T;
   addSpend(missionSlug: string, spend: Partial<Spend>): unknown;
@@ -319,7 +319,9 @@ export class MeterTable {
 
   /**
    * Ends a mission early from its pause card: status `aborted`, which no start or step resumes. Its
-   * branches and worktrees stay. Every open card of the mission is cancelled in the same transaction
+   * branches and worktrees stay. In the same transaction every slice not integrated, split or already
+   * dropped becomes `dropped` (laws/slice.laws.ts: ending a mission drops every slice not merged or
+   * split), with a reason that says the mission ended, and every open card of the mission is cancelled
    * ("mission ended"). Returns false when it was already finished.
    */
   end(missionSlug: string, by: string, at: number): boolean {
@@ -332,6 +334,19 @@ export class MeterTable {
         .run(when, missionSlug);
       if (res.changes === 0) return false;
       this.store.recordEvent(missionSlug, "mission.ended", { early: true, by, at: when });
+      const note = `Dropped: mission ended early by ${by}`;
+      const ids = this.db
+        .prepare(
+          "SELECT id FROM slices WHERE mission_slug = ? AND status NOT IN ('integrated', 'split', 'dropped') ORDER BY id",
+        )
+        .all(missionSlug) as { id: string }[];
+      const drop = this.db.prepare(
+        "UPDATE slices SET status = 'dropped', last_error = ?, updated_at = ? WHERE mission_slug = ? AND id = ?",
+      );
+      for (const { id } of ids) {
+        drop.run(note, when, missionSlug, id);
+        this.store.recordEvent(missionSlug, "slice.dropped", { note, missionEnded: true }, id);
+      }
       this.store.cancelOpenCards(missionSlug, "mission ended", when);
       return true;
     });
