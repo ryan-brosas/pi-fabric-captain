@@ -11,7 +11,8 @@ Run all commands from `/mnt/hdd2/projects/pi-fabric-captain`.
 - Kernel proof gate only (`--verdict`, `kernel.mjs` rebuild diff, broken-kernel mutants): `bun run check:kernel`
 - Rebuild `src/captain/kernel/kernel.mjs` after editing `main.bend`: `bun run build:kernel`
 - Typecheck only: `bun run typecheck`
-- Lint and format check (warns above 650 lines per file): `bun run lint`
+- Lint and format check of `src`, `test`, `laws`, `scripts` and `herdr-mod` (warns above 650 lines per file): `bun run lint`
+- Lint the GitHub workflow files (CI runs `rhysd/actionlint` 1.7.12, pinned by digest, with `shellcheck` inside the image): `actionlint`. Locally it checks `run:` steps only when `shellcheck` is on `PATH`.
 - Build ESM output into `dist/`: `bun run build`
 - Unit and offline git/SQLite tests: `bun run test`
 - Live isolated `herdr-core` integration test (uses scratch `HC_SESSION` and `XDG_*`, never touches user terminals): `bun run test:herdr`
