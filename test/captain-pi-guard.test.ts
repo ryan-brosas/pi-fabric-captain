@@ -200,16 +200,18 @@ describe("set_caps refusals", () => {
     );
   }
 
-  const bad: [string, unknown][] = [
-    ["tokenCap", Number.NaN],
-    ["tokenCap", 1.5],
-    ["tokenCap", MAX_NAT + 1],
-    ["minuteCap", Number.NaN],
-    ["minuteCap", 2.5],
-    ["minuteCap", MAX_NAT + 1],
-    ["dollarCap", Number.NaN],
-    ["dollarCap", -0.004],
-    ["dollarCap", -1],
+  // Each bad value and the refusal that names it (`wholeNumber` in caps.ts, or set_caps' own dollar check).
+  const whole = (key: string) => `caps.${key} must be a whole number from 0 to ${MAX_NAT}`;
+  const bad: [string, unknown, string][] = [
+    ["tokenCap", Number.NaN, whole("tokens")],
+    ["tokenCap", 1.5, whole("tokens")],
+    ["tokenCap", MAX_NAT + 1, whole("tokens")],
+    ["minuteCap", Number.NaN, whole("minutes")],
+    ["minuteCap", 2.5, whole("minutes")],
+    ["minuteCap", MAX_NAT + 1, whole("minutes")],
+    ["dollarCap", Number.NaN, whole("dollarCents")],
+    ["dollarCap", -0.004, "dollarCap must be at least 0"],
+    ["dollarCap", -1, "dollarCap must be at least 0"],
   ];
   test(
     "NaN, fractional, past-MAX_NAT and negative caps are refused and change nothing",
@@ -217,14 +219,14 @@ describe("set_caps refusals", () => {
       plan(store);
       const provider = createCaptainProvider();
       const before = store.getMission("m")?.caps;
-      for (const [key, value] of bad) {
-        let threw = false;
+      for (const [key, value, refusal] of bad) {
+        let error = "accepted";
         try {
           await provider.invoke("set_caps", { slug: "m", [key]: value }, context(repo));
-        } catch {
-          threw = true;
+        } catch (err) {
+          error = err instanceof Error ? err.message : String(err);
         }
-        expect({ key, value, threw }).toEqual({ key, value, threw: true });
+        expect({ key, value, error }).toEqual({ key, value, error: expect.stringContaining(refusal) });
       }
       expect(store.getMission("m")?.caps).toEqual(before as NonNullable<typeof before>);
       expect(count(store, "mission.caps")).toBe(0);
