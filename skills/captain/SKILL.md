@@ -17,7 +17,7 @@ The Captain service is the only driver of a repo. From Pi you plan and steer; th
 - `captain.decision_record({ slug, id, title, summary, status, sliceId?, ... })` records or answers an Accept Card.
 - `captain.herdr_templates({ installMissing? })`, `captain.herdr_keep({ terminal, place? })`, `captain.herdr_park({ terminal })` and `captain.herdr_peek({ terminal })` list templates and move worker terminals in and out of view.
 
-Pi sessions can't call `captain.slice_claim`, `slice_update`, `verify` or `integrate`, or start a `herdr.*` worker inside a mission worktree. Captain writes a `.herdr-spawn-fence` file in `.pi/captains/`, and `herdr.*` runners refuse any cwd at or below a fence, symlinks resolved. The error names the service.
+Pi sessions can't call `captain.slice_claim`, `slice_update`, `verify` or `integrate`, or start a `herdr.*` worker inside a mission worktree. Captain writes a `.herdr-spawn-fence` file in `.pi/captains/`, and `herdr.*` runners refuse any cwd at or below a fence, symlinks resolved. The error names the service. Captain's Pi controls and the CLI's `pi-fabric-captain start` and `run` refuse the same cwds.
 
 ## Rules
 

@@ -161,6 +161,10 @@ function warnEnvFile(envFile: string, err: (line: string) => void): void {
 interface StartRun extends RollbackScope {
   slug: string;
   deps: StartDeps;
+  /** `mission.started` was written for `slug` by this start; a later failure does not take it back. */
+  marked: boolean;
+  /** The unit start installs or starts, once planned. */
+  unit?: string;
 }
 
 /** The rendered unit and what is installed at its path now. */
@@ -363,6 +367,8 @@ async function startIn(run: StartRun, root: string, store: CaptainStore): Promis
   const info = { release: ready.release.id, unit: u.name, at: deps.now() };
   keepOldSlug(run, store, u, info);
   store.meter.markStarted(slug, info);
+  run.marked = true;
+  run.unit = u.name;
   return activate(run, u);
 }
 
@@ -380,17 +386,31 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     systemctl: (...args) => deps.run("systemctl", ["--user", ...args]),
     undo: null,
     recovered: [],
+    marked: false,
   };
   if (!fs.existsSync(path.join(given, ".pi", "captains", "captain.sqlite")))
     return fail(run, `No Captain store in ${given}`);
   const root = fs.realpathSync(given);
   const store = new CaptainStore(root);
+  let result: StartResult;
   try {
-    return await startIn(run, root, store);
+    result = await startIn(run, root, store);
   } catch (e) {
     const line = `start ${slug} failed: ${e instanceof Error ? e.message : String(e)}`;
-    return run.undo ? rollback(run, line) : fail(run, line);
+    result = run.undo ? rollback(run, line) : fail(run, line);
   } finally {
     store.close();
   }
+  if (result.code !== 0 && run.marked) stillMarked(run);
+  return result;
+}
+
+/**
+ * The mark is written before systemctl, so a unit this start launches can't miss it, and a failure after it
+ * keeps it (re-check N1): say so, and how to stop the unit driving the mission.
+ */
+function stillMarked(run: StartRun): void {
+  run.deps.err(
+    `mission ${run.slug} is still marked started: ${run.unit ?? "the repo's unit"} drives it the next time it runs (now, if it is running). To stop that, pause it: captain.pause or /captain pause ${run.slug} in Pi.`,
+  );
 }

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
+import { refuseMissionFolder } from "./captain/provider-control.js";
 import { type CommandRunner, runCommand } from "./captain/service/exec.js";
 import { closeOnSignal, driveRepo, missionExit, UNIT_NAME } from "./captain/service/lifecycle.js";
 import { defaultServicePaths } from "./captain/service/paths.js";
@@ -46,6 +47,24 @@ export interface CliDeps {
   run?: CommandRunner;
   /** The machine slot pool. Default: the one at `defaultSlotsPath()`, but only with the default host. */
   slots?: SlotPool;
+  /** The cwd `start` and `run` refuse when it sits in a Captain mission folder. Default: `process.cwd()`. */
+  cwd?: string;
+}
+
+/**
+ * The CLI's caller guard, the one Pi's controls use: `start` and `run` (with or without `--unit`) refuse a
+ * cwd at or under a `.herdr-spawn-fence`, a Captain worker's own shell, before they touch the store or
+ * systemd. The unit runs from its release folder, outside the repo, so it passes. A worker that `cd`s out
+ * of its worktree passes too: it runs as the same user (4.5b's documented limit).
+ */
+function fenced(deps: CliDeps, err: (l: string) => void): boolean {
+  try {
+    refuseMissionFolder(deps.cwd ?? process.cwd());
+    return false;
+  } catch (e) {
+    err(e instanceof Error ? e.message : String(e));
+    return true;
+  }
 }
 
 /**
@@ -127,6 +146,7 @@ async function start(
     err(USAGE);
     return 2;
   }
+  if (fenced(deps, err)) return 1;
   const interactive = process.stdin.isTTY && process.stdout.isTTY;
   const result = await startMission(repo, slug, {
     paths: defaultServicePaths(),
@@ -186,7 +206,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     err(USAGE);
     return RUN_EXIT.error;
   }
-  if (envFileRefused(args, deps, err)) return RUN_EXIT.blocked;
+  if (fenced(deps, err) || envFileRefused(args, deps, err)) return RUN_EXIT.blocked;
   const root = path.resolve(args.repo);
   if (!fs.existsSync(path.join(root, ".pi", "captains", "captain.sqlite"))) {
     err(`No Captain store in ${root}`);
