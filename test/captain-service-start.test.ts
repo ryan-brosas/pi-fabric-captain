@@ -203,7 +203,7 @@ describe("one repo path", () => {
         expect(r.code).toBe(0);
         expect(path.basename(r.unitPath ?? "")).toBe(unitName(real, runCommand));
         const text = fs.readFileSync(r.unitPath ?? "", "utf8");
-        expect(text).toContain(`"run" "${real}" "m"`);
+        expect(text).toContain(`"run" "--env-file" "${h.deps.paths.envFile}" "${real}" "m"`);
         expect(text).not.toContain(link);
       } finally {
         h.cleanup();

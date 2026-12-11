@@ -16,7 +16,7 @@ import { CaptainStore } from "./captain/store.js";
 import { CliHerdrClient } from "./herdr/hc-client.js";
 
 const USAGE =
-  "usage: pi-fabric-captain run <repo> <slug> [--interval <seconds>]\n       pi-fabric-captain start <repo> <slug> [--yes]";
+  "usage: pi-fabric-captain run [--env-file <path>] <repo> <slug> [--interval <seconds>]\n       pi-fabric-captain start <repo> <slug> [--yes]";
 
 export interface CliDeps {
   /** Default: `hc` through `CliHerdrClient`. */
@@ -29,17 +29,36 @@ export interface CliDeps {
   /** Overrides for `start`; tests point every path at a temp dir and stub systemd. When set, `start`
    * never asks on the terminal unless it passes its own `confirm`. */
   start?: Partial<StartDeps>;
-  /** The env file the unit loads, re-checked by `run` at boot. Default: `defaultServicePaths().envFile`. */
+  /** The env file `run` re-checks at boot when no `--env-file` is given. Default: `defaultServicePaths().envFile`. */
   envFile?: string;
+}
+
+interface RunArgs {
+  repo: string;
+  slug: string;
+  intervalMs: number;
+  /** `--env-file <path>`: the file the unit loads, which start wrote into `ExecStart`. */
+  envFile?: string;
+}
+
+/** `run [--env-file <path>] <repo> <slug> [--interval <seconds>]`; null on a usage error. */
+function parseRun(args: readonly string[]): RunArgs | null {
+  const flagged = args[0] === "--env-file";
+  if (flagged && !args[1]) return null;
+  const [repo, slug, ...rest] = flagged ? args.slice(2) : args;
+  const seconds = rest.length === 0 ? 5 : rest.length === 2 && rest[0] === "--interval" ? Number(rest[1]) : 0;
+  if (!repo || !slug || !(seconds > 0)) return null;
+  return { repo, slug, intervalMs: seconds * 1000, envFile: flagged ? args[1] : undefined };
 }
 
 /**
  * systemd re-reads the env file at every (re)start, so a PATH line added after `start` would replace the
  * pinned PATH. `run` re-checks it with start's own rule and says why; the caller exits `RUN_EXIT.blocked`,
- * which the unit does not restart.
+ * which the unit does not restart. `--env-file` names exactly the file to check; without it (a foreground
+ * run, or a unit an older start wrote) the default path is checked.
  */
-function envFileRefused(deps: CliDeps, err: (l: string) => void): boolean {
-  const refusals = checkEnvFile(deps.envFile ?? defaultServicePaths().envFile);
+function envFileRefused(args: RunArgs, deps: CliDeps, err: (l: string) => void): boolean {
+  const refusals = checkEnvFile(args.envFile ?? deps.envFile ?? defaultServicePaths().envFile);
   for (const r of refusals) err(`run refused: ${r.rule}: ${r.reason}`);
   return refusals.length > 0;
 }
@@ -105,15 +124,15 @@ export function formatEffect(step: number, { effect, result }: AppliedEffect): s
 export async function main(argv: readonly string[], deps: CliDeps = {}): Promise<number> {
   const out = deps.out ?? ((line: string) => console.log(line));
   const err = deps.err ?? ((line: string) => console.error(line));
-  const [cmd, repo, slug, ...rest] = argv;
+  const cmd = argv[0];
   if (cmd === "start") return start(argv.slice(1), deps, out, err);
-  const seconds = rest.length === 0 ? 5 : rest.length === 2 && rest[0] === "--interval" ? Number(rest[1]) : 0;
-  const intervalMs = seconds * 1000;
-  if (cmd !== "run" || !repo || !slug || !(intervalMs > 0)) {
+  const args = cmd === "run" ? parseRun(argv.slice(1)) : null;
+  if (!args) {
     err(USAGE);
     return RUN_EXIT.error;
   }
-  if (envFileRefused(deps, err)) return RUN_EXIT.blocked;
+  const { repo, slug, intervalMs } = args;
+  if (envFileRefused(args, deps, err)) return RUN_EXIT.blocked;
   const root = path.resolve(repo);
   if (!fs.existsSync(path.join(root, ".pi", "captains", "captain.sqlite"))) {
     err(`No Captain store in ${root}`);

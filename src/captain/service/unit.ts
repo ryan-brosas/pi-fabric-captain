@@ -55,10 +55,16 @@ const execWord = (value: string): string => quoted(value).replace(/\$/g, "$$$$")
  * An error that repeats fast stops the unit: more than `START_LIMIT.burst` starts within
  * `START_LIMIT.intervalSec` trips systemd's start limit, so a run that fails in under about 360 s
  * (1800 s / 5) stops after the sixth start. A run that lasts longer before each failure keeps restarting.
+ * `run` gets the env file's path as `--env-file`, so it checks the file the unit loads, not a path it
+ * would recompute from an `XDG_CONFIG_HOME` that the env file itself may set. The slug stays last for
+ * `unitSlug`.
  */
 export function renderUnit(spec: UnitSpec): string {
   const cli = path.join(spec.releaseDir, "dist", "cli.js");
-  const exec = [quoted(spec.node), ...[cli, "run", spec.repoRoot, spec.slug].map(execWord)].join(" ");
+  const exec = [
+    quoted(spec.node),
+    ...[cli, "run", "--env-file", spec.env.envFile, spec.repoRoot, spec.slug].map(execWord),
+  ].join(" ");
   return [
     "# Written by pi-fabric-captain start; the next start overwrites edits.",
     "[Unit]",
