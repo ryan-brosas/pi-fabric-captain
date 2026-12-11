@@ -1,7 +1,11 @@
+import { unsafeBelow } from "../fs-paths.js";
+import { onStopSignal } from "../process-group.js";
+import { sweepProofBases } from "../proof-base.js";
 import { sliceOutcomes } from "../scope.js";
 import { driveMissions, type MissionRunOptions } from "../step/drive.js";
 import type { CaptainStore } from "../store.js";
 import { type CommandRunner, firstLine } from "./exec.js";
+import { checkDrivePaths } from "./preflight.js";
 import { RUN_EXIT } from "./types.js";
 
 /** What `disableWhenDone` did. */
@@ -191,24 +195,37 @@ export async function driveRepo(store: CaptainStore, options: DriveRepoOptions):
 }
 
 /**
- * On SIGTERM or SIGINT, runs `close` (the wake's `hc events` child, the store), then raises the same
- * signal again with its default action, so the process still ends by that signal and systemd and the
- * shell see it. A foreground `kill <pid>` would otherwise skip `finally` and leave `hc events` running.
+ * On SIGTERM, SIGINT or SIGHUP (`onStopSignal`), kills verify's live check groups, runs `close` (the wake's
+ * `hc events` child, the store), then raises the same signal again with its default action, so the process
+ * still ends by that signal and systemd and the shell see it. A foreground `kill <pid>` or Ctrl-C would
+ * otherwise skip `finally` and leave `hc events` and a running proof or verify command behind.
  * Returns the function that removes the handlers.
  */
 export function closeOnSignal(close: () => void, proc: NodeJS.Process = process): () => void {
-  const signals = ["SIGTERM", "SIGINT"] as const;
-  const remove = () => {
-    for (const s of signals) proc.removeListener(s, onSignal);
-  };
-  function onSignal(signal: NodeJS.Signals): void {
-    remove();
-    try {
-      close();
-    } finally {
-      proc.kill(proc.pid, signal);
-    }
+  return onStopSignal(close, proc);
+}
+
+/**
+ * N4 at the unit's (or a foreground run's) boot, under the driver lock: sweeps each mission's
+ * `<drive>/proof-base`, but only for a drive `checkDrivePaths` accepts with no symlink from the repo down to it
+ * (nit 8), so a link is never followed. A failure is a warning and the run goes on (nit 6): exiting 2 would
+ * only make the unit restart into the same failure.
+ */
+export function sweepAtBoot(
+  store: CaptainStore,
+  root: string,
+  out: (l: string) => void,
+  err: (l: string) => void,
+  git = "git",
+): void {
+  const dirs: string[] = [];
+  for (const m of store.listMissions()) {
+    const why =
+      checkDrivePaths(m, store.listSlices(m.slug))[0]?.reason ?? unsafeBelow(m.driveDir, m.repoRoot);
+    if (why) err(`warning: left mission ${m.slug}'s proof-base checkouts alone: ${why}`);
+    else dirs.push(m.driveDir);
   }
-  for (const s of signals) proc.on(s, onSignal);
-  return remove;
+  const r = sweepProofBases(root, dirs, git);
+  for (const dir of r.removed) out(`removed ${dir}, a proof check's checkout a stopped Captain left`);
+  for (const line of r.failed) err(`warning: ${line}; the run goes on`);
 }

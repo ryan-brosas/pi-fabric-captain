@@ -18,6 +18,7 @@ import {
   driveRepo,
   missionExit,
   serviceDrive,
+  sweepAtBoot,
   UNIT_NAME,
 } from "./captain/service/lifecycle.js";
 import { defaultServicePaths } from "./captain/service/paths.js";
@@ -296,6 +297,8 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     lock = await lockRepo(root, args, deps, out, err);
     if (!lock) return RUN_EXIT.blocked;
     store = new CaptainStore(root);
+    // N4: this process holds the driver lock, so no verify of another driver is using a proof-base checkout.
+    sweepAtBoot(store, root, out, err);
     const labels: Record<string, string> =
       args.slug === undefined ? { repo: repoLabel(root) } : { mission: args.slug };
     wake = deps.wake ?? (deps.host ? undefined : new HcEventWake({ labels }));

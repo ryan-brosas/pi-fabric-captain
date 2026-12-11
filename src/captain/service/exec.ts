@@ -4,19 +4,23 @@ export interface CommandResult {
   status: number | null;
   stdout: string;
   stderr: string;
+  /** The signal that ended the program, when the runner did not stop it itself (its timeout or output cap). */
+  signal?: NodeJS.Signals | null;
 }
 
 /** Runs one program without a shell. Tests swap it to stub `systemd-run` and `systemctl`. */
 export type CommandRunner = (
   file: string,
   args: readonly string[],
-  opts?: { timeoutMs?: number },
+  /** `env` is added to this process's environment. */
+  opts?: { timeoutMs?: number; env?: Record<string, string> },
 ) => CommandResult;
 
 export const runCommand: CommandRunner = (file, args, opts = {}) => {
   const r = spawnSync(file, [...args], {
     encoding: "utf8",
     timeout: opts.timeoutMs ?? 60_000,
+    ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
     maxBuffer: 16 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -25,6 +29,7 @@ export const runCommand: CommandRunner = (file, args, opts = {}) => {
     status: r.status,
     stdout: r.stdout ?? "",
     stderr: r.error ? `${stderr}${r.error.message}` : stderr,
+    signal: r.error ? null : r.signal,
   };
 };
 

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { JudgeAnswer } from "../kernel.js";
-import { signalGroup } from "../process-group.js";
+import { endGroup, killGroup, signalGroup, trackGroup } from "../process-group.js";
 import type { SplitPart } from "../store-failures.js";
 
 /** What Captain asks a judge after a failure. */
@@ -245,6 +245,8 @@ export class PiFabricJudgeHost implements JudgeHost {
         else resolve(parseJudgeAnswer(out.text, out.tokens));
       };
       const child = spawn(command, args, { cwd, detached: true, stdio: ["ignore", "pipe", "ignore"] });
+      // Re-check nit 4: a stop signal or exit of this process (a Ctrl-C'd `run`) kills the judge's group too.
+      trackGroup(child.pid);
       const stop = (why: string): void => {
         if (stopped) return;
         stopped = why;
@@ -254,7 +256,7 @@ export class PiFabricJudgeHost implements JudgeHost {
         else signalGroup(child.pid, "SIGTERM");
         // Ref'd: the answer may wait on this timer, so it must hold the loop (as in `runInGroup`).
         setTimeout(() => {
-          signalGroup(child.pid, "SIGKILL");
+          killGroup(child.pid);
           finish(why);
         }, grace);
       };
@@ -270,8 +272,7 @@ export class PiFabricJudgeHost implements JudgeHost {
         if (stopped) return finish(stopped);
         // The judge is gone, but children it left in its group (tool or MCP processes) may not be:
         // SIGTERM now, SIGKILL after the grace. The answer does not wait for either.
-        signalGroup(child.pid, "SIGTERM");
-        setTimeout(() => signalGroup(child.pid, "SIGKILL"), grace).unref();
+        endGroup(child.pid, grace);
         finish(code === 0 ? null : `exited ${code ?? signal ?? "?"}`);
       });
     });

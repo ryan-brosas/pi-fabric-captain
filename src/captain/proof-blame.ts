@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { checkProofs, type ProofContext, type ProofRun, planProofs } from "./proof-check.js";
+import { checkProofs, type ProofContext, type ProofFault, type ProofRun, planProofs } from "./proof-check.js";
 import type { ProofReceipt } from "./types.js";
 
 /** Where and against what a slice's failed proof checks run again. */
@@ -59,7 +59,7 @@ export async function blameIntegration(
     const cut = cutShort.get(receipt.tool);
     if (cut !== undefined)
       return { ...receipt, reason: `${receipt.reason}; integration ${sha} not checked: ${cut}` };
-    const known = faults.filter((f) => !f.inconclusive && old.has(`${receipt.tool} ${f.key}`));
+    const known = faults.filter((f) => excusable(f) && old.has(`${receipt.tool} ${f.key}`));
     if (known.length === 0) return receipt;
     if (known.length === faults.length) {
       const why = receipt.tool === "bend" ? "" : ": not caused by this slice";
@@ -96,8 +96,11 @@ async function checkBase(runs: readonly ProofRun[], ctx: BlameContext): Promise<
   }
 }
 
-/** A failed run with a fault that says something about the laws: the only kind worth checking at base. */
-const conclusive = (r: ProofRun): boolean => !r.receipt.passed && r.faults.some((f) => !f.inconclusive);
+/** A fault base may excuse: one that says something about the laws (N3) and can be matched there (N16). */
+const excusable = (f: ProofFault): boolean => !f.inconclusive && !f.unkeyed;
+
+/** A failed run with a fault base may excuse: the only kind worth checking at base. */
+const conclusive = (r: ProofRun): boolean => !r.receipt.passed && r.faults.some(excusable);
 
 /** Removes the checkout and its registration, if any. */
 function drop(ctx: BlameContext): void {

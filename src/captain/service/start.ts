@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { sweepProofBases } from "../proof-base.js";
 import { CaptainStore } from "../store.js";
 import type { MissionRecord, SliceRecord } from "../types.js";
 import { type DriverHolder, type DriverLock, driverHolder, lagging, takeDriverLock } from "./driver-lock.js";
@@ -16,6 +17,13 @@ import {
   checkUnitCode,
   gdpWiredNeed,
 } from "./preflight.js";
+import {
+  checkProofsAtStart,
+  type ProofCheckDeps,
+  type ProofScope,
+  pinProofTools,
+  proofScope,
+} from "./proof-preflight.js";
 import { BuildRefusal, planRelease, type Release, writeRelease } from "./release.js";
 import { mayRun, type RollbackScope, rollback, writeUnitFile } from "./start-rollback.js";
 import {
@@ -55,6 +63,8 @@ export interface StartDeps {
   now: () => number;
   /** How long `driverHolder` waits for a lagging `driver.json`. Default 500 ms; Pi passes `PI_SETTLE_MS`. */
   driverSettleMs?: number;
+  /** Limits of the proof pre-flight's checks (4.6b). Default 4.6's. */
+  proofOptions?: ProofCheckDeps["options"];
 }
 
 /** 0 started, 1 refused or not confirmed, 2 usage or run error. */
@@ -75,6 +85,8 @@ interface Ready {
   release: Release;
   env: UnitEnv;
   moves: PlannedMove[];
+  /** What start's proof pre-flight checks; null when the repo has no `PROOF.bend` and no law (4.6b). */
+  proof: ProofScope | null;
 }
 
 /** The mission rules: still open, made in this very repo, plan and drive paths sound, on Linux. */
@@ -140,6 +152,10 @@ function preflight(root: string, mission: MissionRecord, slices: SliceRecord[], 
     if (inRepo.length > 0) return { refusals: [...refusals, ...inRepo] };
     tools = { pins: [...tools.pins, pin], refusals: [] };
   }
+  // Q49 B: every tool the proof checks at the base need joins the unit's pins (4.6b).
+  const proof = pinProofTools(root, proofScope(root, mission, deps.run, git), deps, tools.pins);
+  if (proof.refusals.length > 0) return { refusals: [...refusals, ...proof.refusals] };
+  tools = { pins: proof.pins, refusals: [] };
   let release: Release;
   try {
     release = planRelease(deps.packageRoot, deps.paths.releasesRoot, deps.run, git);
@@ -173,8 +189,20 @@ function preflight(root: string, mission: MissionRecord, slices: SliceRecord[], 
   }
   const plan = planRecovery(mission, slices, deps.run, git);
   refusals.push(...plan.refusals);
-  const ready: Ready = { pins: tools.pins, release, env, moves: plan.moves };
+  const ready: Ready = { pins: tools.pins, release, env, moves: plan.moves, proof: proof.scope };
   return { refusals, ready };
+}
+
+/** Q49 B (4.6b): the proof checks once at the base, with the unit's PATH, before anything is written. */
+function checkProofsAtBase(root: string, ready: Ready, deps: StartDeps): Promise<Refusal[]> {
+  const git = ready.pins.find((p) => p.name === "git")?.path as string;
+  return checkProofsAtStart(root, ready.proof, {
+    run: deps.run,
+    git,
+    pathEnv: ready.env.pathEnv,
+    out: deps.out,
+    options: deps.proofOptions,
+  });
 }
 
 function warnEnvFile(envFile: string, err: (line: string) => void): void {
@@ -344,6 +372,19 @@ function takeForMoves(run: StartRun): boolean {
   return r.ok;
 }
 
+/**
+ * N4: in the same locked section as the moves, removes the `<drive>/proof-base/` checkouts a crashed or killed
+ * driver left. Start takes the lock for it when the moves did not; while another process holds it, that
+ * driver owns them, so start leaves them alone.
+ */
+function sweepStaleProofBase(run: StartRun, mission: MissionRecord, git: string): void {
+  if (!run.lock && !takeForMoves(run)) return;
+  const r = sweepProofBases(run.root, [mission.driveDir], git);
+  for (const dir of r.removed)
+    run.deps.out(`removed ${dir}, a proof check's checkout a stopped Captain left`);
+  for (const line of r.failed) run.deps.err(`warning: ${line}`);
+}
+
 /** The driver holding the lock owns the slice worktrees: start moves none of them, and says so. */
 function leftToDriver(run: StartRun, d: DriverHolder | null): null {
   // A lagging driver.json may be the unit or a manual run (re-check N4).
@@ -433,6 +474,8 @@ async function startIn(run: StartRun, root: string, store: CaptainStore): Promis
   if (!mission) return fail(run, `No mission ${slug} in ${root}`);
   const { refusals, ready } = preflight(root, mission, store.listSlices(slug), deps);
   if (refusals.length > 0 || !ready) return refuse(run, refusals);
+  const proofs = await checkProofsAtBase(root, ready, deps);
+  if (proofs.length > 0) return refuse(run, proofs);
   const u = planUnit(run, root, ready);
   if ("code" in u) return u;
   // An active, unchanged unit is not stopped, so its half-made worktrees stay: nothing to ask about.
@@ -447,6 +490,7 @@ async function startIn(run: StartRun, root: string, store: CaptainStore): Promis
   let stuck: StartResult | null;
   try {
     stuck = moveHalfMade(run, mission, store, u, leaveMoves);
+    if (!stuck) sweepStaleProofBase(run, mission, u.git);
   } finally {
     run.lock?.release();
     run.lock = null;

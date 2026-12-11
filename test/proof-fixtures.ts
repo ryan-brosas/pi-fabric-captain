@@ -34,7 +34,7 @@ case "$mode" in
   basehang) case "$*" in */proof-base/*) sleep 300 ;; esac; exit 1 ;;
   basewait) case "$*" in */proof-base/*) : > "$bin/at-base"; i=0
     while [ ! -e "$bin/go" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done ;; esac
-    echo "SOME PROOFS FAIL"; exit 1 ;;
+    printf 'SOME PROOFS FAIL\nLocation: k_ok\n'; exit 1 ;;
   hang) sleep 300 & echo $! > "$bin/grandchild.pid"; sleep 300 ;;
   fork) sleep 300 >/dev/null 2>&1 </dev/null & echo $! > "$bin/grandchild.pid"; echo "ALL PROOFS CHECK"; exit 0 ;;
   flood) head -c 200000 /dev/zero | tr '\\0' x; echo "ALL PROOFS CHECK"; exit 0 ;;

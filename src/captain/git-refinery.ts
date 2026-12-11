@@ -7,6 +7,7 @@ import { type MergeUndo, releaseLostMerge, undoMerge } from "./git-merge-undo.js
 import { LENSES, mayMerge, mayWrite, mergeTarget, type RefKind } from "./kernel.js";
 import { type MergeWriter, readWriter } from "./merge-writer.js";
 import type { GroupLimits } from "./process-group.js";
+import { proofBaseDir } from "./proof-base.js";
 import { blameIntegration } from "./proof-blame.js";
 import { checkProofs, lawEdits, type ProofOptions, planProofs } from "./proof-check.js";
 import { classifyRisk } from "./risk.js";
@@ -280,7 +281,7 @@ export async function verifySlice(
           ...proof,
           worktree: slice.worktreePath,
         });
-  const baseDir = path.join(mission.driveDir, "proof-base", sliceId);
+  const baseDir = proofBaseDir(mission.driveDir, sliceId);
   const bendTouched = risk.bend;
   const proofs = await blameIntegration(runs, {
     worktree: slice.worktreePath,

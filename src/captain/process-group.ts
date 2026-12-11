@@ -16,6 +16,70 @@ export function signalGroup(pid: number | undefined, signal: NodeJS.Signals): vo
   }
 }
 
+/**
+ * The groups this process started (`runInGroup`, the judge host) that have not had their SIGKILL yet: a stop
+ * signal or exit of this process kills them. A group stays here after its leader exits, until the SIGKILL its
+ * grace ends with, so a member that ignores SIGTERM can't outlive a stop within that grace (re-check nit 2).
+ */
+const live = new Set<number>();
+let exitHooked = false;
+
+/** Tracks the group `pid` leads until its SIGKILL; the first one hooks `killLiveGroups` on this process's exit. */
+export function trackGroup(pid: number | undefined): void {
+  if (pid === undefined) return;
+  live.add(pid);
+  if (!exitHooked) {
+    exitHooked = true;
+    process.on("exit", killLiveGroups);
+  }
+}
+
+/** SIGKILLs the group `pid` leads and stops tracking it. */
+export function killGroup(pid: number | undefined): void {
+  signalGroup(pid, "SIGKILL");
+  if (pid !== undefined) live.delete(pid);
+}
+
+/**
+ * For a group whose leader has exited: SIGTERM now, SIGKILL after `graceMs` (an unref'd timer, so nothing
+ * waits for it). It stays tracked until then.
+ */
+export function endGroup(pid: number | undefined, graceMs: number): void {
+  signalGroup(pid, "SIGTERM");
+  setTimeout(() => killGroup(pid), graceMs).unref();
+}
+
+/** SIGKILLs every tracked group, so none outlives this process. */
+export function killLiveGroups(): void {
+  for (const pid of live) signalGroup(pid, "SIGKILL");
+  live.clear();
+}
+
+/** The signals a terminal or a service manager sends to stop this process. */
+export const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+/**
+ * Until the returned function is called: on SIGINT, SIGTERM or SIGHUP, kills every live group (`runInGroup`
+ * starts each detached, so a terminal's signal never reaches it), runs `close`, removes these handlers and
+ * raises the signal again, so the process exits with that signal's usual code (128 + its number).
+ */
+export function onStopSignal(close: () => void, proc: NodeJS.Process = process): () => void {
+  const remove = () => {
+    for (const s of STOP_SIGNALS) proc.removeListener(s, onSignal);
+  };
+  function onSignal(signal: NodeJS.Signals): void {
+    remove();
+    try {
+      killLiveGroups();
+      close();
+    } finally {
+      proc.kill(proc.pid, signal);
+    }
+  }
+  for (const s of STOP_SIGNALS) proc.on(s, onSignal);
+  return remove;
+}
+
 /** How long a command may run and print. */
 export interface GroupLimits {
   timeoutMs: number;
@@ -62,6 +126,7 @@ export function runInGroup(cmd: GroupCommand, o: GroupLimits): Promise<GroupRun>
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    trackGroup(child.pid);
     const finish = (exitCode: number | null, signal: NodeJS.Signals | null = null): void => {
       if (done) return;
       done = true;
@@ -81,7 +146,7 @@ export function runInGroup(cmd: GroupCommand, o: GroupLimits): Promise<GroupRun>
       signalGroup(child.pid, "SIGTERM");
       // Ref'd: the caller awaits this result, and once the group has died nothing else may hold the loop.
       setTimeout(() => {
-        signalGroup(child.pid, "SIGKILL");
+        killGroup(child.pid);
         finish(null);
       }, o.killGraceMs);
     };
@@ -102,12 +167,12 @@ export function runInGroup(cmd: GroupCommand, o: GroupLimits): Promise<GroupRun>
     child.stderr.on("data", take);
     child.on("error", (err: NodeJS.ErrnoException) => {
       stopped ??= `did not start (${err.code ?? err.message})`;
+      if (child.pid !== undefined) live.delete(child.pid);
       finish(null);
     });
     child.on("close", (code, signal) => {
       if (stopped) return;
-      signalGroup(child.pid, "SIGTERM");
-      setTimeout(() => signalGroup(child.pid, "SIGKILL"), o.killGraceMs).unref();
+      endGroup(child.pid, o.killGraceMs);
       finish(code, signal);
     });
   });

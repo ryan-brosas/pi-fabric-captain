@@ -7,6 +7,11 @@ export interface ProofFault {
   text: string;
   /** It says nothing about the laws (timed out, killed by a signal, past the output cap): never excused (N3). */
   inconclusive?: true;
+  /**
+   * Nothing matches it in another checkout (a bend failure with neither a `Location:` name nor a `-->` place):
+   * never excused, and a run with only such faults is not checked again at base (N16).
+   */
+  unkeyed?: true;
 }
 
 /** The fields Captain reads of what gdp-wired 0.66.0's `check --json` prints (`main` in its `cli.js`). */
