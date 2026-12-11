@@ -97,9 +97,12 @@ describe("Q53 A, MF1 (Q55 A): the check's environment comes from systemd, Captai
         expect(r.code).toBe(0);
         const env = seenEnv(seen);
         // checkProofs puts bend's own folder first on PATH and adds BEND_NO_TELEMETRY, as verify does; every
-        // other variable is systemd's, exactly.
-        expect(env.PATH).toBe(`${h.bin}:${unitPath}`);
-        expect({ ...env, PATH: unitPath }).toEqual({ ...want, BEND_NO_TELEMETRY: "1" });
+        // other variable is systemd's, exactly. A mismatch names the variable, never its value (a broken check
+        // could carry the host's).
+        const got = { ...env, PATH: env.PATH === `${h.bin}:${unitPath}` ? unitPath : "(other)" };
+        expect(Object.keys(got).sort()).toEqual([...Object.keys(want), "BEND_NO_TELEMETRY"].sort());
+        for (const [k, v] of Object.entries({ ...want, BEND_NO_TELEMETRY: "1" }))
+          expect(`${k} ${got[k] === v ? "as systemd said" : "differs"}`).toBe(`${k} as systemd said`);
         // The same transient unit the probes run in: only the command after `--` differs.
         const runs = h.calls.filter((c) => c[0] === "systemd-run");
         const envCall = runs.find((c) => c.at(-2) === "/usr/bin/env" && c.at(-1) === "-0") ?? [];
