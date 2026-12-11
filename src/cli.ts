@@ -185,6 +185,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
       slots,
       onStep: (r) => {
         for (const e of r.tokenErrors) out(`step ${r.step} tokens - ${e.source} refused: ${e.error}`);
+        for (const id of r.leasesLost) out(`step ${r.step} slots - lease lost for worker ${id}: stopping it`);
         for (const a of r.applied) out(formatEffect(r.step, a));
       },
     });

@@ -4,7 +4,7 @@ import type { CaptainStore } from "../store.js";
 import type { MissionRecord, SliceRecord, SliceStatus, Spend } from "../types.js";
 import { JUDGE_FORMAT, type JudgeHost, type JudgeReply } from "./judge.js";
 import { type StartGate, startGate } from "./meter.js";
-import { leaseHolder, leaseSlot } from "./slot.js";
+import { freeLease, leaseHolder, leaseSlot } from "./slot.js";
 import type { Effect, EffectResult } from "./types.js";
 
 export type FailEffect = Extract<Effect, { kind: "fail" }>;
@@ -97,7 +97,7 @@ async function askJudge(
   try {
     return await askJudgeLeased(ctx, slice, prompt, id);
   } finally {
-    ctx.slots?.release(id);
+    freeLease(ctx.store, ctx.mission, ctx.slots, id, ctx.now());
   }
 }
 

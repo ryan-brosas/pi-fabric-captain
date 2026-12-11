@@ -56,9 +56,9 @@ describe("slot pool (4.3b)", () => {
       try {
         expect(a.take("w1", H1, "worker", 0).ok).toBe(true);
         expect(b.take("w2", H2, "judge", 0).ok).toBe(true);
-        expect(a.take("w3", H1, "worker", 0)).toEqual({ ok: false, live: 2, cap: 2 });
+        expect(a.take("w3", H1, "worker", 0)).toEqual({ ok: false, why: "full", live: 2, cap: 2 });
         expect(a.take("w1", H1, "worker", 5).ok).toBe(true);
-        b.release("w2");
+        b.release("w2", H2);
         expect(a.take("w3", H1, "worker", 5).ok).toBe(true);
         expect(b.ids()).toEqual(["w1", "w3"]);
       } finally {
@@ -88,22 +88,27 @@ describe("slot pool (4.3b)", () => {
   );
 
   test(
-    "sync beats live leases, frees the holder's orphans, and re-leases a reclaimed live worker only with room",
+    "sync beats live leases, frees the holder's orphan workers (not its judges), and re-leases a reclaimed live worker only with room",
     withPool((file) => {
       const pool = new SlotPool({ path: file, cap: 2, ttlMs: 1000 });
       try {
         pool.take("live", H1, "worker", 0);
-        pool.take("orphan", H1, "judge", 0);
-        expect(pool.sync(H1, ["live"], 900)).toEqual({ lost: [] });
+        pool.take("orphan", H1, "worker", 0);
+        expect(pool.sync(H1, ["live"], 900)).toEqual({ lost: [], busy: false });
         expect(pool.ids()).toEqual(["live"]);
+        // A judge lease in flight survives the sync: only its own finally (or the TTL) frees it.
+        pool.take("judge", H1, "judge", 900);
+        expect(pool.sync(H1, ["live"], 900)).toEqual({ lost: [], busy: false });
+        expect(pool.ids()).toEqual(["live", "judge"]);
+        pool.release("judge", H1);
         // Beaten at 900, so still alive at 1800.
         expect(pool.live(1800)).toBe(1);
         // At 1900 it expired; another holder takes both slots before this one beats again.
         expect(pool.take("x", H2, "worker", 1900).ok).toBe(true);
         expect(pool.take("y", H2, "worker", 1900).ok).toBe(true);
-        expect(pool.sync(H1, ["live"], 1900)).toEqual({ lost: ["live"] });
-        pool.release("x");
-        expect(pool.sync(H1, ["live"], 1950)).toEqual({ lost: [] });
+        expect(pool.sync(H1, ["live"], 1900)).toEqual({ lost: ["live"], busy: false });
+        pool.release("x", H2);
+        expect(pool.sync(H1, ["live"], 1950)).toEqual({ lost: [], busy: false });
         expect(pool.ids().sort()).toEqual(["live", "y"]);
       } finally {
         pool.close();
@@ -231,7 +236,7 @@ describe("slot pool in the step (4.3b)", () => {
         // Ten minutes waiting, then the other repo's worker settles.
         t += 600_000;
         expect((await runStep(r.store, "m", opts)).slotWaits).toBe(1);
-        blocker.release("other-repo-worker");
+        blocker.release("other-repo-worker", H2);
         const runWaits: number[] = [];
         const results = await runMission(r.store, "m", {
           ...opts,
@@ -272,7 +277,7 @@ describe("slot pool in the step (4.3b)", () => {
           now: () => 1000 + waits,
           wait: async () => {
             waits += 1;
-            if (waits === 3) blocker.release("held");
+            if (waits === 3) blocker.release("held", H2);
           },
         });
         expect(waits).toBeGreaterThanOrEqual(3);
@@ -337,7 +342,7 @@ describe("slot pool in the step (4.3b)", () => {
         expect(judge.asked).toEqual([]);
         expect(store.getSlice("m", "a")?.status).toBe("in_progress");
         expect(store.getSlice("m", "a")?.retryCount).toBe(0);
-        pool.release("busy");
+        pool.release("busy", H2);
         const done = (await resolveFailure(ctx, fail))();
         expect(done).toMatchObject({ ok: true, next: "retry" });
         expect(judge.asked.length).toBe(1);

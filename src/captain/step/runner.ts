@@ -15,7 +15,7 @@ import { type StartGate, TOKEN_READ_FAILURE_LIMIT } from "./meter.js";
 import { rebuildTask } from "./rebase.js";
 import { applyRebase } from "./rebase-apply.js";
 import { newWorkerToken } from "./report.js";
-import { leaseHolder, leaseSlot, SLOT_WAIT } from "./slot.js";
+import { beatLeases, freeLease, leaseHolder, leaseSlot, SLOT_WAIT } from "./slot.js";
 import { readTokens, type TokenReadError, type TokenSource } from "./tokens.js";
 import type { AppliedEffect, Effect, EffectResult, Snapshot, WorkerHost } from "./types.js";
 
@@ -63,7 +63,10 @@ export interface StepResult {
   tokenErrors: TokenReadError[];
   /** Starts (workers and judges) this step put off because the machine had no free slot. */
   slotWaits: number;
-  /** Live workers whose expired lease was reclaimed and found no free slot to lease again this step. */
+  /**
+   * Live workers whose expired lease was reclaimed and found no free slot to lease again this step: they ran
+   * unleased, over the machine cap. Each is recorded as a `slot.lost` event and stopped this step.
+   */
   leasesLost: string[];
 }
 
@@ -75,6 +78,10 @@ export interface MissionRunOptions extends StepOptions {
   maxSteps?: number;
   /** Called after each step, before any wait. */
   onStep?: (result: StepResult) => void;
+  /** How often the heartbeat beats this process's leases while the run lasts. Default `slots.ttlMs / 6`. */
+  heartbeatMs?: number;
+  /** Starts the heartbeat timer and returns its stop. Default: an unref'd `setInterval`. Tests drive it by hand. */
+  every?: (beat: () => void, ms: number) => () => void;
 }
 
 interface Ctx {
@@ -186,7 +193,7 @@ async function startWorker(
   try {
     addRecord(ctx, id, slice.id, reportPath, hash, effect);
   } catch (err) {
-    ctx.options.slots?.release(id);
+    freeLease(store, mission, ctx.options.slots, id, ctx.now());
     throw err;
   }
   let terminal: string;
@@ -255,7 +262,7 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
     case "settle": {
       const { outcome, verdict, summary, endedAt } = effect;
       store.settleWorker(effect.workerId, { outcome, verdict, summary, endedAt });
-      options.slots?.release(effect.workerId);
+      freeLease(store, mission, options.slots, effect.workerId, ctx.now());
       return { ok: true };
     }
     case "attach":
@@ -268,16 +275,18 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
         return { ok: false, reason: `Stop failed: ${err instanceof Error ? err.message : String(err)}` };
       }
       const summary = `Stopped: ${effect.reason}`;
+      // A failed stop (a lost lease) leaves its result unapplied: the next step sends it through the failure path.
+      const failed = effect.outcome === "failed";
       store.transaction(() => {
         store.settleWorker(effect.workerId, {
-          outcome: "blocked",
+          outcome: failed ? "failed" : "blocked",
           verdict: null,
           summary,
           endedAt: ctx.now(),
         });
-        store.markWorkerApplied(effect.workerId, ctx.now());
+        if (!failed) store.markWorkerApplied(effect.workerId, ctx.now());
       });
-      options.slots?.release(effect.workerId);
+      freeLease(store, mission, options.slots, effect.workerId, ctx.now());
       return { ok: true };
     }
     case "recordReview":
@@ -381,13 +390,18 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
   const mission = store.getMission(slug);
   if (!mission) throw new Error(`Unknown mission: ${slug}`);
   const workers = store.listUnsettledWorkers(slug);
-  // The heartbeat: every lease of a live worker beats; this mission's other leases are freed.
-  const leasesLost =
-    options.slots?.sync(
-      leaseHolder(mission),
-      workers.map((w) => w.id),
-      now(),
-    ).lost ?? [];
+  // Every lease of a live worker beats; this mission's other worker leases are freed. A busy pool skips it.
+  const synced = options.slots?.sync(
+    leaseHolder(mission),
+    workers.map((w) => w.id),
+    now(),
+  );
+  if (synced?.busy) store.meter.slotEvent(slug, "slot.busy", { what: "sync", at: now() });
+  const leasesLost = synced?.lost ?? [];
+  const lostSlice = new Map(workers.map((w) => [w.id, w.sliceId]));
+  for (const id of leasesLost) {
+    store.meter.slotEvent(slug, "slot.lost", { workerId: id, sliceId: lostSlice.get(id), at: now() });
+  }
   const slices = store.listSlices(slug);
   const settled = store.listUnappliedWorkers(slug);
   const sources = options.tokenSources ?? [];
@@ -433,6 +447,7 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     tokensReadOk: sources.length > 0 && tokens.errors.length === 0,
     tokenErrors: tokens.errors,
     tokenFailures: failures,
+    leasesLost,
   };
   const step = store.nextStep(slug);
   const trace = tracePath(mission);
@@ -502,16 +517,45 @@ export async function runMission(
   const intervalMs = options.intervalMs ?? 60_000;
   const maxSteps = options.maxSteps ?? Number.POSITIVE_INFINITY;
   const results: StepResult[] = [];
-  while (results.length < maxSteps) {
-    const r = await runStep(store, slug, options);
-    results.push(r);
-    options.onStep?.(r);
-    if (r.progressed) continue;
-    // A start waiting for a slot waits for a later step; it never ends the run.
-    if (r.live === 0 && r.slotWaits === 0 && !awaitingTokens(store, slug, options)) return results;
-    await wait(intervalMs);
+  const stopBeat = startHeartbeat(store, slug, options);
+  try {
+    while (results.length < maxSteps) {
+      const r = await runStep(store, slug, options);
+      results.push(r);
+      options.onStep?.(r);
+      if (r.progressed) continue;
+      // A start waiting for a slot waits for a later step; it never ends the run.
+      if (r.live === 0 && r.slotWaits === 0 && !awaitingTokens(store, slug, options)) return results;
+      await wait(intervalMs);
+    }
+  } finally {
+    stopBeat();
   }
   throw new Error(`Mission ${slug} still had work after ${maxSteps} steps`);
+}
+
+const everyInterval = (beat: () => void, ms: number): (() => void) => {
+  const timer = setInterval(beat, ms);
+  timer.unref();
+  return () => clearInterval(timer);
+};
+
+/**
+ * At a run's start nothing of the mission is in flight but its live workers, so every other lease of this holder
+ * is freed (any kind). Then, while the run lasts, a timer beats this process's leases independent of steps, so a
+ * long step keeps them and only a dead service lets them expire. Returns the timer's stop.
+ */
+function startHeartbeat(store: CaptainStore, slug: string, options: MissionRunOptions): () => void {
+  const pool = options.slots;
+  const mission = store.getMission(slug);
+  if (!pool || !mission) return () => {};
+  const now = options.now ?? Date.now;
+  const live = store.listUnsettledWorkers(slug).map((w) => w.id);
+  if (!pool.freeHolder(leaseHolder(mission), live)) {
+    store.meter.slotEvent(slug, "slot.busy", { what: "start", at: now() });
+  }
+  const ms = options.heartbeatMs ?? Math.max(1, Math.floor(pool.ttlMs / 6));
+  return (options.every ?? everyInterval)(() => beatLeases(store, mission, pool, now()), ms);
 }
 
 /**
