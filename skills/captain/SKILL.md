@@ -29,7 +29,7 @@ Before `start` (and `captain.start`) writes anything, it checks the repo's proof
 - `law-unread` (a law in a Go test file or a nested Rust module: move the law)
 - `law-bom` (a Python or Go law file with a byte order mark: save it without the BOM)
 
-Fix each one and run start again. A repo with no `PROOF.bend` and no law skips this check.
+Fix each one and run start again. A repo with no `PROOF.bend` and no law skips this check. The toolchains start pins are the ones for the law languages at the base; a slice that adds a law in a new language needs its toolchain at verify, so run `start` again to pin it.
 
 ## Rules
 
