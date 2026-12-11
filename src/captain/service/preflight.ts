@@ -69,9 +69,12 @@ export function checkPlan(mission: MissionRecord, slices: readonly SliceRecord[]
  * fails, so the check fails closed; an unreadable package.json counts as no pin.
  */
 export function gdpWiredNeed(repoRoot: string, run: CommandRunner, git = "git"): string | null {
-  const r = run(git, ["-C", repoRoot, ...lawGrep(null, ["-l"])]);
-  if (r.status !== 0 && r.status !== 1) throw new Error(`git grep in ${repoRoot} failed: ${firstLine(r)}`);
-  const marked = r.status === 0 ? r.stdout.split("\n").filter(Boolean) : [];
+  const marked: string[] = [];
+  for (const argv of lawGrep(null, ["-l"])) {
+    const r = run(git, ["-C", repoRoot, ...argv]);
+    if (r.status !== 0 && r.status !== 1) throw new Error(`git grep in ${repoRoot} failed: ${firstLine(r)}`);
+    if (r.status === 0) marked.push(...r.stdout.split("\n").filter(Boolean));
+  }
   if (marked.length > 0) return `the repo tracks laws (${marked.slice(0, 3).join(", ")})`;
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")) as Record<

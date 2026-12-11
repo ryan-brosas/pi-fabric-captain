@@ -9,33 +9,67 @@ import type { ProofLens, ProofReceipt, ProofTool } from "./types.js";
 /** What `bend <PROOF.bend> --verdict` prints when every proof checks. */
 export const PROOF_PASS = "ALL PROOFS CHECK";
 
-/**
- * A line that states a law where gdp-wired 0.66.0 reads one (its `laws.js` forms, own-line as its
- * `cli.js` requires), as a POSIX ERE for `git grep -E`. After leading whitespace: a comment opener
- * (`//`, `/*`, `*`, `#`, `--`, `%`) then the law tag; or the `GdpLaw`, `gdp.law` or `gdp_law`
- * annotation; or a Rust `#[doc = "..."]` holding the tag. A mark inside a string, or mid-line in prose,
- * is not a law gdp-wired reads, so it is not one here.
- */
-export const LAW_LINE = [
-  "^[[:space:]]*(",
-  "(//+|/\\*+|\\*+|#+|--|%+)[[:space:]]*gdp:[[:space:]]*law([^[:alnum:]_]|$)",
-  "|@(GdpLaw|gdp\\.law|gdp_law)([^[:alnum:]_]|$)",
-  '|#\\[doc[[:space:]]*=[[:space:]]*"[[:space:]]*gdp:[[:space:]]*law([^[:alnum:]_]|$)',
-  ")",
-].join("");
+/** One `git grep -E` pattern for a law line, and the pathspecs it applies to. */
+export interface LawRule {
+  files: readonly string[];
+  line: string;
+}
 
-/** Every extension gdp-wired 0.66.0 reads (`EXT` in its `dist/core/cli.js`), as `git grep` pathspecs. */
-export const LAW_FILES: readonly string[] = [
-  ...["py", "rb", "ex", "exs", "java", "kt", "go", "rs", "swift", "c", "h", "cpp", "cc", "cxx", "hpp"],
-  ...["ts", "mts", "tsx", "js", "mjs", "sol"],
-].map((ext) => `*.${ext}`);
+/** The law tag after a comment opener, then a word end (`gdp: lawful` is no law). */
+const TAG = "[[:space:]]*gdp:[[:space:]]*law([^[:alnum:]_]|$)";
+/** The `GdpLaw`, `gdp.law` or `gdp_law` annotation, and a Rust `#[doc = "gdp: law ..."]`. */
+const MARKS = ["@(GdpLaw|gdp\\.law|gdp_law)([^[:alnum:]_]|$)", `#\\[doc[[:space:]]*=[[:space:]]*"${TAG}`];
 
 /**
- * The one `git grep` (after `git`) for law lines: `LAW_LINE` in `LAW_FILES`, at `rev` or, when null,
- * in the work tree's tracked files. `planProofs`, `lawEdits` and the pre-flight's `gdpWiredNeed` use it.
+ * A law line in a file gdp-wired 0.66.0 reads with its TS/JS reader (`scopedTS`, `cli.js`), which reads a
+ * law only on its own line: after leading whitespace, a comment opener (`//`, `/*`, `*`, `#`, `--`, `%`)
+ * then the tag, or a mark. A mark inside a string or mid-line in prose is no law there.
  */
-export function lawGrep(rev: string | null, flags: readonly string[] = []): string[] {
-  return ["grep", "-I", ...flags, "-E", "-e", LAW_LINE, ...(rev ? [rev] : []), "--", ...LAW_FILES];
+export const OWN_LINE_LAW = `^[[:space:]]*((//+|/\\*|\\*+|#+|--|%+)${TAG}|${MARKS.join("|")})`;
+
+/**
+ * A law line in every other file gdp-wired 0.66.0 reads: its `laws.js` `FORMS`, which `lawsIn` applies
+ * anywhere on a line, so a law trailing a `def` or `fun` line, or an annotation after `public`, counts.
+ */
+export const ANY_LINE_LAW = `(#|//|--|%|/\\*|^[[:space:]]*\\*)${TAG}|${MARKS.join("|")}`;
+
+const exts = (list: readonly string[]) => list.map((ext) => `*.${ext}`);
+
+/**
+ * Each extension gdp-wired 0.66.0 reads (`EXT` in its `dist/core/cli.js`) under the rule its reader keeps:
+ * own-line for the ones `scoped` hands to `scopedTS` (`/\.[cm]?[jt]sx?$/`), anywhere for the rest.
+ */
+export const LAW_RULES: readonly LawRule[] = [
+  { files: exts(["ts", "mts", "tsx", "js", "mjs"]), line: OWN_LINE_LAW },
+  {
+    files: exts([
+      ...["py", "rb", "ex", "exs", "java", "kt", "go", "rs", "swift"],
+      ...["c", "h", "cpp", "cc", "cxx", "hpp", "sol"],
+    ]),
+    line: ANY_LINE_LAW,
+  },
+];
+
+/** Every extension gdp-wired 0.66.0 reads, as `git grep` pathspecs. */
+export const LAW_FILES: readonly string[] = LAW_RULES.flatMap((r) => r.files);
+
+/**
+ * The `git grep` argvs (after `git`) for law lines, one per `LAW_RULES` entry, at `rev` or, when null, in
+ * the work tree's tracked files. Callers run each and merge (the file sets are disjoint). `planProofs`,
+ * `lawEdits` and the pre-flight's `gdpWiredNeed` use it.
+ */
+export function lawGrep(rev: string | null, flags: readonly string[] = []): string[][] {
+  return LAW_RULES.map((r) => [
+    "grep",
+    "-I",
+    ...flags,
+    "-E",
+    "-e",
+    r.line,
+    ...(rev ? [rev] : []),
+    "--",
+    ...r.files,
+  ]);
 }
 
 /** One check Captain runs itself on a slice's verified commit (spec, Formal proofs). */
@@ -43,7 +77,7 @@ export interface ProofPlan {
   tool: ProofTool;
   /** The lens whose failure this check's failure is: a failed one always escalates (`kernel.afterFailure`). */
   lens: ProofLens;
-  /** Paths relative to the worktree: one `PROOF.bend`, or every changed file with a law line (`LAW_LINE`). */
+  /** Paths relative to the worktree: one `PROOF.bend`, or every changed file with a law line (`LAW_RULES`). */
   files: string[];
 }
 
@@ -95,19 +129,22 @@ export function planProofs(
 
 /**
  * Each tracked file's trimmed law lines (`lawGrep`) at commit `rev`; files without one are absent.
- * One `git grep` over the whole tree. Throws when git fails, so a verify can't skip the check.
+ * One `git grep` per law rule over the whole tree. Throws when git fails, so a verify can't skip the check.
  */
 export function lawLines(worktree: string, rev: string): Map<string, string[]> {
-  const r = spawnSync("git", lawGrep(rev, ["-z"]), {
-    cwd: worktree,
-    encoding: "utf8",
-    maxBuffer: 256 * 1024 * 1024,
-  });
-  if (r.status !== 0 && r.status !== 1)
-    throw new Error(`git grep for law lines at ${rev} failed: ${(r.stderr ?? "").trim()}`);
-  // Each match is `<rev>:<path>\0<line>\n`; a path may hold a newline, a line never holds a NUL (-I).
   const out = new Map<string, string[]>();
-  const text = r.stdout ?? "";
+  for (const argv of lawGrep(rev, ["-z"])) {
+    const r = spawnSync("git", argv, { cwd: worktree, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    if (r.status !== 0 && r.status !== 1)
+      throw new Error(`git grep for law lines at ${rev} failed: ${(r.stderr ?? "").trim()}`);
+    addLawLines(out, r.stdout ?? "", rev);
+  }
+  return out;
+}
+
+/** Adds each `git grep -z` match (`<rev>:<path>\0<line>\n`) to `out`, by path. */
+function addLawLines(out: Map<string, string[]>, text: string, rev: string): void {
+  // A path may hold a newline, a line never holds a NUL (-I).
   for (let at = 0; at < text.length; ) {
     const nameEnd = text.indexOf("\0", at);
     if (nameEnd < 0) break;
@@ -119,7 +156,6 @@ export function lawLines(worktree: string, rev: string): Map<string, string[]> {
     else out.set(file, [line]);
     at = lineEnd < 0 ? text.length : lineEnd + 1;
   }
-  return out;
 }
 
 /**
