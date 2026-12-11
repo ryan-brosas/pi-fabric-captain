@@ -106,8 +106,8 @@ const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\
 export function redactSecrets(text: string, token?: string): string {
   let out = text.replace(ANSI, "");
   if (token) {
-    // Wraps may also be JSON-escaped (`\n` as two characters): report.json's output defaults to its JSON.
-    const split = new RegExp([...token].map(escapeRegExp).join("(?:\\s|\\\\[nrt])*"), "g");
+    // Wraps may also be JSON-escaped (`\n`, `\f` or `\u000a` as text): report.json's output defaults to its JSON.
+    const split = new RegExp([...token].map(escapeRegExp).join("(?:\\s|\\\\[nrtf]|\\\\u000[adAD])*"), "g");
     out = out.replace(split, "[redacted]");
   }
   return out

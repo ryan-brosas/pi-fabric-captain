@@ -7,6 +7,7 @@ import {
   PiFabricJudgeHost,
   parseJudgeAnswer,
   parsePiJsonOutput,
+  sessionId,
 } from "../src/captain/step/judge.js";
 
 /** pi-fabric's real `-p --mode json` shape: view lines, then one `submission_settled` with the answer. */
@@ -119,7 +120,7 @@ describe("judge answers", () => {
     });
   });
 
-  test("judge tokens count cache tokens the way Fabric's ledger does: totalTokens if present, else input + output + cacheRead + cacheWrite", () => {
+  test("judge tokens are what Fabric's ledger charges: always input + output + cacheRead + cacheWrite, whatever totalTokens says", () => {
     const line = (usage: Record<string, unknown>) =>
       JSON.stringify({ kind: "submission_settled", status: "done", text: "x", usage });
     expect(
@@ -130,7 +131,30 @@ describe("judge answers", () => {
         line({ input: 5, output: 100, cacheRead: 90_000, cacheWrite: 4_000, totalTokens: 94_105 }),
       ).tokens,
     ).toBe(94_105);
-    expect(parsePiJsonOutput(line({ input: 5, output: 1, cacheRead: 7, totalTokens: 20 })).tokens).toBe(20);
+    expect(parsePiJsonOutput(line({ input: 5, output: 1, cacheRead: 7, totalTokens: 20 })).tokens).toBe(13);
+    expect(parsePiJsonOutput(line({ input: 500, output: 20, totalTokens: 0 })).tokens).toBe(520);
+    expect(
+      parsePiJsonOutput(line({ input: 500, output: 20, cacheRead: 9_000, cacheWrite: 7, totalTokens: 520 }))
+        .tokens,
+    ).toBe(9_527);
+  });
+
+  test("only the client's own ephemeral-<32 hex> id is taken from the session line; all, --all or any other id is not", () => {
+    const first = (id: unknown) => `${JSON.stringify({ type: "session", conversation: { id } })}\n{}`;
+    const valid = `ephemeral-${"0123456789abcdef".repeat(2)}`;
+    expect(sessionId(first(valid))).toBe(valid);
+    for (const id of [
+      "all",
+      "--all",
+      "",
+      "-h",
+      "work-session",
+      "ephemeral-7",
+      `${valid}0`,
+      valid.toUpperCase(),
+      7,
+    ])
+      expect(sessionId(first(id))).toBeNull();
   });
 
   test("a recorded live pi-fabric -p --mode json run parses to its answer and a token count above 0", () => {

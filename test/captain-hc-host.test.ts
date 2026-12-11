@@ -422,6 +422,14 @@ describe("screen text a worker leaves behind", () => {
     expect(summary).not.toContain("pane title");
   });
 
+  test("a token wrapped with JSON-escaped \\u000a, \\u000d or \\f breaks (as text) is still redacted", async () => {
+    const t = TEST_TOKEN;
+    const screen = `seen ${t.slice(0, 20)}\\u000a${t.slice(20, 40)}\\u000D\\u000a${t.slice(40, 55)}\\f${t.slice(55)} done`;
+    const summary = await ended(screen, TEST_TOKEN);
+    expect(summary).toEndWith("seen [redacted] done");
+    expect(summary).not.toContain(t.slice(0, 20));
+  });
+
   test("a token right at the 1200-character edge is redacted before the screen is cut, so no piece of it stays", async () => {
     const screen = `${"x".repeat(3_000)}\n${TEST_TOKEN}${"y".repeat(1200 - 20)}`;
     const summary = await ended(screen);

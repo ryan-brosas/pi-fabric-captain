@@ -135,11 +135,8 @@ export function parsePiJsonOutput(stdout: string): {
   }
   if (!last) return { text: null, tokens: 0, error: "The judge gave no answer" };
   const usage = (last.usage ?? {}) as Record<string, unknown>;
-  // Caps count what Fabric's ledger charges, input + output + cacheRead + cacheWrite (pi's totalTokens is that sum).
-  const tokens =
-    usage.totalTokens !== undefined
-      ? count(usage.totalTokens)
-      : count(usage.input) + count(usage.output) + count(usage.cacheRead) + count(usage.cacheWrite);
+  // Caps count what Fabric's ledger charges: always input + output + cacheRead + cacheWrite; totalTokens is ignored.
+  const tokens = count(usage.input) + count(usage.output) + count(usage.cacheRead) + count(usage.cacheWrite);
   if (last.status !== "done") {
     const detail = [last.error, last.reason].find((s): s is string => typeof s === "string" && s !== "");
     const status = typeof last.status === "string" && last.status ? last.status : "no status";
@@ -167,7 +164,7 @@ export interface PiFabricJudgeHostOptions {
 
 export const JUDGE_ASK = "Judge the failed slice described in the attached file.";
 
-/** The conversation id from pi-fabric's first `-p --mode json` line, `{"type":"session","conversation":{"id":...}}`. */
+/** The `ephemeral-<32 hex>` conversation id from pi-fabric's first `-p --mode json` line, `{"type":"session","conversation":{"id":...}}`. */
 export function sessionId(stdout: string): string | null {
   const end = stdout.indexOf("\n");
   const first = end < 0 ? stdout : stdout.slice(0, end);
@@ -175,7 +172,8 @@ export function sessionId(stdout: string): string | null {
   try {
     const line = JSON.parse(first) as { type?: unknown; conversation?: { id?: unknown } };
     const id = line?.type === "session" ? line.conversation?.id : undefined;
-    return typeof id === "string" && /^[\w.:-]{1,200}$/.test(id) ? id : null;
+    // Only the id the client makes for `--no-session`; `all`, `--all` or another conversation's id never reach `daemon abort`.
+    return typeof id === "string" && /^ephemeral-[0-9a-f]{32}$/.test(id) ? id : null;
   } catch {
     return null;
   }

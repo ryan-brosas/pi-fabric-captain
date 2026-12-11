@@ -97,12 +97,15 @@ describe("the pi-fabric judge process", () => {
   test("a timed-out pi-fabric judge has its daemon run aborted by the conversation id from its session line, and the aborted run's tokens are kept", async () => {
     const aborted = JSON.stringify({
       kind: "submission_settled",
-      conversationId: "ephemeral-7",
+      conversationId: "ephemeral-0123456789abcdef0123456789abcdef",
       submissionId: 1,
       status: "aborted",
       usage: { input: 9, output: 4, cacheRead: 0, cacheWrite: 0, cost: 0 },
     });
-    const session = JSON.stringify({ type: "session", conversation: { id: "ephemeral-7" } });
+    const session = JSON.stringify({
+      type: "session",
+      conversation: { id: "ephemeral-0123456789abcdef0123456789abcdef" },
+    });
     // Like the real client, the fake runs until the daemon run settles; only `daemon abort` settles it.
     const { dir, file } = script(
       (dir) =>
@@ -114,7 +117,7 @@ describe("the pi-fabric judge process", () => {
     expect(fs.readFileSync(path.join(dir, "abort"), "utf8").trim().split("\n")).toEqual([
       "daemon",
       "abort",
-      "ephemeral-7",
+      "ephemeral-0123456789abcdef0123456789abcdef",
       "--json",
     ]);
     expect(reply).toMatchObject({ answer: "malformed", tokens: 13 });
