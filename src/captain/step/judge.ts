@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import type { JudgeAnswer } from "../kernel.js";
 import type { SplitPart } from "../store-failures.js";
-import { DAEMON_START_TIMEOUT_MS, ensureDaemon } from "./daemon.js";
 
 /** What Captain asks a judge after a failure. */
 export interface JudgeRequest {
@@ -161,13 +160,6 @@ export interface PiFabricJudgeHostOptions {
   maxOutputBytes?: number;
   /** Default 20. */
   maxTurns?: number;
-  /**
-   * Run `<command> daemon start` before each judge, so the daemon that exited after 120 s idle is back
-   * (`ensureDaemon`). The service's judge sets it (`judgeFor`); default off.
-   */
-  ensureDaemon?: boolean;
-  /** How long that `daemon start` may take. Default `DAEMON_START_TIMEOUT_MS`. */
-  daemonTimeoutMs?: number;
 }
 
 export const JUDGE_ASK = "Judge the failed slice described in the attached file.";
@@ -201,11 +193,6 @@ export function sessionId(stdout: string): string | null {
 export class PiFabricJudgeHost implements JudgeHost {
   constructor(private readonly options: PiFabricJudgeHostOptions = {}) {}
 
-  /** Whether each judge first makes sure the pi-fabric daemon runs. */
-  get ensuresDaemon(): boolean {
-    return this.options.ensureDaemon === true;
-  }
-
   argv(req: Pick<JudgeRequest, "cwd">, promptFile: string): string[] {
     const model = this.options.model ? ["--model", this.options.model] : [];
     const turns = String(this.options.maxTurns ?? 20);
@@ -226,15 +213,6 @@ export class PiFabricJudgeHost implements JudgeHost {
   }
 
   async ask(req: JudgeRequest): Promise<JudgeReply> {
-    if (this.ensuresDaemon) {
-      const command = this.options.command ?? "pi-fabric";
-      const down = await ensureDaemon(
-        command,
-        req.cwd,
-        this.options.daemonTimeoutMs ?? DAEMON_START_TIMEOUT_MS,
-      );
-      if (down !== null) return malformed(down);
-    }
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "captain-judge-"));
     const file = path.join(dir, "prompt.md");
     try {
