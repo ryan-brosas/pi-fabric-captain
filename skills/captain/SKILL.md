@@ -23,6 +23,14 @@ Pi sessions can't call `captain.slice_claim`, `slice_update`, `verify` or `integ
 
 One process drives a repo at a time. A second `pi-fabric-captain run` exits 1 with `another Captain is driving this repo (pid N)`. While a manual `run` drives the repo, `captain.start` and `/captain start` still go ahead. They start the service, which waits, and say `the service will start driving <slug> when the manual run (pid N) ends.` Answering a card and `captain.resume` start the service too, and say who drives the mission: the manual run if it runs that mission, or else the service once the manual run ends. For a mission nobody started yet, they say `run start <slug> to have the service drive it`. For one whose slices are all done, they say `every slice of <slug> is done, so the service has nothing left to drive`. When a manual run ends, the service also drives that run's mission if it is unfinished. Don't kill the other driver to get around this.
 
+Before `start` (and `captain.start`) writes anything, it checks the repo's proofs once at the integration branch, or at the base branch when no integration branch exists yet. That means `bend PROOF.bend --verdict` for every `PROOF.bend` and `gdp-wired check` on every law file, run with the service's own `PATH` and toolchains. If anything is wrong, start refuses and changes nothing. It prints `start <slug> refused:` and one line per problem:
+- `tool-missing` (for example `go is not on PATH, but gdp-wired check runs it for pkg/lim.go`)
+- `proof-fails` (the failing law or proof, then `fix it on <branch>, then start again (log: ...)`)
+- `law-unread` (a law in a Go test file or a nested Rust module: move the law)
+- `law-bom` (a Python or Go law file with a byte order mark: save it without the BOM)
+
+Fix each one and run start again. A repo with no `PROOF.bend` and no law skips this check.
+
 ## Rules
 
 1. Give every slice a file scope (`scopeGlobs`), and list its dependencies in `dependsOn`.

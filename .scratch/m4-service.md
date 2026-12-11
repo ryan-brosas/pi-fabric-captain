@@ -122,6 +122,8 @@ Build split (child turn cap is 40): **4.1a** step core, store table, runner, tra
 
 > 4.6 note (Q46 A): when a slice touches any file in a language gdp-wired reads (added, edited, deleted or renamed), verify runs one `gdp-wired check` on every file holding a law at the verified commit, not only changed ones; a change that touches no such file plans none (`planProofs`, `test/captain-law-reach.test.ts`).
 
+> 4.6b (Q49 B): `start` runs the proof checks once at the base before it writes anything. It pins bend, Lean, gdp-wired and each law language's toolchain into the unit, runs `checkProofs` on every law file and `PROOF.bend` with the unit's `PATH`, and names laws gdp-wired can't read (Go test or spec files, nested Rust modules) and Python or Go law files with a BOM (N10). Each problem is one refusal line (`src/captain/service/proof-preflight.ts`, `test/captain-proof-preflight.test.ts`). Start, under the driver lock it holds for its moves, and the unit at boot, after it takes the lock, sweep stale `<drive>/proof-base/` checkouts (N4, `src/captain/proof-base.ts`). A bend failure with no `Location:` name is keyed by its `-->` place, and one with neither is never excused (N16); the reason says `at <name>` (N17). Still open: the `./captain` export of `verifySlice`/`runStep` (N15), E2BIG past ~15k law files, submodules, and the start.ts realpath exemption.
+
 ## Step 5 and step 6
 
 - Step 5 (AFK): extend `bun run test:herdr` per spec Proof 2 (transient unit, killed worker resumed, cap then grace then stop then card and notification, malformed judge answer escalates), plus `rule.compare` and `gdp-wired/trace` conformance.
