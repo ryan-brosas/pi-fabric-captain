@@ -285,8 +285,8 @@ describe("the proof check gates the merge (4.6)", () => {
         await runMission(store, "m", { host, ...fast, wait: async () => {} });
         expect(store.getSlice("m", "a")?.status).toBe("blocked");
         const [e] = store.failures.escalations("m");
-        expect(e?.trigger).toBe("merge");
-        expect(e?.reason).toContain("needs an approved law-edit card");
+        expect(e?.trigger).toBe("law-edit");
+        expect(e?.reason).toBe(`Edits law files: ${file}`);
         expect(git(repo, ["rev-parse", "captain/m/integration"])).toBe(git(repo, ["rev-parse", "main"]));
       })();
     }

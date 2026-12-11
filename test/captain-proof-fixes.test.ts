@@ -37,8 +37,9 @@ async function lawEditEscalates(repo: string, store: CaptainStore, file: string,
   await runMission(store, "m", { host, ...fast, proof: f.options, wait: async () => {} });
   expect(store.getSlice("m", "a")?.status).toBe("blocked");
   const [e] = store.failures.escalations("m");
-  expect(e?.trigger).toBe("merge");
-  expect(e?.reason).toContain("needs an approved law-edit card");
+  // Since #23 a law edit escalates on its own trigger, which opens a law-edit card.
+  expect(e?.trigger).toBe("law-edit");
+  expect(e?.reason).toStartWith("Edits law files: ");
   expect(e?.reason).toContain(file);
   // A law edit is stateful, so law-guard reviews it too (for when an approved card lets it merge).
   expect(host.started.map((r) => r.role)).toContain("law-guard");
