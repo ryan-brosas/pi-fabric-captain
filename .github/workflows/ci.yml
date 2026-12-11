@@ -28,7 +28,7 @@ jobs:
         with:
           bun-version: 1.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "24"
 
@@ -47,7 +47,7 @@ jobs:
       - name: Verify herdr-app mod syntax and manifest
         run: |
           node --check herdr-mod/captain/main.js
-          node -e "const m = JSON.parse(require('fs').readFileSync('herdr-mod/captain/mod.json', 'utf8')); if (!m.id || !m.entry) throw new Error('Invalid mod.json');"
+          node -e "const m = JSON.parse(require('fs').readFileSync('herdr-mod/captain/mod.json', 'utf8')); if (!m.title || !m.place) throw new Error('Invalid mod.json');"
 
       - name: Verify npm package tarball contents
         if: matrix.os == 'ubuntu-latest'
