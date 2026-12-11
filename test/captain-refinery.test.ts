@@ -34,6 +34,15 @@ function commitFile(cwd: string, relPath: string, content: string, message: stri
   return head(cwd);
 }
 
+function commitBytes(cwd: string, relPath: string, bytes: Buffer, message: string): string {
+  const full = path.join(cwd, relPath);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, bytes);
+  execFileSync("git", ["add", relPath], { cwd, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", message], { cwd, stdio: "ignore" });
+  return head(cwd);
+}
+
 function head(cwd: string, ref = "HEAD"): string {
   return execFileSync("git", ["rev-parse", ref], { cwd, encoding: "utf8" }).trim();
 }
@@ -190,6 +199,76 @@ describe("Captain git Refinery on the kernel merge gate", () => {
       expect(head(repo, "captain/ship/integration")).toBe(merged.mergeSha as string);
       expect(store.getSlice("ship", "s1")?.status).toBe("integrated");
       expect(fs.existsSync(wt.worktreePath)).toBe(false);
+      expect(head(repo)).toBe(mainBefore);
+    } finally {
+      store.close();
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("binds reviews to binary content, counts only passing reviews, needs bend-prover for .bend, and merges the verified commit into the integration branch only", () => {
+    const repo = initGitRepo();
+    execFileSync("git", ["config", "color.ui", "always"], { cwd: repo, stdio: "ignore" });
+    const store = new CaptainStore(repo);
+    try {
+      const mainBefore = head(repo);
+      store.initMission({ slug: "bin", goal: "Binary review binding" });
+      const base = prepareBaseWorktree(store, "bin");
+      store.addSlice({
+        missionSlug: "bin",
+        id: "b1",
+        title: "Logo + kernel",
+        scopeGlobs: ["assets/**", "src/**"],
+      });
+      expect(store.claimSlice("bin", "b1").ok).toBe(true);
+      const wt = prepareSliceWorktree(store, "bin", "b1");
+
+      commitBytes(wt.worktreePath, "assets/logo.bin", Buffer.from([0, 1, 2, 3, 255, 0, 7]), "logo v1");
+      commitFile(wt.worktreePath, "src/kernel/extra.bend", "def main() -> u32:\n  0\n", "bend");
+      const first = verifySlice(store, "bin", "b1", { commands: ["true"] });
+      expect(first.passed).toBe(true);
+      expect(first.patchId).toMatch(/^[0-9a-f]{40}$/);
+      expect(first.risk.lenses).toEqual(["reviewer", "bend-prover"]);
+      store.markSliceCompleted("bin", "b1");
+
+      store.recordReview("bin", "b1", pass("reviewer", first.patchId));
+      store.recordReview("bin", "b1", {
+        ...pass("bend-prover", first.patchId),
+        passed: false,
+        findings: "FAIL",
+      });
+      const failed = integrateSlice(store, "bin", "b1", { postMergeCommands: ["true"] });
+      expect(failed.ok).toBe(false);
+      expect(failed.reason).toBe("Missing a passing bend-prover review");
+      store.recordReview("bin", "b1", pass("bend-prover", first.patchId));
+
+      commitBytes(wt.worktreePath, "assets/logo.bin", Buffer.from([0, 1, 2, 3, 255, 0, 8]), "logo v2");
+      const second = verifySlice(store, "bin", "b1", { commands: ["true"] });
+      expect(second.passed).toBe(true);
+      expect(second.patchId).toMatch(/^[0-9a-f]{40}$/);
+      expect(second.patchId).not.toBe(first.patchId);
+      const stale = integrateSlice(store, "bin", "b1", { postMergeCommands: ["true"] });
+      expect(stale.ok).toBe(false);
+      expect(stale.reason).toContain("Missing a passing reviewer review of this change (patch-id changed)");
+
+      for (const lens of second.risk.lenses) store.recordReview("bin", "b1", pass(lens, second.patchId));
+      execFileSync("git", ["switch", "-q", "-c", "elsewhere"], { cwd: base.integrationDir, stdio: "ignore" });
+      const elsewhereBefore = head(repo, "elsewhere");
+      const wrongRef = integrateSlice(store, "bin", "b1", { postMergeCommands: ["true"] });
+      expect(wrongRef.ok).toBe(false);
+      expect(wrongRef.reason).toBe(
+        "Integration worktree has refs/heads/elsewhere checked out, not captain/bin/integration",
+      );
+      expect(head(repo, "elsewhere")).toBe(elsewhereBefore);
+
+      execFileSync("git", ["switch", "-q", "captain/bin/integration"], {
+        cwd: base.integrationDir,
+        stdio: "ignore",
+      });
+      const merged = integrateSlice(store, "bin", "b1", { postMergeCommands: ["true"] });
+      expect(merged.ok).toBe(true);
+      expect(head(repo, "captain/bin/integration")).toBe(merged.mergeSha as string);
+      expect(head(repo, `${merged.mergeSha}^2`)).toBe(second.headSha);
       expect(head(repo)).toBe(mainBefore);
     } finally {
       store.close();

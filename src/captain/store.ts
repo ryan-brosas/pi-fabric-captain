@@ -329,7 +329,7 @@ export class CaptainStore {
       if (!updated) return { ok: false, reason: "Failed to reload claimed slice" };
       return { ok: true, slice: updated };
     } catch (err) {
-      this.db.exec("ROLLBACK");
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw err;
     }
   }
@@ -432,7 +432,7 @@ export class CaptainStore {
       if (!updated) return { ok: false, reason: "Failed to reload slice" };
       return { ok: true, slice: updated };
     } catch (err) {
-      this.db.exec("ROLLBACK");
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw err;
     }
   }

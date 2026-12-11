@@ -36,9 +36,22 @@ export function refKind(
   return "other";
 }
 
-/** `git patch-id --stable` of the diff from `base` to HEAD, or "" when the diff is empty. */
+/**
+ * `git patch-id --stable` of the full diff from `base` to HEAD, or "" when the diff is empty.
+ * `--binary --full-index` hash binary content in full, not by abbreviated blob IDs; the `--no-*` flags ignore user diff config.
+ */
 function patchIdSince(cwd: string, base: string): string {
-  const diff = spawnSync("git", ["diff", base, "HEAD"], {
+  const args = [
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--binary",
+    "--full-index",
+    base,
+    "HEAD",
+  ];
+  const diff = spawnSync("git", args, {
     cwd,
     encoding: "utf8",
     maxBuffer: 256 * 1024 * 1024,
@@ -134,6 +147,11 @@ export function prepareBaseWorktree(
 ): { integrationDir: string; integrationBranch: string } {
   const mission = store.getMission(slug);
   if (!mission) throw new Error(`Unknown mission: ${slug}`);
+  if (refKind(mission, mission.integrationBranch) !== "integration" || !mayWrite("integration")) {
+    throw new Error(
+      `Captain may not write ${mission.integrationBranch}: it is not captain/${slug}/integration`,
+    );
+  }
 
   if (fs.existsSync(path.join(mission.integrationDir, ".git"))) {
     return { integrationDir: mission.integrationDir, integrationBranch: mission.integrationBranch };
@@ -351,13 +369,19 @@ export function integrateSlice(
   }
 
   prepareBaseWorktree(store, slug);
+  const checkedOut = tryGit(mission.integrationDir, ["symbolic-ref", "-q", "HEAD"]).stdout;
+  if (checkedOut !== `refs/heads/${mission.integrationBranch}`) {
+    return refuse(
+      `Integration worktree has ${checkedOut || "a detached HEAD"} checked out, not ${mission.integrationBranch}`,
+    );
+  }
 
   const mergeRes = tryGit(mission.integrationDir, [
     "merge",
     "--no-ff",
     "-m",
     `captain(${slug}): integrate ${sliceId} - ${slice.title}`,
-    slice.branchName,
+    liveHead,
   ]);
   if (!mergeRes.ok) {
     tryGit(mission.integrationDir, ["merge", "--abort"]);
@@ -396,7 +420,9 @@ export function integrateSlice(
 
   if (options?.cleanup !== false) {
     tryGit(mission.repoRoot, ["worktree", "remove", slice.worktreePath]);
-    tryGit(mission.repoRoot, ["branch", "-d", slice.branchName]);
+    if (refKind(mission, slice.branchName) === "slice" && mayWrite("slice")) {
+      tryGit(mission.repoRoot, ["branch", "-d", slice.branchName]);
+    }
     store.setSliceWorktree(slug, sliceId, null, null);
   }
 

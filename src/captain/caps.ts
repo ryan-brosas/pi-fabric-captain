@@ -38,14 +38,14 @@ export function startRefusal(mission: Pick<MissionRecord, "caps" | "spend">): st
     minutes: [null, m.minutes, null],
     dollars: [null, null, m.dollars],
   };
-  const hit = (Object.keys(alone) as (keyof Meters)[])
-    .filter((name) => !mayStart(...alone[name]))
-    .map((name) => {
-      const v = m[name];
-      if (!v) return name;
-      if (name === "minutes") return `minutes ${Math.floor(v.spent / 60)}/${v.cap / 60}`;
-      if (name === "dollars") return `dollars ${(v.spent / 100).toFixed(2)}/${(v.cap / 100).toFixed(2)}`;
-      return `tokens ${v.spent}/${v.cap}`;
-    });
+  const hit: string[] = [];
+  for (const name of Object.keys(alone) as (keyof Meters)[]) {
+    const v = m[name];
+    if (v === null || mayStart(...alone[name])) continue;
+    if (name === "minutes") hit.push(`minutes ${Math.floor(v.spent / 60)}/${v.cap / 60}`);
+    else if (name === "dollars")
+      hit.push(`dollars ${(v.spent / 100).toFixed(2)}/${(v.cap / 100).toFixed(2)}`);
+    else hit.push(`tokens ${v.spent}/${v.cap}`);
+  }
   return `Cap reached: ${hit.join(", ")}`;
 }
