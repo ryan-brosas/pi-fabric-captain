@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { LENSES } from "./kernel.js";
+import { METER_SCHEMA } from "./store-meter.js";
 import type {
   DecisionCard,
   MissionRecord,
@@ -14,7 +15,8 @@ import type {
   WorkerRecord,
 } from "./types.js";
 
-export const SCHEMA_VERSION = 2;
+/** Bump on every schema change: nothing migrates while v0.2 is a pre-release (guard: test/captain-schema.test.ts). */
+export const SCHEMA_VERSION = 6;
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== "string" || !raw) return fallback;
@@ -186,6 +188,19 @@ function createSchema(db: DatabaseSync): void {
       error TEXT
     );
 
+    CREATE TABLE rebases (
+      mission_slug TEXT NOT NULL,
+      slice_id TEXT NOT NULL,
+      rebasing INTEGER NOT NULL DEFAULT 0 CHECK (rebasing IN (0, 1)),
+      rebuilds INTEGER NOT NULL DEFAULT 0,
+      conflict_files TEXT NOT NULL DEFAULT '[]',
+      conflict_onto TEXT,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (mission_slug, slice_id),
+      FOREIGN KEY (mission_slug, slice_id) REFERENCES slices (mission_slug, id) ON DELETE CASCADE
+    );
+
+    ${METER_SCHEMA}
     CREATE TABLE events (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       mission_slug TEXT NOT NULL,

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   afterConflict,
   afterFailure,
+  blindPause,
   capsSet,
   graceFor,
   LENSES,
@@ -11,6 +12,7 @@ import {
   mayCleanUp,
   mayMerge,
   mayStart,
+  mayStartRead,
   mayTakeSlot,
   mayWrite,
   mergeTarget,
@@ -57,6 +59,25 @@ describe("kernel: caps", () => {
     expect(mayStart(on(10, 10, 1), on(0, 60, 6), null)).toBe(false);
     expect(mayStart(on(0, 10, 1), on(60, 60, 6), null)).toBe(false);
     expect(mayStart(on(0, 10, 1), on(0, 60, 6), on(5, 5, 0))).toBe(false);
+  });
+
+  test("mayStartRead and blindPause match their spec on a grid of meters", () => {
+    // Spec (PROOF.bend: may_start_read_eq, blind_pause_eq): an unknown token spend blocks a start and a
+    // blind worker pauses only with a token cap; otherwise mayStartRead is mayStart.
+    const grid = [null, on(0, 10, 1), on(9, 10, 1), on(10, 10, 1), on(11, 10, 1), on(0, 0, 0)];
+    let cases = 0;
+    for (const t of grid)
+      for (const m of grid)
+        for (const d of [null, on(0, 5, 0), on(5, 5, 0)])
+          for (const rf of [false, true]) {
+            expect(mayStartRead(t, m, d, rf)).toBe(mayStart(t, m, d) && !(rf && t !== null));
+            cases++;
+          }
+    for (const t of grid) for (const b of [false, true]) expect(blindPause(t, b)).toBe(b && t !== null);
+    expect(cases).toBe(216);
+    expect(mayStartRead(on(0, 10, 1), null, null, true)).toBe(false);
+    expect(mayStartRead(null, null, null, true)).toBe(true);
+    expect(blindPause(null, true)).toBe(false);
   });
 
   test("workers stop only at cap plus grace", () => {

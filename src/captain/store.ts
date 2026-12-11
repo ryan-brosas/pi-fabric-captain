@@ -6,6 +6,8 @@ import { DEFAULT_CAPS, startRefusal } from "./caps.js";
 import { LENSES, MAX_NAT } from "./kernel.js";
 import { doneSliceIds, findScopeConflicts } from "./scope.js";
 import { FailureTable } from "./store-failures.js";
+import { MeterTable } from "./store-meter.js";
+import { type RebaseEnd, RebaseTable } from "./store-rebases.js";
 import {
   checkBaseBranch,
   checkSliceId,
@@ -13,6 +15,7 @@ import {
   rowToDecision,
   rowToMission,
   rowToSlice,
+  rowToWorker,
   sanitizeSlug,
   writeCapyDrive,
   writeMissionSnapshot,
@@ -23,6 +26,7 @@ import type {
   DecisionCard,
   MissionRecord,
   MissionSnapshot,
+  RebaseRecord,
   ReviewVerdict,
   SliceKind,
   SliceRecord,
@@ -32,6 +36,8 @@ import type {
   WorkerRecord,
 } from "./types.js";
 
+export type { Charged, MissionPause, PauseCause } from "./store-meter.js";
+export type { RebaseEnd } from "./store-rebases.js";
 export type { AddWorkerInput, WorkerSettlement } from "./store-workers.js";
 
 export interface InitMissionInput {
@@ -88,6 +94,8 @@ export class CaptainStore {
   private readonly workers: WorkerTable;
   /** Retry, split, escalate and judge runs. Wrap writes in `transaction`, then `writeSnapshot`. */
   readonly failures: FailureTable;
+  readonly meter: MeterTable; // worker metering and cap pauses (4.3)
+  private readonly rebases: RebaseTable;
 
   constructor(repoRoot: string, dbFileName = "captain.sqlite") {
     this.repoRoot = path.resolve(repoRoot);
@@ -110,10 +118,17 @@ export class CaptainStore {
       (slug, kind, payload, sliceId) => this.recordEvent(slug, kind, payload, sliceId),
       wholeNumber,
     );
-    this.failures = new FailureTable(
-      this.db,
-      (slug, kind, payload, sliceId) => this.recordEvent(slug, kind, payload, sliceId),
+    this.failures = new FailureTable(this.db, this.recordEvent.bind(this), wholeNumber, this);
+    this.meter = new MeterTable(this.db, {
+      recordEvent: (slug, kind, payload) => this.recordEvent(slug, kind, payload),
       wholeNumber,
+      transaction: (fn) => this.transaction(fn),
+      addSpend: (slug, spend) => this.addSpend(slug, spend),
+      writeSnapshot: (slug) => this.writeSnapshot(slug),
+      toWorker: rowToWorker,
+    });
+    this.rebases = new RebaseTable(this.db, (slug, kind, payload, sliceId) =>
+      this.recordEvent(slug, kind, payload, sliceId),
     );
   }
 
@@ -320,14 +335,10 @@ export class CaptainStore {
         return { ok: false, reason: `Unmet dependencies: ${missingDeps.join(", ")}` };
       }
 
-      const activeSlices = all.filter((s) => s.status === "in_progress");
-      const conflicts = findScopeConflicts(slice.scopeGlobs, activeSlices);
-      if (conflicts.length > 0) {
+      const leased = this.scopeRefusal(slice, all);
+      if (leased) {
         this.db.exec("ROLLBACK");
-        return {
-          ok: false,
-          reason: `Scope lease conflict with ${conflicts.map((c) => `${c.sliceId}(${c.overlap})`).join(", ")}`,
-        };
+        return { ok: false, reason: leased };
       }
 
       const refusal = startRefusal(mission);
@@ -537,6 +548,54 @@ export class CaptainStore {
   /** Marks a settled worker's result as acted on. Call it in the transaction that acts on it. */
   markWorkerApplied(id: string, at: number): WorkerRecord {
     return this.transaction(() => this.workers.markApplied(id, at));
+  }
+
+  getRebase(missionSlug: string, sliceId: string): RebaseRecord | null {
+    return this.rebases.get(missionSlug, sliceId);
+  }
+
+  listRebases(missionSlug: string): RebaseRecord[] {
+    return this.rebases.list(missionSlug);
+  }
+
+  /** Marks a slice rebase as started, before git runs. */
+  beginRebase(missionSlug: string, sliceId: string): RebaseRecord {
+    return this.transaction(() => this.rebases.begin(missionSlug, sliceId, Date.now()));
+  }
+
+  /** Clears the rebase mark; a clean rebase also drops the verify receipt, in the same transaction. */
+  endRebase(missionSlug: string, sliceId: string, end: RebaseEnd): RebaseRecord {
+    const r = this.transaction(() => this.rebases.end(missionSlug, sliceId, end, Date.now()));
+    this.writeSnapshot(missionSlug);
+    return r;
+  }
+
+  /** Why a slice can't take its scope lease: another in-progress slice holds an overlapping scope. */
+  private scopeRefusal(slice: SliceRecord, all: SliceRecord[]): string | null {
+    const active = all.filter((s) => s.status === "in_progress" && s.id !== slice.id);
+    const conflicts = findScopeConflicts(slice.scopeGlobs, active);
+    if (conflicts.length === 0) return null;
+    return `Scope lease conflict with ${conflicts.map((c) => `${c.sliceId}(${c.overlap})`).join(", ")}`;
+  }
+
+  /**
+   * Sends a completed slice back to a builder to resolve a conflicted rebase, and counts it. Takes the
+   * scope lease like a claim: while another in-progress slice holds an overlapping scope, it refuses and
+   * the slice waits, completed, for a later step.
+   */
+  reopenForRebuild(
+    missionSlug: string,
+    sliceId: string,
+    reason: string,
+  ): { ok: true } | { ok: false; reason: string } {
+    const refused = this.transaction(() => {
+      const slice = this.getSlice(missionSlug, sliceId);
+      const leased = slice ? this.scopeRefusal(slice, this.listSlices(missionSlug)) : null;
+      return leased ?? this.rebases.rebuild(missionSlug, sliceId, reason, Date.now());
+    });
+    if (refused) return { ok: false, reason: refused };
+    this.writeSnapshot(missionSlug);
+    return { ok: true };
   }
 
   upsertDecision(card: DecisionCard): void {

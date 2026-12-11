@@ -310,6 +310,31 @@ describe("Captain step: no hot loops", () => {
   );
 
   test(
+    "fix7: a <drive>/worktrees symlink made after start is not followed; the slice blocks and says why",
+    withRepo(async (_repo, store) => {
+      oneSlice(store);
+      const drive = store.getMission("m")?.driveDir as string;
+      const away = fs.mkdtempSync(path.join(path.dirname(fs.realpathSync(drive)), "away-"));
+      try {
+        fs.mkdirSync(drive, { recursive: true });
+        fs.symlinkSync(away, path.join(drive, "worktrees"));
+        const host = new FakeHost();
+        const results = await runMission(store, "m", { host, ...fast, maxSteps: 10, wait: async () => {} });
+        expect(results.map(kinds)[0]?.slice(0, 3)).toEqual(["claim", "prepare", "escalate"]);
+        const a = store.getSlice("m", "a");
+        expect(a?.status).toBe("blocked");
+        expect(a?.lastError).toContain(`slice a worktree ${path.join(drive, "worktrees", "a")} resolves to`);
+        expect(a?.lastError).toContain(`outside ${drive}`);
+        expect(a?.lastError).toContain("remove that symlink");
+        expect(fs.readdirSync(away)).toEqual([]);
+        expect(host.started.length).toBe(0);
+      } finally {
+        fs.rmSync(away, { recursive: true, force: true });
+      }
+    }),
+  );
+
+  test(
     "a slice worktree folder that was deleted while git still lists it is prepared again",
     withRepo(async (repo, store) => {
       oneSlice(store);

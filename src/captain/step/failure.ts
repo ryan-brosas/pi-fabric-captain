@@ -1,8 +1,8 @@
-import { meters } from "../caps.js";
-import { afterFailure, type FailureFacts, type JudgeAnswer, mayStart } from "../kernel.js";
+import { afterFailure, type FailureFacts, type JudgeAnswer } from "../kernel.js";
 import type { CaptainStore } from "../store.js";
 import type { MissionRecord, SliceRecord, SliceStatus } from "../types.js";
 import { JUDGE_FORMAT, type JudgeHost, type JudgeReply } from "./judge.js";
+import { type StartGate, startGate } from "./meter.js";
 import type { Effect, EffectResult } from "./types.js";
 
 export type FailEffect = Extract<Effect, { kind: "fail" }>;
@@ -61,6 +61,17 @@ export interface FailureCtx {
   judge: JudgeHost | undefined;
   now: () => number;
   newId: () => string;
+  /** The step's start gate from the meter phase. Absent: the gate on the mission's stored spend alone. */
+  gate?: StartGate;
+}
+
+/**
+ * Whether a judge may start: the step's gate (caps on this step's spend, failed token reads, a paused
+ * mission), then the same gate again on the mission as stored now, which counts judge runs earlier in this step.
+ */
+function judgeGate(ctx: FailureCtx, mission: MissionRecord): StartGate {
+  if (ctx.gate && !ctx.gate.canStart) return ctx.gate;
+  return startGate(mission, mission.spend);
 }
 
 async function askJudge(ctx: FailureCtx, slice: SliceRecord, prompt: string): Promise<JudgeReply> {
@@ -117,15 +128,16 @@ export async function resolveFailure(ctx: FailureCtx, effect: FailEffect): Promi
     return () => ({ ok: false, reason });
   }
   const mission = store.getMission(slug) ?? ctx.mission;
-  const m = meters(mission);
+  const gate = judgeGate(ctx, mission);
   const facts: Omit<FailureFacts, "judge"> = {
     cause: effect.cause,
     retries: slice.retryCount,
     maxRetries: mission.caps.maxRetries,
     depth: splitDepth(slices, slice),
     maxDepth: mission.caps.maxSplitDepth,
-    budgetLeft: mayStart(m.tokens, m.minutes, m.dollars),
+    budgetLeft: gate.canStart,
   };
+  // Past the gate budgetLeft is false, so no judge answer changes the kernel's decision and none starts.
   const judgeCounts = (["retry", "split"] as const).some(
     (judge) => afterFailure({ ...facts, judge }) !== "escalate",
   );
@@ -135,6 +147,9 @@ export async function resolveFailure(ctx: FailureCtx, effect: FailEffect): Promi
   const judge: JudgeAnswer = reply?.answer ?? "escalate";
   const next = afterFailure({ ...facts, judge });
   const at = ctx.now();
+  const noJudge = gate.canStart
+    ? ""
+    : ` (no judge: ${gate.startRefusal ?? `mission ${slug} is ${mission.status}`})`;
   const verdict = { next, judge, ...(reply?.error ? { judgeError: reply.error } : {}) };
   return () => {
     if (next === "retry") {
@@ -148,7 +163,8 @@ export async function resolveFailure(ctx: FailureCtx, effect: FailEffect): Promi
       const e = escalate(ctx, { ...effect, kind: "escalate", trigger: "failure", reason, judge });
       return e.ok ? { ok: true, ...verdict, next: "escalate" } : e;
     }
-    const e = escalate(ctx, { ...effect, kind: "escalate", trigger: "failure", judge });
+    const reason = `${effect.reason}${noJudge}`;
+    const e = escalate(ctx, { ...effect, kind: "escalate", trigger: "failure", reason, judge });
     return e.ok ? { ok: true, ...verdict } : e;
   };
 }

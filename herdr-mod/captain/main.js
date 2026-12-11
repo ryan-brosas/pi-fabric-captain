@@ -2,16 +2,9 @@
 // Reads .pi/captains/index.json + snapshot.json for the focused space and exposes
 // 1-click Keep / Park / Peek actions over live herdr.* crew terminals.
 
-import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import {
-  checking,
-  readTextFile,
-  run,
-  spaces,
-  terminals,
-  theme,
-} from "herdr";
+import { div, View } from "gpui-kit";
+import { checking, readTextFile, run, spaces, terminals, theme } from "herdr";
 
 const STATUS_DOT = {
   blocked: "!",
@@ -142,25 +135,23 @@ export default class CaptainPanel extends View {
           .pt(8)
           .children([
             div().text_xs().text_color(fg).child(mission.goal),
-            div()
-              .text_xs()
-              .text_color(muted)
-              .child(formatSpend(mission)),
+            div().text_xs().text_color(muted).child(formatSpend(mission)),
           ]),
       );
     } else {
       children.push(
-        div()
-          .text_xs()
-          .text_color(muted)
-          .pt(8)
-          .child("No active Captain mission in this space."),
+        div().text_xs().text_color(muted).pt(8).child("No active Captain mission in this space."),
       );
     }
 
     if (openDecisions.length > 0) {
       children.push(
-        div().text_xs().font_semibold().text_color(warn).pt(10).child(`Accept Cards (${openDecisions.length})`),
+        div()
+          .text_xs()
+          .font_semibold()
+          .text_color(warn)
+          .pt(10)
+          .child(`Accept Cards (${openDecisions.length})`),
       );
       for (const d of openDecisions) {
         const actions = [];

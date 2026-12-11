@@ -1,7 +1,9 @@
 import type { FailureCause, JudgeAnswer, Lens } from "../kernel.js";
 import type { EscalationTrigger } from "../store-failures.js";
+import type { Charged, PauseCause } from "../store-meter.js";
 import type {
   MissionRecord,
+  RebaseRecord,
   Role,
   SliceRecord,
   WorkerOutcome,
@@ -70,7 +72,28 @@ export interface Snapshot {
   observations: Observation[];
   /** The host's templates; null or absent when unknown. A required lens without one escalates. */
   templates?: string[] | null;
+  /** Rebase state of slices that have had a conflict. Missing means none. */
+  rebases?: RebaseRecord[];
+  /** The integration branch's head, read only when a rebase record has a conflict. */
+  integrationHead?: string | null;
   now: number;
+  /** What each worker has been charged so far, by worker id (4.3). Absent: nothing yet. */
+  charged?: Record<string, Charged>;
+  /** Tokens each read worker has used since it started, from the token sources (4.3). */
+  usage?: Record<string, number>;
+  /** Settled workers whose tokens are not final yet: a step reads them again until a read succeeds. */
+  pending?: WorkerRecord[];
+  /** Settled workers charged fewer whole seconds than they ran, `endedAt` minus `startedAt` (4.3). */
+  unmetered?: WorkerRecord[];
+  /**
+   * There is a token source and every read this step succeeded. Only then do a settled worker's tokens
+   * become final. With no source, nothing is pending and no worker is marked final.
+   */
+  tokensReadOk?: boolean;
+  /** Sources whose read failed this step (4.3). */
+  tokenErrors?: readonly { source: string; error?: string }[];
+  /** Failed token reads in a row of each worker, running or settled, by worker id (4.3). */
+  tokenFailures?: Record<string, number>;
 }
 
 /**
@@ -111,6 +134,12 @@ export type Effect =
   | { kind: "complete"; sliceId: string; workerId: string }
   | { kind: "verify"; sliceId: string }
   | { kind: "merge"; sliceId: string }
+  /** Rebases a completed slice's branch onto the integration head; recovers a rebase a crash left first. */
+  | { kind: "rebase"; sliceId: string }
+  /** Aborts a rebase left in a reopened slice's worktree and clears its mark, before any builder starts. */
+  | { kind: "recover"; sliceId: string }
+  /** Sends a completed slice back to a builder to resolve a conflicted rebase. */
+  | { kind: "rebuild"; sliceId: string; reason: string }
   /** The tracer's stand-in for failure handling; 4.2 replaces it with the judge and an Accept Card. */
   | { kind: "block"; sliceId: string; reason: string; workerId?: string }
   /** A failure the judge and `kernel.afterFailure` resolve: back to pending, split, or escalate. */
@@ -127,7 +156,25 @@ export type Effect =
       judge?: JudgeAnswer;
     }
   /** Acts on a builder result that has nothing left to do: its slice is no longer in progress. */
-  | { kind: "discard"; sliceId: string; workerId: string; reason: string };
+  | { kind: "discard"; sliceId: string; workerId: string; reason: string }
+  /** Raises a worker's charged totals to these; the runner adds the difference to the mission's spend. */
+  | {
+      kind: "meter";
+      sliceId: string;
+      workerId: string;
+      seconds: number;
+      tokens: number;
+      final?: true;
+      /** The worker's token reads failed this many times in a row, as this step saw it (for the trace). */
+      failedReads?: number;
+      /**
+       * This step read the worker's tokens: `failed` adds one to its stored count, `ok` resets it to 0.
+       * The store does the arithmetic, so overlapping steps add up instead of overwriting each other.
+       */
+      tokenRead?: "ok" | "failed";
+    }
+  /** Pauses the active mission: no worker starts until it resumes. */
+  | { kind: "pause"; cause: PauseCause; reason: string };
 
 /** What applying one effect did. */
 export type EffectResult =

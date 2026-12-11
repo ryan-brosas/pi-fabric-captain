@@ -1,0 +1,232 @@
+import type { DatabaseSync } from "node:sqlite";
+import { TOKEN_ERROR_MAX } from "./step/tokens.js";
+import type { Spend, WorkerRecord } from "./types.js";
+
+/**
+ * Tables for 4.3 metering. `createSchema` runs this on a new database only, so any change here bumps
+ * `SCHEMA_VERSION` (nothing migrates while v0.2 is a pre-release). `tokens_final`: a token read
+ * succeeded after the worker settled, so its tokens are fully charged. `token_failures`: token reads in a
+ * row that failed for the worker, running or settled (see `TOKEN_READ_FAILURE_LIMIT`).
+ */
+export const METER_SCHEMA = `
+    CREATE TABLE worker_meter (
+      worker_id TEXT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE,
+      mission_slug TEXT NOT NULL,
+      seconds INTEGER NOT NULL DEFAULT 0,
+      tokens INTEGER NOT NULL DEFAULT 0,
+      tokens_final INTEGER NOT NULL DEFAULT 0,
+      token_failures INTEGER NOT NULL DEFAULT 0,
+      metered_at INTEGER NOT NULL
+    );
+    CREATE INDEX worker_meter_mission ON worker_meter (mission_slug);
+
+    CREATE TABLE mission_pauses (
+      mission_slug TEXT PRIMARY KEY REFERENCES missions(slug) ON DELETE CASCADE,
+      cause TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      paused_at INTEGER NOT NULL
+    );
+`;
+
+/** What one worker has been charged to the mission's spend so far: totals, not deltas. */
+export interface Charged {
+  seconds: number;
+  tokens: number;
+}
+
+/** Why a mission stopped starting workers. `caps`: a cap was reached (4.3b's card answers it). */
+export type PauseCause = "caps";
+
+/** The last pause of a mission. Read it while `mission.status` is `paused`. */
+export interface MissionPause {
+  missionSlug: string;
+  cause: PauseCause;
+  /** For a cap: `startRefusal`'s text, for example `Cap reached: tokens 120/100`. */
+  reason: string;
+  pausedAt: number;
+}
+
+/** What `MeterTable` needs from `CaptainStore`. */
+export interface MeterStore {
+  recordEvent(missionSlug: string, kind: string, payload: unknown): void;
+  wholeNumber(what: string, n: unknown): number;
+  transaction<T>(fn: () => T): T;
+  addSpend(missionSlug: string, spend: Partial<Spend>): unknown;
+  writeSnapshot(missionSlug: string): unknown;
+  toWorker(row: Record<string, unknown>): WorkerRecord;
+}
+
+/** The `worker_meter` and `mission_pauses` tables, reached as `store.meter`. Each write is one transaction. */
+export class MeterTable {
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly store: MeterStore,
+  ) {}
+
+  private wholeNumber(what: string, n: unknown): number {
+    return this.store.wholeNumber(what, n);
+  }
+
+  /** What each worker of a mission has been charged, by worker id. Unmetered workers are absent. */
+  charged(missionSlug: string): Record<string, Charged> {
+    const rows = this.db
+      .prepare("SELECT worker_id, seconds, tokens FROM worker_meter WHERE mission_slug = ?")
+      .all(missionSlug) as { worker_id: string; seconds: number; tokens: number }[];
+    return Object.fromEntries(
+      rows.map((r) => [r.worker_id, { seconds: Number(r.seconds), tokens: Number(r.tokens) }]),
+    );
+  }
+
+  /** Failed token reads in a row of each worker, running or settled, by worker id. Absent: none. */
+  tokenFailures(missionSlug: string): Record<string, number> {
+    const rows = this.db
+      .prepare(
+        "SELECT worker_id, token_failures FROM worker_meter WHERE mission_slug = ? AND token_failures > 0",
+      )
+      .all(missionSlug) as { worker_id: string; token_failures: number }[];
+    return Object.fromEntries(rows.map((r) => [r.worker_id, Number(r.token_failures)]));
+  }
+
+  /**
+   * Settled workers whose tokens are not fully charged: no token read has succeeded since they
+   * settled. A step reads their tokens again until one does.
+   */
+  tokensPending(missionSlug: string): WorkerRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT w.* FROM workers w LEFT JOIN worker_meter m ON m.worker_id = w.id
+         WHERE w.mission_slug = ? AND w.ended_at IS NOT NULL AND coalesce(m.tokens_final, 0) = 0
+         ORDER BY w.started_at, w.id`,
+      )
+      .all(missionSlug) as Record<string, unknown>[];
+    return rows.map((r) => this.store.toWorker(r));
+  }
+
+  /**
+   * Settled workers charged fewer whole seconds than they ran, from `started_at` to `ended_at`: a stop
+   * that took time after the last charge, or a step that crashed between settling and metering.
+   */
+  secondsOwed(missionSlug: string): WorkerRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT w.* FROM workers w LEFT JOIN worker_meter m ON m.worker_id = w.id
+         WHERE w.mission_slug = ? AND w.ended_at IS NOT NULL
+           AND coalesce(m.seconds, 0) < (w.ended_at - w.started_at) / 1000
+         ORDER BY w.started_at, w.id`,
+      )
+      .all(missionSlug) as Record<string, unknown>[];
+    return rows.map((r) => this.store.toWorker(r));
+  }
+
+  /**
+   * Raises a worker's charged totals to `totals`, adds the difference to the mission's spend in the
+   * same transaction, and returns what that adds. A total below what is already charged adds nothing,
+   * so charging the same totals twice adds them once. `final`: the tokens read was after the worker
+   * settled, so it leaves `tokensPending`. `tokenRead`: this step read the worker's tokens; `failed` adds
+   * one to its failed reads in a row in SQL, `ok` resets them to 0, absent keeps them. Adding in SQL, not
+   * writing a count from a snapshot, means two overlapping steps never lower the count.
+   */
+  charge(
+    missionSlug: string,
+    workerId: string,
+    totals: Charged,
+    at: number,
+    final = false,
+    tokenRead?: "ok" | "failed",
+  ): Charged {
+    return this.store.transaction(() => {
+      const added = this.raise(missionSlug, workerId, totals, at, final, tokenRead);
+      if (added.seconds > 0 || added.tokens > 0) {
+        this.store.addSpend(missionSlug, { workerSeconds: added.seconds, tokens: added.tokens });
+      }
+      return added;
+    });
+  }
+
+  private raise(
+    missionSlug: string,
+    workerId: string,
+    totals: Charged,
+    at: number,
+    final: boolean,
+    tokenRead: "ok" | "failed" | undefined,
+  ): Charged {
+    const seconds = this.wholeNumber("meter.seconds", totals.seconds);
+    const tokens = this.wholeNumber("meter.tokens", totals.tokens);
+    const row = this.db
+      .prepare("SELECT seconds, tokens FROM worker_meter WHERE worker_id = ?")
+      .get(workerId) as { seconds: number; tokens: number } | undefined;
+    const before = { seconds: Number(row?.seconds ?? 0), tokens: Number(row?.tokens ?? 0) };
+    const added = {
+      seconds: Math.max(0, seconds - before.seconds),
+      tokens: Math.max(0, tokens - before.tokens),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO worker_meter (worker_id, mission_slug, seconds, tokens, tokens_final, token_failures, metered_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(worker_id) DO UPDATE SET
+           seconds = max(seconds, excluded.seconds),
+           tokens = max(tokens, excluded.tokens),
+           tokens_final = max(tokens_final, excluded.tokens_final),
+           token_failures = CASE ? WHEN 'failed' THEN token_failures + 1 WHEN 'ok' THEN 0 ELSE token_failures END,
+           metered_at = excluded.metered_at`,
+      )
+      .run(
+        workerId,
+        missionSlug,
+        seconds,
+        tokens,
+        final ? 1 : 0,
+        tokenRead === "failed" ? 1 : 0,
+        this.wholeNumber("meter.at", at),
+        tokenRead ?? null,
+      );
+    return added;
+  }
+
+  /** Records failed token reads as one `meter.token_error` event; each error text is cut to `TOKEN_ERROR_MAX`. */
+  tokenErrors(missionSlug: string, errors: readonly { source: string; error: string }[], at: number): void {
+    if (errors.length === 0) return;
+    const cut = errors.map((e) => ({ source: e.source, error: e.error.slice(0, TOKEN_ERROR_MAX) }));
+    this.store.recordEvent(missionSlug, "meter.token_error", { at, errors: cut });
+  }
+
+  /** Pauses an active mission and records why. Returns false when the mission was not active. */
+  pause(missionSlug: string, cause: PauseCause, reason: string, at: number): boolean {
+    const paused = this.store.transaction(() => this.pauseRow(missionSlug, cause, reason, at));
+    if (paused) this.store.writeSnapshot(missionSlug);
+    return paused;
+  }
+
+  private pauseRow(missionSlug: string, cause: PauseCause, reason: string, at: number): boolean {
+    const when = this.wholeNumber("pause.at", at);
+    const res = this.db
+      .prepare("UPDATE missions SET status = 'paused', updated_at = ? WHERE slug = ? AND status = 'active'")
+      .run(when, missionSlug);
+    if (res.changes === 0) return false;
+    this.db
+      .prepare(
+        `INSERT INTO mission_pauses (mission_slug, cause, reason, paused_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(mission_slug) DO UPDATE SET
+           cause = excluded.cause, reason = excluded.reason, paused_at = excluded.paused_at`,
+      )
+      .run(missionSlug, cause, reason, when);
+    this.store.recordEvent(missionSlug, "mission.paused", { cause, reason, at: when });
+    return true;
+  }
+
+  /** The mission's last pause, or null if it never paused. */
+  lastPause(missionSlug: string): MissionPause | null {
+    const row = this.db.prepare("SELECT * FROM mission_pauses WHERE mission_slug = ?").get(missionSlug) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) return null;
+    return {
+      missionSlug: String(row.mission_slug),
+      cause: String(row.cause) as PauseCause,
+      reason: String(row.reason),
+      pausedAt: Number(row.paused_at),
+    };
+  }
+}

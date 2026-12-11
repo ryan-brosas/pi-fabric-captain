@@ -199,17 +199,34 @@ describe("Captain step: claim to merge against fake workers", () => {
   });
 
   test("decide reads no clock and no randomness, and imports only pure modules", () => {
-    const source = fs.readFileSync(path.join(import.meta.dir, "../src/captain/step/decide.ts"), "utf8");
-    const imports = [...source.matchAll(/from "([^"]+)"/g)].map((m) => m[1]).sort();
-    expect(imports).toEqual([
-      "../caps.js",
+    const read = (f: string) => fs.readFileSync(path.join(import.meta.dir, "../src/captain/step", f), "utf8");
+    const importsOf = (src: string) => [...src.matchAll(/from "([^"]+)"/g)].map((m) => m[1]).sort();
+    const source = read("decide.ts");
+    expect(importsOf(source)).toEqual([
       "../kernel.js",
       "../risk.js",
       "../scope.js",
       "../types.js",
+      "./meter.js",
+      "./rebase.js",
       "./types.js",
     ]);
     expect(source).not.toMatch(/\bDate\b|Math\.random|crypto|performance|process\./);
+    const meter = read("meter.ts");
+    expect(importsOf(meter)).toEqual([
+      "../caps.js",
+      "../kernel.js",
+      "../types.js",
+      "./token-skip.js",
+      "./types.js",
+    ]);
+    expect(meter).not.toMatch(/\bDate\b|Math\.random|crypto|performance|process\./);
+    const skip = read("token-skip.ts");
+    expect(importsOf(skip)).toEqual([]);
+    expect(skip).not.toMatch(/\bDate\b|Math\.random|crypto|performance|process\.|setTimeout/);
+    const phase = read("rebase.ts");
+    expect(importsOf(phase)).toEqual(["../kernel.js", "../types.js", "./types.js"]);
+    expect(phase).not.toMatch(/\bDate\b|Math\.random|crypto|performance|process\./);
   });
 
   test(
@@ -249,7 +266,9 @@ describe("Captain step: claim to merge against fake workers", () => {
       store.addSpend("cap", { tokens: 100 });
       const host = new FakeHost();
       const results = await runMission(store, "cap", { host, ...fast, wait: async () => {} });
-      expect(results.map(kinds)).toEqual([[]]);
+      expect(results.map(kinds)).toEqual([["pause"], []]);
+      expect(store.getMission("cap")?.status).toBe("paused");
+      expect(store.meter.lastPause("cap")?.reason).toBe("Cap reached: tokens 100/100");
       expect(store.getSlice("cap", "s1")?.status).toBe("pending");
       expect(host.started).toEqual([]);
     }),

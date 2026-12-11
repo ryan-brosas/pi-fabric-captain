@@ -1,8 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { FailureCause, JudgeAnswer } from "./kernel.js";
 import { partScopeRefusal } from "./scope.js";
+import { secondsRun } from "./step/meter.js";
 import { checkSliceId, rowToSlice } from "./store-schema.js";
-import type { SliceRecord, SliceStatus } from "./types.js";
+import type { SliceRecord, SliceStatus, Spend } from "./types.js";
 
 /** Why a slice escalated. `failure`: the kernel's `afterFailure` said escalate. */
 export type EscalationTrigger = "failure" | "worker-blocked" | "template" | "setup" | "merge" | "revert";
@@ -28,7 +29,7 @@ export interface SplitPart {
   scopeGlobs: string[];
 }
 
-/** One judge run. Judge runs count toward the caps (metered in 4.3). */
+/** One judge run. Its whole seconds and its tokens are charged to the mission's spend when it is recorded. */
 export interface JudgeRunRecord {
   id: string;
   missionSlug: string;
@@ -45,6 +46,12 @@ export type FailureWrite<T> = { ok: true; value: T } | { ok: false; reason: stri
 type RecordEvent = (missionSlug: string, kind: string, payload: unknown, sliceId: string) => void;
 type WholeNumber = (what: string, n: unknown) => number;
 
+/** What `FailureTable` needs from `CaptainStore` to charge a judge run. */
+export interface FailureStore {
+  transaction<T>(fn: () => T): T;
+  addSpend(missionSlug: string, spend: Partial<Spend>): unknown;
+}
+
 const ACTIVE: readonly SliceStatus[] = ["in_progress", "completed"];
 const ANSWERS: readonly string[] = ["retry", "split", "escalate", "malformed"];
 
@@ -54,6 +61,7 @@ export class FailureTable {
     private readonly db: DatabaseSync,
     private readonly recordEvent: RecordEvent,
     private readonly wholeNumber: WholeNumber,
+    private readonly store: FailureStore,
   ) {}
 
   private slice(slug: string, id: string): SliceRecord | null {
@@ -183,8 +191,24 @@ export class FailureTable {
     }));
   }
 
+  /**
+   * Records a judge run and charges it to the mission's spend in one transaction: whole seconds from
+   * `startedAt` to `endedAt`, rounded down like `secondsRun`, and its tokens. The run id is the primary
+   * key, so a run is charged once; a crash before the commit leaves neither the run nor its charge.
+   */
   recordJudgeRun(run: JudgeRunRecord): JudgeRunRecord {
     if (!ANSWERS.includes(run.answer)) throw new TypeError(`Unknown judge answer: ${String(run.answer)}`);
+    return this.store.transaction(() => {
+      this.insertJudgeRun(run);
+      const workerSeconds = secondsRun(run, run.endedAt);
+      if (workerSeconds > 0 || run.tokens > 0) {
+        this.store.addSpend(run.missionSlug, { workerSeconds, tokens: run.tokens });
+      }
+      return run;
+    });
+  }
+
+  private insertJudgeRun(run: JudgeRunRecord): void {
     this.db
       .prepare(
         `INSERT INTO judge_runs (id, mission_slug, slice_id, started_at, ended_at, answer, tokens, error)
@@ -206,7 +230,6 @@ export class FailureTable {
       { id: run.id, answer: run.answer, tokens: run.tokens },
       run.sliceId,
     );
-    return run;
   }
 
   judgeRuns(slug: string): JudgeRunRecord[] {
