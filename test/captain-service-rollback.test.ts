@@ -496,12 +496,21 @@ describe("fix4 build refusals before any copy", () => {
   }
 });
 
-/** Answers the rollback's own `is-active <unit>` with `answer`; start's first one still asks state. */
-function finalIsActive(h: Harness, answer: CommandResult): void {
+/**
+ * Answers every `is-active <unit>` after `enable` (the rollback's own) with `answer`; the ones before it
+ * still ask state. Returns how many it answered, so a test can assert there was exactly one.
+ */
+function finalIsActive(h: Harness, answer: CommandResult): { answered: number } {
   const base: CommandRunner = h.deps.run;
-  let seen = 0;
-  h.deps.run = (file, args, opts) =>
-    file === "systemctl" && args[1] === "is-active" && ++seen > 1 ? answer : base(file, args, opts);
+  const seen = { answered: 0 };
+  let enabled = false;
+  h.deps.run = (file, args, opts) => {
+    if (file === "systemctl" && args[1] === "enable") enabled = true;
+    if (file !== "systemctl" || args[1] !== "is-active" || !enabled) return base(file, args, opts);
+    seen.answered += 1;
+    return answer;
+  };
+  return seen;
 }
 
 describe("fix5 should-fix 1: when the rollback can't finish, unitState comes from systemd", () => {
@@ -559,8 +568,9 @@ describe("fix5 should-fix 1: when the rollback can't finish, unitState comes fro
             fs.chmodSync(unitDir, 0o500);
             return true;
           });
-          finalIsActive(h, answer);
+          const final = finalIsActive(h, answer);
           const r = await startMission(repo, "m", h.deps);
+          expect(final.answered).toBe(1);
           expect(r.code).toBe(2);
           expect(r.unitState).toBe(state);
           expect(fs.readFileSync(unitPath, "utf8")).not.toBe(old);
