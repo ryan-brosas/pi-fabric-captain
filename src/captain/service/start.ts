@@ -109,7 +109,7 @@ function pinTools(root: string, names: readonly string[], deps: StartDeps, extra
   return { pins: [...extra, ...pins], refusals };
 }
 
-/** Every read-only rule. Writes nothing; runs nothing from inside the repo. */
+/** Every read-only rule. Writes nothing; from inside the repo runs only the repo's own gdp-wired `--version` probe. */
 function preflight(root: string, mission: MissionRecord, slices: SliceRecord[], deps: StartDeps) {
   const refusals = checkMission(root, mission, slices, deps.platform);
   if (deps.platform !== "linux") return { refusals };
