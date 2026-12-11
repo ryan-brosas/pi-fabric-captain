@@ -76,6 +76,10 @@ export interface Snapshot {
    * become final. With no source, nothing is pending and no worker is marked final.
    */
   tokensReadOk?: boolean;
+  /** Sources whose read failed this step (4.3). */
+  tokenErrors?: readonly { source: string }[];
+  /** Failed token reads in a row since each settled worker settled, by worker id (4.3). */
+  tokenFailures?: Record<string, number>;
 }
 
 /**
@@ -121,7 +125,16 @@ export type Effect =
   /** Acts on a builder result that has nothing left to do: its slice is no longer in progress. */
   | { kind: "discard"; sliceId: string; workerId: string; reason: string }
   /** Raises a worker's charged totals to these; the runner adds the difference to the mission's spend. */
-  | { kind: "meter"; sliceId: string; workerId: string; seconds: number; tokens: number; final?: true }
+  | {
+      kind: "meter";
+      sliceId: string;
+      workerId: string;
+      seconds: number;
+      tokens: number;
+      final?: true;
+      /** The settled worker's token reads failed this many times in a row. */
+      failedReads?: number;
+    }
   /** Pauses the active mission: no worker starts until it resumes. */
   | { kind: "pause"; cause: PauseCause; reason: string };
 

@@ -7,6 +7,7 @@ import { LENS_TEMPLATES } from "../risk.js";
 import type { CaptainStore } from "../store.js";
 import type { MissionRecord, Role, SliceRecord } from "../types.js";
 import { decide, followUp } from "./decide.js";
+import { TOKEN_READ_FAILURE_LIMIT } from "./meter.js";
 import { readTokens, type TokenReadError, type TokenSource } from "./tokens.js";
 import type { AppliedEffect, Effect, EffectResult, Snapshot, WorkerHost } from "./types.js";
 
@@ -262,7 +263,15 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
       return consume(ctx, effect.workerId, () => ({ ok: true }));
     case "meter": {
       const { seconds, tokens } = effect;
-      const added = store.meter.charge(slug, effect.workerId, { seconds, tokens }, ctx.now(), effect.final);
+      const totals = { seconds, tokens };
+      const added = store.meter.charge(
+        slug,
+        effect.workerId,
+        totals,
+        ctx.now(),
+        effect.final,
+        effect.failedReads,
+      );
       return { ok: true, addedSeconds: added.seconds, addedTokens: added.tokens };
     }
     case "pause":
@@ -287,7 +296,11 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
   const settled = store.listUnappliedWorkers(slug);
   const sources = options.tokenSources ?? [];
   // With no token source there is nothing to read again, so settled workers are never pending.
-  const pending = sources.length > 0 ? store.meter.tokensPending(slug) : [];
+  const failures = sources.length > 0 ? store.meter.tokenFailures(slug) : {};
+  // Past the failure limit a worker is read again only once its mission is active: resumed by hand.
+  const pending = (sources.length > 0 ? store.meter.tokensPending(slug) : []).filter(
+    (w) => mission.status === "active" || (failures[w.id] ?? 0) < TOKEN_READ_FAILURE_LIMIT,
+  );
   const observeAt = performance.now();
   const observations = await options.host.observe(workers);
   const tokens = await readTokens(sources, [...workers, ...pending], options.tokenReadTimeoutMs);
@@ -305,6 +318,8 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     usage: tokens.usage,
     pending,
     tokensReadOk: sources.length > 0 && tokens.errors.length === 0,
+    tokenErrors: tokens.errors,
+    tokenFailures: failures,
   };
   const step = store.nextStep(slug);
   const trace = tracePath(mission);

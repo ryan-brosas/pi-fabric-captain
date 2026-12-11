@@ -373,7 +373,8 @@ describe("Captain caps metering (4.3a)", () => {
         name: "slow",
         read(ws, signal) {
           // A hung read that honors its signal, as `TokenSource` requires.
-          if (hang) return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+          if (hang)
+            return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
           return Promise.resolve(new Map(ws.map((w) => [w.id, 300])));
         },
       };
@@ -435,6 +436,96 @@ describe("Captain caps metering (4.3a)", () => {
     expect(calls).toBe(2);
     expect(after.errors).toEqual([{ source: "stuck", error: "read timed out after 20 ms" }]);
   });
+
+  test(
+    "S2 fix2: a token source that always fails pauses the mission after 5 failed reads of a settled worker, starts nothing, and stops reading it until resumed",
+    withRepo(async (_repo, store) => {
+      let t = 1_000_000;
+      store.initMission({ slug: "m", goal: "m" });
+      addSlices(store, "m", 1);
+      const host = new ClockHost(
+        () => t,
+        () => 30_000,
+      );
+      const reads: string[][] = [];
+      const source: TokenSource = {
+        name: "ledger",
+        async read(ws) {
+          reads.push(ws.map((w) => w.id));
+          throw new Error("ledger down");
+        },
+      };
+      const opts = { host, ...fast, now: () => t, tokenSources: [source] };
+      await runStep(store, "m", opts);
+      const id = host.started[0]?.id ?? "";
+      t += 40_000;
+      const steps = [];
+      for (let i = 0; i < 5; i += 1) {
+        expect(store.getMission("m")?.status).toBe("active");
+        steps.push(await runStep(store, "m", opts)); // the settling read, then 4 re-reads: all fail
+        t += 1_000;
+      }
+      expect(store.getMission("m")?.status).toBe("paused");
+      const reason = `token source ledger failed 5 times for worker ${id}; caps can't be enforced`;
+      expect(store.meter.lastPause("m")).toMatchObject({ cause: "caps", reason });
+      expect(steps.flatMap((s) => kinds(s)).filter((k) => k === "startWorker")).toEqual([]);
+      expect(host.started.map((s) => s.id)).toEqual([id]);
+      reads.length = 0;
+      const after = await runStep(store, "m", opts);
+      expect(reads).toEqual([]);
+      expect(kinds(after)).not.toContain("startWorker");
+      // Resuming by hand (4.3b's card; no store call yet) reads it once more; another failure pauses again.
+      (store as unknown as { db: import("node:sqlite").DatabaseSync }).db
+        .prepare("UPDATE missions SET status = 'active' WHERE slug = 'm'")
+        .run();
+      t += 1_000;
+      await runStep(store, "m", opts);
+      expect(reads).toEqual([[id]]);
+      expect(store.getMission("m")?.status).toBe("paused");
+      expect(store.meter.lastPause("m")?.reason).toContain("failed 6 times");
+      expect(store.getMission("m")?.spend.tokens).toBe(0);
+    }),
+  );
+
+  test(
+    "S2 fix2: a token source that fails 4 times after a worker settles, then succeeds, charges once and does not pause",
+    withRepo(async (_repo, store) => {
+      let t = 1_000_000;
+      store.initMission({ slug: "m", goal: "m" });
+      addSlices(store, "m", 1);
+      const host = new ClockHost(
+        () => t,
+        () => 30_000,
+      );
+      let failures = 0;
+      let down = false;
+      const source: TokenSource = {
+        name: "ledger",
+        async read(ws) {
+          if (down && failures < 4) {
+            failures += 1;
+            throw new Error("ledger down");
+          }
+          return new Map(ws.map((w) => [w.id, 500]));
+        },
+      };
+      const opts = { host, ...fast, now: () => t, tokenSources: [source] };
+      await runStep(store, "m", opts);
+      t += 40_000;
+      down = true;
+      const settling = await runStep(store, "m", opts);
+      expect(settling.tokenErrors).toHaveLength(1);
+      for (let i = 0; i < 4; i += 1) {
+        t += 1_000;
+        await runStep(store, "m", opts);
+      }
+      expect(failures).toBe(4);
+      expect(store.getMission("m")?.spend.tokens).toBe(500);
+      expect(store.getMission("m")?.status).toBe("active");
+      expect(store.meter.lastPause("m")).toBeNull();
+      expect(store.meter.tokensPending("m")).toEqual([]);
+    }),
+  );
 
   test("security nit: token error text is cut to TOKEN_ERROR_MAX before it is returned or stored", async () => {
     const long = `/home/secret/${"x".repeat(5_000)}`;

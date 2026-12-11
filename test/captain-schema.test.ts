@@ -13,6 +13,7 @@ import { SCHEMA_VERSION } from "../src/captain/store-schema.js";
  */
 const SCHEMA_HASHES: Record<number, string> = {
   3: "f711c7ad5ee72ec883da77aec59e4d263177904b2482fb8ab5bf6bee3c27fb64",
+  4: "c816f6f8a2767afac8c0c8f531c53f5cc8b7a02ff08c877a7a85b703aed586d6",
 };
 
 function withTemp<T>(fn: (repo: string) => T): T {
@@ -67,7 +68,7 @@ describe("Captain schema version guard", () => {
       v2.exec("DROP TABLE worker_meter; DROP TABLE mission_pauses; PRAGMA user_version = 2");
       v2.close();
       expect(() => new CaptainStore(repo)).toThrow(
-        `${dbPath} has schema version 2, not 3. Captain v0.2 can't open it, and nothing migrates. Move it aside to start fresh.`,
+        `${dbPath} has schema version 2, not ${SCHEMA_VERSION}. Captain v0.2 can't open it, and nothing migrates. Move it aside to start fresh.`,
       );
     });
   });

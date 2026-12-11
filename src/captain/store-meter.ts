@@ -5,7 +5,8 @@ import type { Spend, WorkerRecord } from "./types.js";
 /**
  * Tables for 4.3 metering. `createSchema` runs this on a new database only, so any change here bumps
  * `SCHEMA_VERSION` (nothing migrates while v0.2 is a pre-release). `tokens_final`: a token read
- * succeeded after the worker settled, so its tokens are fully charged.
+ * succeeded after the worker settled, so its tokens are fully charged. `token_failures`: token reads in a
+ * row that failed since the worker settled (see `TOKEN_READ_FAILURE_LIMIT`).
  */
 export const METER_SCHEMA = `
     CREATE TABLE worker_meter (
@@ -14,6 +15,7 @@ export const METER_SCHEMA = `
       seconds INTEGER NOT NULL DEFAULT 0,
       tokens INTEGER NOT NULL DEFAULT 0,
       tokens_final INTEGER NOT NULL DEFAULT 0,
+      token_failures INTEGER NOT NULL DEFAULT 0,
       metered_at INTEGER NOT NULL
     );
     CREATE INDEX worker_meter_mission ON worker_meter (mission_slug);
@@ -75,6 +77,16 @@ export class MeterTable {
     );
   }
 
+  /** Failed token reads in a row since each settled worker settled, by worker id. Absent: none. */
+  tokenFailures(missionSlug: string): Record<string, number> {
+    const rows = this.db
+      .prepare(
+        "SELECT worker_id, token_failures FROM worker_meter WHERE mission_slug = ? AND token_failures > 0",
+      )
+      .all(missionSlug) as { worker_id: string; token_failures: number }[];
+    return Object.fromEntries(rows.map((r) => [r.worker_id, Number(r.token_failures)]));
+  }
+
   /**
    * Settled workers whose tokens are not fully charged: no token read has succeeded since they
    * settled. A step reads their tokens again until one does.
@@ -94,11 +106,18 @@ export class MeterTable {
    * Raises a worker's charged totals to `totals`, adds the difference to the mission's spend in the
    * same transaction, and returns what that adds. A total below what is already charged adds nothing,
    * so charging the same totals twice adds them once. `final`: the tokens read was after the worker
-   * settled, so it leaves `tokensPending`.
+   * settled, so it leaves `tokensPending`. `failedReads`: the worker's failed reads in a row since it settled.
    */
-  charge(missionSlug: string, workerId: string, totals: Charged, at: number, final = false): Charged {
+  charge(
+    missionSlug: string,
+    workerId: string,
+    totals: Charged,
+    at: number,
+    final = false,
+    failedReads = 0,
+  ): Charged {
     return this.store.transaction(() => {
-      const added = this.raise(missionSlug, workerId, totals, at, final);
+      const added = this.raise(missionSlug, workerId, totals, at, final, failedReads);
       if (added.seconds > 0 || added.tokens > 0) {
         this.store.addSpend(missionSlug, { workerSeconds: added.seconds, tokens: added.tokens });
       }
@@ -106,7 +125,14 @@ export class MeterTable {
     });
   }
 
-  private raise(missionSlug: string, workerId: string, totals: Charged, at: number, final: boolean): Charged {
+  private raise(
+    missionSlug: string,
+    workerId: string,
+    totals: Charged,
+    at: number,
+    final: boolean,
+    failedReads: number,
+  ): Charged {
     const seconds = this.wholeNumber("meter.seconds", totals.seconds);
     const tokens = this.wholeNumber("meter.tokens", totals.tokens);
     const row = this.db
@@ -119,15 +145,24 @@ export class MeterTable {
     };
     this.db
       .prepare(
-        `INSERT INTO worker_meter (worker_id, mission_slug, seconds, tokens, tokens_final, metered_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO worker_meter (worker_id, mission_slug, seconds, tokens, tokens_final, token_failures, metered_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(worker_id) DO UPDATE SET
            seconds = max(seconds, excluded.seconds),
            tokens = max(tokens, excluded.tokens),
            tokens_final = max(tokens_final, excluded.tokens_final),
+           token_failures = max(token_failures, excluded.token_failures),
            metered_at = excluded.metered_at`,
       )
-      .run(workerId, missionSlug, seconds, tokens, final ? 1 : 0, this.wholeNumber("meter.at", at));
+      .run(
+        workerId,
+        missionSlug,
+        seconds,
+        tokens,
+        final ? 1 : 0,
+        this.wholeNumber("meter.failedReads", failedReads),
+        this.wholeNumber("meter.at", at),
+      );
     return added;
   }
 

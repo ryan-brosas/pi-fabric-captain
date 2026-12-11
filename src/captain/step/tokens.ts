@@ -73,9 +73,7 @@ export async function readTokens(
   const usage: Record<string, number> = {};
   const errors: TokenReadError[] = [];
   if (workers.length === 0) return { usage, errors };
-  const reads = await Promise.allSettled(
-    sources.map((s) => readOnce(s, workers, timeoutMs)),
-  );
+  const reads = await Promise.allSettled(sources.map((s) => readOnce(s, workers, timeoutMs)));
   const fail = (source: string, error: string) =>
     errors.push({ source, error: error.slice(0, TOKEN_ERROR_MAX) });
   reads.forEach((r, i) => {
