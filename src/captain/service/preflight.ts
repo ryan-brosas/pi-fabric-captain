@@ -92,12 +92,13 @@ const triple = (m: RegExpExecArray): number[] => [1, 2, 3].map((i) => Number(m[i
  */
 export function checkNode(versionText: string, packageJson: string): Refusal[] {
   const refuse = (reason: string): Refusal[] => [{ rule: "old-node", reason }];
+  const unreadable = (reason: string): Refusal[] => [{ rule: "node-range-unreadable", reason }];
   let range: unknown;
   try {
     range = (JSON.parse(fs.readFileSync(packageJson, "utf8")) as { engines?: { node?: unknown } })?.engines
       ?.node;
   } catch (e) {
-    return refuse(
+    return unreadable(
       `could not read engines.node from ${packageJson}: ${e instanceof Error ? e.message : String(e)}`,
     );
   }
@@ -105,7 +106,7 @@ export function checkNode(versionText: string, packageJson: string): Refusal[] {
   const text = typeof range === "string" ? range.trim() : null;
   const want = text === null ? null : /^\s*>=\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?\s*$/.exec(text);
   if (!want)
-    return refuse(`${packageJson} asks for node ${JSON.stringify(range)}, a range start can't check`);
+    return unreadable(`${packageJson} asks for node ${JSON.stringify(range)}, a range start can't check`);
   const got = /^v?(\d+)\.(\d+)\.(\d+)/.exec(versionText.trim());
   if (!got) return refuse(`the unit's node printed "${versionText.trim()}", not a version`);
   const [a, b] = [triple(got), triple(want)];

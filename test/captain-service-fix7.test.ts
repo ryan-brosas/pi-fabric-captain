@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { CommandResult } from "../src/captain/service/exec.js";
+import { checkNode } from "../src/captain/service/preflight.js";
 import { startMission } from "../src/captain/service/start.js";
 import {
   type Harness,
@@ -29,6 +32,29 @@ function autoRestarting(h: Harness, fail: (verb: string) => boolean): string[] {
   };
   return log;
 }
+
+describe("fix7 nit 4: an engines.node range start can't read has its own rule", () => {
+  test("^24, >=24 <26, 24.x and a broken package.json are node-range-unreadable, not old-node", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-node-"));
+    const pkg = path.join(tmp, "package.json");
+    try {
+      for (const range of ["^24", ">=24 <26", "24.x", 24]) {
+        fs.writeFileSync(pkg, JSON.stringify({ engines: { node: range } }));
+        const r = checkNode("v25.1.0", pkg);
+        expect(r.map((x) => x.rule)).toEqual(["node-range-unreadable"]);
+        expect(r[0]?.reason).toContain("a range start can't check");
+      }
+      fs.writeFileSync(pkg, "{ not json");
+      const broken = checkNode("v25.1.0", pkg);
+      expect(broken.map((x) => x.rule)).toEqual(["node-range-unreadable"]);
+      expect(broken[0]?.reason).toContain(`could not read engines.node from ${pkg}`);
+      fs.writeFileSync(pkg, JSON.stringify({ engines: { node: ">=24" } }));
+      expect(checkNode("v23.0.0", pkg).map((x) => x.rule)).toEqual(["old-node"]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("fix7 nit 1: the one-unit guard when is-active exits neither 0 nor 3", () => {
   for (const [label, answer, line] of [

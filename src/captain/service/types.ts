@@ -7,6 +7,7 @@ export type PreflightRule =
   | "not-linux"
   | "old-git"
   | "old-node"
+  | "node-range-unreadable"
   | "tool-missing"
   | "tool-fails"
   | "unit-code-in-repo"
