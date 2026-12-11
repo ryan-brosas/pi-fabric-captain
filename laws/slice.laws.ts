@@ -23,9 +23,10 @@ type Flaw =
   | "drop-keeps-law-card"
   | "approve-any-patch"
   | "revert-to-pending"
-  | "end-keeps-blocked"
+  | "end-drops-nothing"
   | "end-keeps-card"
   | "end-drops-merged"
+  | "end-leaves-live"
   | "steps-after-end";
 
 const build = (flaw: Flaw) =>
@@ -73,7 +74,7 @@ const build = (flaw: Flaw) =>
       const end = on("end");
       const kept =
         flaw === "end-drops-merged" ? status.is("split") : status.is("merged").or(status.is("split"));
-      const ends = flaw === "end-keeps-blocked" ? no : end.and(kept.not());
+      const ends = flaw === "end-drops-nothing" ? no : end.and(kept.not());
       const next = when(
         dispatch,
         "active",
@@ -115,7 +116,7 @@ const build = (flaw: Flaw) =>
           choose(escalate.or(revert, end), no, choose(clearsLawCard, no, lawCard)),
         ),
         retries: when(retry, retries.plus(1), when(resume, 0, retries)),
-        ended: ended.or(end),
+        ended: flaw === "end-leaves-live" ? ended : ended.or(end),
       };
     });
 
@@ -135,14 +136,18 @@ export const mutants = [
     rule: build("revert-to-pending"),
     refutedBy: "a merged slice leaves merged only by a revert, which blocks it",
   },
-  { rule: build("end-keeps-blocked"), refutedBy: "a blocked slice always has an open Accept Card" },
+  { rule: build("end-drops-nothing"), refutedBy: "a blocked slice always has an open Accept Card" },
   {
     rule: build("end-keeps-card"),
-    refutedBy: "ending a mission drops every slice not merged or split, and closes its card",
+    refutedBy: "ending a mission marks it ended, drops every slice not merged or split, and closes its card",
   },
   {
     rule: build("end-drops-merged"),
-    refutedBy: "ending a mission drops every slice not merged or split, and closes its card",
+    refutedBy: "ending a mission marks it ended, drops every slice not merged or split, and closes its card",
+  },
+  {
+    rule: build("end-leaves-live"),
+    refutedBy: "ending a mission marks it ended, drops every slice not merged or split, and closes its card",
   },
   { rule: build("steps-after-end"), refutedBy: "an ended mission stays ended and its slices never change" },
 ];
@@ -180,7 +185,7 @@ export const lawsOf = (r: typeof real) => ({
         .implies(before.event.is("revert").and(after.status.is("blocked"))),
     ),
     r.stepLaw(
-      "ending a mission drops every slice not merged or split, and closes its card",
+      "ending a mission marks it ended, drops every slice not merged or split, and closes its card",
       (before, after) => {
         const kept = before.status.is("merged").or(before.status.is("split"));
         return before.event
@@ -190,6 +195,7 @@ export const lawsOf = (r: typeof real) => ({
             after.card
               .not()
               .and(
+                after.ended,
                 after.lawCard.not(),
                 kept.implies(after.status.eq(before.status)),
                 kept.not().implies(after.status.is("dropped")),
