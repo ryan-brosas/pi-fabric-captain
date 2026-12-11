@@ -488,6 +488,8 @@ describe("Captain step: failed checks block", () => {
       const merge = results.flatMap((r) => r.applied).find((x) => x.effect.kind === "merge");
       expect(merge?.result.ok).toBe(false);
       expect(git(repo, ["rev-parse", "captain/m/integration"])).toBe(git(repo, ["rev-parse", "main"]));
+      // The release cleared its merge in flight, so no later step found one to settle.
+      expect(results.flatMap((r) => r.merges)).toEqual([]);
     }),
   );
 });

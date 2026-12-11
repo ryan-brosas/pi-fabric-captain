@@ -206,6 +206,12 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
       onStep: (r) => {
         for (const e of r.tokenErrors) out(`step ${r.step} tokens - ${e.source} refused: ${e.error}`);
         for (const id of r.leasesLost) out(`step ${r.step} slots - lease lost for worker ${id}: stopping it`);
+        for (const m of r.merges) {
+          if (m.outcome === "left")
+            err(`step ${r.step} MERGE LEFT - slice ${m.sliceId}'s unrecorded merge stays: ${m.reason}`);
+          else if (m.outcome === "undone")
+            out(`step ${r.step} merge - undid slice ${m.sliceId}'s unrecorded merge`);
+        }
         for (const a of r.applied) out(formatEffect(r.step, a));
       },
     });

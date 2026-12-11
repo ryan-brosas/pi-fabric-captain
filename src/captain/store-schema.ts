@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { LENSES } from "./kernel.js";
+import { MERGE_SCHEMA } from "./store-merges.js";
 import { METER_SCHEMA } from "./store-meter.js";
 import type {
   DecisionCard,
@@ -214,6 +215,7 @@ function createSchema(db: DatabaseSync): void {
       FOREIGN KEY (mission_slug, slice_id) REFERENCES slices (mission_slug, id) ON DELETE CASCADE
     );
 
+    ${MERGE_SCHEMA}
     ${METER_SCHEMA}
     CREATE TABLE events (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,

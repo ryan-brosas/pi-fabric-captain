@@ -8,6 +8,7 @@ import { LENSES } from "./kernel.js";
 import { doneSliceIds, findScopeConflicts } from "./scope.js";
 import { CardTable, type NoteInput } from "./store-cards.js";
 import { FailureTable } from "./store-failures.js";
+import { MergeTable } from "./store-merges.js";
 import { MeterTable } from "./store-meter.js";
 import { type RebaseEnd, RebaseTable } from "./store-rebases.js";
 import {
@@ -76,6 +77,7 @@ export class CaptainStore {
   private readonly rebases: RebaseTable;
   /** Accept Cards (ADR 0007). Wrap writes in `transaction`, then `writeSnapshot`. */
   readonly cards: CardTable;
+  readonly merges: MergeTable; // merges started and not yet recorded
 
   constructor(repoRoot: string, dbFileName = "captain.sqlite") {
     this.repoRoot = path.resolve(repoRoot);
@@ -99,6 +101,7 @@ export class CaptainStore {
       wholeNumber,
     );
     this.cards = new CardTable(this.db, this.recordEvent.bind(this));
+    this.merges = new MergeTable(this.db, this.recordEvent.bind(this), (fn) => this.transaction(fn));
     this.failures = new FailureTable(this.db, this.recordEvent.bind(this), wholeNumber, {
       transaction: (fn) => this.transaction(fn),
       addSpend: (slug, spend) => this.addSpend(slug, spend),
@@ -475,6 +478,7 @@ export class CaptainStore {
         )
         .run(nextStatus, reason, Date.now(), missionSlug, sliceId);
       this.recordEvent(missionSlug, "slice.released", { reason, nextStatus }, sliceId);
+      this.merges.clear(missionSlug, sliceId);
       // A blocked slice always has an open card: opened in the same transaction, so no crash separates them.
       if (nextStatus === "blocked" || nextStatus === "reverted") {
         this.cards.openForSlice(missionSlug, sliceId, { trigger: "unknown", reason }, Date.now());
@@ -497,6 +501,7 @@ export class CaptainStore {
         )
         .run(mergeSha, Date.now(), missionSlug, sliceId);
       this.recordEvent(missionSlug, "slice.integrated", { mergeSha }, sliceId);
+      this.merges.clear(missionSlug, sliceId);
     });
     this.writeSnapshot(missionSlug);
     const updated = this.getSlice(missionSlug, sliceId);

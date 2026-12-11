@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { buildHerdrTaskPrompt } from "../../herdr/settlement.js";
+import { type MergeRecovery, recoverMerges } from "../git-merge-undo.js";
 import { integrationHead } from "../git-rebase.js";
 import { integrateSlice, prepareSliceWorktree, verifySlice } from "../git-refinery.js";
 import type { Notifier } from "../notify.js";
@@ -75,6 +76,8 @@ export interface StepResult {
    * unleased, over the machine cap. Each is recorded as a `slot.lost` event and stopped this step.
    */
   leasesLost: string[];
+  /** Merges a crashed step started and never recorded, settled before deciding; `left` ones stay on the branch. */
+  merges: MergeRecovery[];
 }
 
 export interface MissionRunOptions extends StepOptions {
@@ -391,6 +394,8 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
   const answered = store.getMission(slug) ? applyAnswers(store, slug, now) : [];
   const mission = store.getMission(slug);
   if (!mission) throw new Error(`Unknown mission: ${slug}`);
+  // After End too: a dropped slice's unrecorded merge must not stay on the integration branch.
+  const merges = recoverMerges(store, slug, now());
   const workers = store.listUnsettledWorkers(slug);
   // Every lease of a live worker beats; this mission's other worker leases are freed. A busy pool skips it.
   const synced = options.slots?.sync(
@@ -514,6 +519,7 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     tokenErrors: tokens.errors,
     slotWaits: applied.filter((a) => !a.result.ok && a.result.waiting === SLOT_WAIT).length,
     leasesLost,
+    merges,
   };
 }
 

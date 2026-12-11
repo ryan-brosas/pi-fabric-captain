@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { SliceFrozenError } from "./frozen.js";
 import { unsafeBelow } from "./fs-paths.js";
+import { type MergeUndo, undoMerge } from "./git-merge-undo.js";
 import { LENSES, mayMerge, mayWrite, mergeTarget, type RefKind } from "./kernel.js";
 import { classifyRisk } from "./risk.js";
 import { fileList } from "./step/rebase.js";
@@ -431,6 +432,13 @@ export function classifyMergeTree(
   return { files: [...new Set(names.filter(Boolean))] };
 }
 
+/** How a post-merge revert ended, for the slice's reason. */
+function revertText(undo: MergeUndo, mergeSha: string): string {
+  if (undo.outcome === "undone") return `auto-reverted ${mergeSha}`;
+  if (undo.outcome === "nothing") return "the merge added no commit, so nothing was reverted";
+  return `merge ${mergeSha} left on the branch: ${undo.reason}`;
+}
+
 export function integrateSlice(
   store: CaptainStore,
   slug: string,
@@ -502,6 +510,21 @@ export function integrateSlice(
     };
   }
 
+  // Recorded before the merge, in a transaction that refuses a dropped slice or an ended mission, so a crash
+  // anywhere up to the record or release leaves a row the next step undoes (recoverMerges).
+  const inFlight = {
+    missionSlug: slug,
+    sliceId,
+    preHead: git(mission.integrationDir, ["rev-parse", "HEAD"]),
+    sliceHead: liveHead,
+    startedAt: Date.now(),
+  };
+  try {
+    store.merges.begin(slug, sliceId, inFlight.preHead, liveHead, inFlight.startedAt);
+  } catch (err) {
+    if (!(err instanceof SliceFrozenError)) throw err;
+    return refuse(err.message);
+  }
   const mergeRes = tryGit(mission.integrationDir, [
     "merge",
     "--no-ff",
@@ -511,6 +534,7 @@ export function integrateSlice(
   ]);
   if (!mergeRes.ok) {
     tryGit(mission.integrationDir, ["merge", "--abort"]);
+    store.merges.clear(slug, sliceId);
     return {
       ok: false,
       reverted: false,
@@ -531,12 +555,15 @@ export function integrateSlice(
     const receipt = runShellReceipt(mission.integrationDir, cmd, logPath);
     postMergeReceipts.push(receipt);
     if (receipt.exitCode !== 0) {
-      git(mission.integrationDir, ["reset", "--hard", "HEAD~1"]);
-      store.releaseSlice(slug, sliceId, `Post-merge check failed (${cmd}); auto-reverted HEAD~1`, "reverted");
+      // Only this slice's own merge commit is undone: an "Already up to date" merge made none.
+      const undo = undoMerge(mission, inFlight);
+      if (undo.outcome === "left") store.merges.settle(inFlight, undo, Date.now());
+      const what = revertText(undo, mergeSha);
+      store.releaseSlice(slug, sliceId, `Post-merge check failed (${cmd}); ${what}`, "reverted");
       return {
         ok: false,
         reverted: true,
-        reason: `Post-merge check failed (${cmd}); auto-reverted ${mergeSha}`,
+        reason: `Post-merge check failed (${cmd}); ${what}`,
         postMergeReceipts,
       };
     }
@@ -548,9 +575,15 @@ export function integrateSlice(
     store.markSliceIntegrated(slug, sliceId, mergeSha);
   } catch (err) {
     if (!(err instanceof SliceFrozenError)) throw err;
-    const undone = git(mission.integrationDir, ["rev-parse", "HEAD"]) === mergeSha;
-    if (undone) git(mission.integrationDir, ["reset", "--hard", "HEAD~1"]);
-    return refuse(`${err.message}; merge ${mergeSha} ${undone ? "undone" : "left: the head moved on"}`);
+    const undo = undoMerge(mission, inFlight);
+    store.merges.settle(inFlight, undo, Date.now());
+    const what =
+      undo.outcome === "left"
+        ? `left: ${undo.reason}`
+        : undo.outcome === "undone"
+          ? "undone"
+          : "made no commit";
+    return refuse(`${err.message}; merge ${mergeSha} ${what}`);
   }
 
   if (options?.cleanup !== false) {
