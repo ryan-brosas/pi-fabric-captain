@@ -43,8 +43,12 @@ export function readWriter(pid: number, proc = "/proc"): MergeWriter {
 
 /**
  * Whether `w` still runs on this boot: same boot id, the pid exists, same start time. This process counts as
- * gone: it runs one step at a time (runMission awaits each), so a row it wrote outlives `integrateSlice` only
- * when that call threw. Any /proc read that fails, other than a missing pid, is `unknown`.
+ * gone: `integrateSlice` is synchronous from `merges.begin` to the record or release (every git and
+ * post-merge check call is spawnSync or execFileSync), so no other code in this process runs while its row
+ * is live, and a row it wrote outlives that call only when the call threw. If the post-merge checks ever
+ * become async (say, so the heartbeat can beat during long checks), this rule must change to "alive while
+ * this process has a step of that mission in progress". Any /proc read that fails, other than a missing
+ * pid, is `unknown`.
  */
 export function writerState(w: MergeWriter, proc = "/proc", self = process.pid): WriterState {
   let boot: string;

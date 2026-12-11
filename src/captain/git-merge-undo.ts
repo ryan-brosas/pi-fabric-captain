@@ -102,7 +102,7 @@ export function releaseLostMerge(
   const held = undo.outcome === "left";
   const reason = held
     ? `${why}; the merge was not recorded and may stay on the branch: ${undo.reason}`
-    : `${why}; the merge was not recorded and the integration branch no longer holds it, so it merges again`;
+    : `${why}; the merge was not recorded and the integration branch holds none of it, so it waits for a retry to merge it again`;
   const released = store.releaseSlice(mission.slug, row.sliceId, reason, held ? "blocked" : "completed");
   if (held || !released.ok) store.merges.settle(row, undo, Date.now());
   return released.ok ? reason : `${reason}; ${released.reason}`;

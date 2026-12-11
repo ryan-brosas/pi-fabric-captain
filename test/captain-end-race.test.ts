@@ -476,11 +476,15 @@ describe("one run never undoes another run's live merge (re-check 3 must-fix)", 
         applied.push(...(await runStep(store, "m", options)).applied);
       const merge = resultOf(applied, "merge");
       expect(merge).toMatchObject({ ok: false });
-      expect(merge && !merge.ok ? merge.reason : "").toContain("the integration branch no longer holds it");
+      expect(merge && !merge.ok ? merge.reason : "").toContain("holds none of it, so it waits for a retry");
       expect(tipOf(m)).toBe(pre);
       // Released to completed, then the step's refused-merge follow-up escalates it, as for any refused merge.
       expect(store.getSlice("m", "a")?.status).toBe("blocked");
       expect(store.cards.open("m")).toHaveLength(1);
+      // The card says the slice waits for an answer, not that it merges again on its own.
+      const card = JSON.stringify(store.cards.open("m")[0]);
+      expect(card).toContain("waits for a retry to merge it again");
+      expect(card).not.toContain("merges again");
       expect(store.getSlice("m", "a")?.lastError).toMatch(/is at [0-9a-f]+, not merge [0-9a-f]+/);
       expect(store.merges.list("m")).toHaveLength(0);
       expect(git(repo, ["log", "--format=%s", m.integrationBranch])).not.toContain("integrate a");

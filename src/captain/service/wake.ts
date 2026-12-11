@@ -51,7 +51,7 @@ export function systemdWake(deps: WakeDeps = {}): Wake {
       return {
         woke: false,
         unit: name,
-        reason: `${name} drives mission ${drives ?? "(unknown)"}, not ${slug}; not started`,
+        reason: `${name} drives mission ${drives}, not ${slug}; not started`,
       };
     }
     const r = run("systemctl", ["--user", "start", name], { timeoutMs: 30_000 });
