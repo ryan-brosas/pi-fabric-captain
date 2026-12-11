@@ -29,6 +29,8 @@ export interface HerdrLocator {
 }
 
 export interface HerdrTerminalInfo {
+  /** The terminal's root program, as `hc get` reports it (after `--keep` recovery: what replaced it). */
+  argv?: string[];
   address: string;
   id: string;
   name?: string;

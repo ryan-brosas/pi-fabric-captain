@@ -68,6 +68,45 @@ function observeTerminal(
   }
 }
 
+/**
+ * Whether `hc --keep` could not resume a lost worker and opened a shell in its place. hc runs a
+ * template, and an OSC 7577 resume command, through a shell's `-c` (`["sh","-c",...]`,
+ * `["/usr/bin/bash","-ic",...]`); a recovery shell is the shell alone (`["/usr/bin/bash"]`, seen on hc
+ * 0.1.23), with no `-c`-style flag. Only a live terminal counts.
+ */
+export function isRecoveryShell(terminal: HerdrTerminalInfo | null): boolean {
+  const argv = terminal?.state === "live" ? terminal.argv : undefined;
+  if (!argv || argv.length === 0) return false;
+  return !argv.slice(1).some((a) => /^-[A-Za-z]*c[A-Za-z]*$/.test(a));
+}
+
+/**
+ * A worker whose terminal came back as a recovery shell: report.json, read again now, decides. A report
+ * the worker finished before the loss is trusted as any report is (the step then verifies git again);
+ * none means a failed attempt, which goes through retry and the judge.
+ */
+function unresumed(
+  w: WorkerRecord,
+  terminal: HerdrTerminalInfo,
+  report: HerdrReportPayload | null,
+  saysCompleted: boolean,
+): Observation {
+  if (!report) {
+    const shell = terminal.argv?.[0] ?? "a shell";
+    return settled(
+      w.id,
+      "failed",
+      null,
+      `Could not resume after a restart: hc --keep opened ${shell} in its place`,
+    );
+  }
+  const summary = report.summary ?? report.output ?? "";
+  if (report.status !== "completed") return settled(w.id, report.status, report, summary);
+  if (!saysCompleted)
+    return settled(w.id, "failed", report, 'report.json does not say "status": "completed"');
+  return settled(w.id, "completed", report, summary);
+}
+
 /** report.json text becomes the summary too: a worker that echoes its prompt there must not store its token. */
 function cleanReport(
   report: HerdrReportPayload | null,
@@ -164,6 +203,13 @@ export class HcWorkerHost implements WorkerHost {
     const read = readWorkerReport(w.reportPath, w.tokenHash);
     const token = this.tokens.get(w.id);
     const report = cleanReport(settlingReport(read), token);
+    if (terminal !== null && isRecoveryShell(terminal)) {
+      // The shell would idle forever with no status: kill it, then settle on the report alone.
+      await this.stop(w.terminal);
+      this.doneSince.delete(w.id);
+      this.tokens.delete(w.id);
+      return unresumed(w, terminal, report, read.kind === "ok" && read.saysCompleted);
+    }
     const graceElapsed = this.doneGraceElapsed(w.id, terminal, report);
     const needsScreen =
       terminal !== null &&

@@ -69,6 +69,10 @@ export function parseTerminalInfo(raw: unknown): HerdrTerminalInfo {
   const exitCode =
     typeof obj.exit_code === "number" ? obj.exit_code : typeof obj.code === "number" ? obj.code : null;
   const firstMessageSent = typeof firstMsg.sent === "boolean" ? firstMsg.sent : undefined;
+  const argv =
+    Array.isArray(obj.argv) && obj.argv.every((a) => typeof a === "string")
+      ? (obj.argv as string[])
+      : undefined;
   const firstMessageReason = typeof firstMsg.reason === "string" ? firstMsg.reason : undefined;
 
   return {
@@ -82,6 +86,7 @@ export function parseTerminalInfo(raw: unknown): HerdrTerminalInfo {
     firstMessageSent,
     firstMessageReason,
     exitCode,
+    ...(argv ? { argv } : {}),
   };
 }
 
