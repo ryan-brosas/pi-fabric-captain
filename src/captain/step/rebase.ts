@@ -84,6 +84,7 @@ const files = (r: EffectResult): string =>
  * `kernel.afterConflict` picks what a rebase leads to: reverify, or a builder, sent once per slice.
  */
 export function rebaseFollowUp(effect: Effect, result: EffectResult): Effect[] | null {
+  if (!("sliceId" in effect)) return null;
   const { sliceId } = effect;
   if (effect.kind === "merge" && !result.ok && Array.isArray(result.conflictFiles)) {
     return [{ kind: "rebase", sliceId }];
