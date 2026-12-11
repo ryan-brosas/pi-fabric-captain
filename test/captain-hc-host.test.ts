@@ -191,6 +191,34 @@ describe("hc worker host", () => {
     ]);
   });
 
+  test("a live terminal at done without report.json settles failed after the grace period", async () => {
+    const client = new FakeHerdrClient();
+    let clock = 1_000;
+    const host = new HcWorkerHost({ client, doneGraceMs: 2_500, now: () => clock });
+    const { report } = setup();
+    client.add("done", { status: "done" });
+    client.add("done-with-report", { status: "done" });
+    const ws = [
+      worker("w1", "a", "builder", null, { terminal: "done", reportPath: report("w1") }),
+      worker("w2", "a", "builder", null, {
+        terminal: "done-with-report",
+        reportPath: report("w2", { status: "completed", summary: "built" }),
+      }),
+    ];
+    const first = await host.observe(ws);
+    expect(first[0]).toEqual({ workerId: "w1", state: "running" });
+    expect(first[1]).toMatchObject({ workerId: "w2", state: "settled", outcome: "completed" });
+    clock += 2_499;
+    expect((await host.observe([ws[0] as never]))[0]).toEqual({ workerId: "w1", state: "running" });
+    clock += 1;
+    expect((await host.observe([ws[0] as never]))[0]).toMatchObject({
+      workerId: "w1",
+      state: "settled",
+      outcome: "failed",
+      summary: "Ended without report.json: screen tail",
+    });
+  });
+
   test("a failed hc call leaves that worker running for the next step", async () => {
     const { client, host, report } = setup();
     client.add("ok", { state: "exited", status: null, exitCode: 0 });

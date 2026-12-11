@@ -50,8 +50,9 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     err(`No Captain store in ${root}`);
     return 2;
   }
-  const store = new CaptainStore(root);
+  let store: CaptainStore | undefined;
   try {
+    store = new CaptainStore(root);
     if (!store.getMission(slug)) {
       err(`No mission ${slug} in ${root}`);
       return 2;
@@ -76,7 +77,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     err(`run ${slug} failed: ${e instanceof Error ? e.message : String(e)}`);
     return 2;
   } finally {
-    store.close();
+    store?.close();
   }
 }
 

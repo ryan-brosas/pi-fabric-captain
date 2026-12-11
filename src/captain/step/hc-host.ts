@@ -8,6 +8,9 @@ export interface HcWorkerHostOptions {
   client: HerdrClient;
   /** Runs workers on this `hc` machine. Default: the local core. */
   machine?: string;
+  /** How long a live terminal may sit at OSC `done` without report.json before it settles. Default 2.5 s, as in `herdr.*` runners. */
+  doneGraceMs?: number;
+  now?: () => number;
 }
 
 /** A unique, valid `hc` terminal name (1-32 of a-z 0-9 - _) for a human to find the worker by. */
@@ -45,8 +48,9 @@ function observeTerminal(
   report: HerdrReportPayload | null,
   screenTail: string,
   saysCompleted: boolean,
+  idleGraceElapsed: boolean,
 ): Observation {
-  const decision = evaluateSettlement({ terminal, report, screenTail });
+  const decision = evaluateSettlement({ terminal, report, screenTail, idleGraceElapsed });
   const summary = report?.summary ?? report?.output ?? "";
   switch (decision.kind) {
     case "continue":
@@ -56,7 +60,7 @@ function observeTerminal(
     case "fail":
       return settled(w.id, "failed", report, decision.error);
     case "finish": {
-      if (!report) return settled(w.id, "failed", null, `Exited without report.json: ${decision.output}`);
+      if (!report) return settled(w.id, "failed", null, `Ended without report.json: ${decision.output}`);
       if (report.status !== "completed") return settled(w.id, report.status, report, summary);
       if (!saysCompleted)
         return settled(w.id, "failed", report, 'report.json does not say "status": "completed"');
@@ -70,10 +74,31 @@ function observeTerminal(
 export class HcWorkerHost implements WorkerHost {
   private readonly client: HerdrClient;
   private readonly machine: string | undefined;
+  private readonly doneGraceMs: number;
+  private readonly now: () => number;
+  /** When each live worker was first seen at `done` without report.json. A restart starts the grace again. */
+  private readonly doneSince = new Map<string, number>();
 
   constructor(options: HcWorkerHostOptions) {
     this.client = options.client;
     this.machine = options.machine;
+    this.doneGraceMs = options.doneGraceMs ?? 2_500;
+    this.now = options.now ?? Date.now;
+  }
+
+  /** True once a live terminal has sat at `done` without report.json for the grace period. */
+  private doneGraceElapsed(
+    id: string,
+    terminal: HerdrTerminalInfo | null,
+    report: HerdrReportPayload | null,
+  ): boolean {
+    if (terminal?.state !== "live" || terminal.status !== "done" || report) {
+      this.doneSince.delete(id);
+      return false;
+    }
+    const since = this.doneSince.get(id) ?? this.now();
+    this.doneSince.set(id, since);
+    return this.now() - since >= this.doneGraceMs;
   }
 
   /** Starts the template in the background, kept, with the request's labels. */
@@ -114,11 +139,18 @@ export class HcWorkerHost implements WorkerHost {
     }
     const terminal = await this.client.get(w.terminal);
     const report = readHerdrReport(w.reportPath);
+    const graceElapsed = this.doneGraceElapsed(w.id, terminal, report);
     const needsScreen =
       terminal !== null &&
-      (terminal.state !== "live" || terminal.status === "blocked" || terminal.status === "error");
+      (terminal.state !== "live" ||
+        terminal.status === "blocked" ||
+        terminal.status === "error" ||
+        graceElapsed);
     const screenTail = needsScreen ? await this.client.read(w.terminal, 100).catch(() => "") : "";
-    return observeTerminal(w, terminal, report, screenTail, writtenStatus(w.reportPath) === "completed");
+    const saysCompleted = writtenStatus(w.reportPath) === "completed";
+    const obs = observeTerminal(w, terminal, report, screenTail, saysCompleted, graceElapsed);
+    if (obs.state === "settled") this.doneSince.delete(w.id);
+    return obs;
   }
 
   /** Kills that terminal only. A terminal that is gone or already ended counts as stopped. */

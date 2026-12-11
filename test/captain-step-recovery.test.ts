@@ -389,6 +389,22 @@ describe("Captain step: failed checks block", () => {
   );
 
   test(
+    "an integrated slice is never released, except by the refinery's revert (a stale step from a second run)",
+    withRepo(async (_repo, store) => {
+      oneSlice(store);
+      await runMission(store, "m", { host: new FakeHost(), ...fast, wait: async () => {} });
+      expect(store.getSlice("m", "a")?.status).toBe("integrated");
+      expect(store.releaseSlice("m", "a", "Merge refused: stale", "blocked")).toEqual({
+        ok: false,
+        reason: "Slice a is already integrated",
+      });
+      expect(store.releaseSlice("m", "a", "by hand", "pending").ok).toBe(false);
+      expect(store.getSlice("m", "a")?.status).toBe("integrated");
+      expect(store.releaseSlice("m", "a", "post-merge check failed", "reverted").ok).toBe(true);
+    }),
+  );
+
+  test(
     "a refused merge blocks the slice and leaves the integration branch where it was",
     withRepo(async (repo, store) => {
       oneSlice(store);

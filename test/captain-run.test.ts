@@ -86,6 +86,21 @@ describe("pi-fabric-captain run", () => {
   });
 });
 
+describe("pi-fabric-captain run, store errors", () => {
+  test("a store that can't be opened exits 2 with the reason", async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "captain-bad-store-"));
+    try {
+      fs.mkdirSync(path.join(repo, ".pi", "captains"), { recursive: true });
+      fs.writeFileSync(path.join(repo, ".pi", "captains", "captain.sqlite"), "not a database");
+      const errs: string[] = [];
+      expect(await main(["run", repo, "m"], { err: (l) => errs.push(l) })).toBe(2);
+      expect(errs.at(-1)).toStartWith("run m failed: ");
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("step speed", () => {
   test(
     "one step on a 20-slice mission with the fake host takes under 500 ms",

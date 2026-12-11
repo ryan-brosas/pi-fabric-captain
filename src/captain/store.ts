@@ -437,17 +437,21 @@ export class CaptainStore {
     reason: string,
     nextStatus: SliceStatus,
   ): { ok: true; slice: SliceRecord } | { ok: false; reason: string } {
-    const found = this.transaction(() => {
-      if (!this.getSlice(missionSlug, sliceId)) return false;
+    const refused = this.transaction(() => {
+      const current = this.getSlice(missionSlug, sliceId);
+      if (!current) return `Unknown slice: ${sliceId}`;
+      // A stale step (two runs at once) must not undo a merge; only the refinery's revert leaves integrated.
+      if (current.status === "integrated" && nextStatus !== "reverted")
+        return `Slice ${sliceId} is already integrated`;
       this.db
         .prepare(
           "UPDATE slices SET status = ?, last_error = ?, updated_at = ? WHERE mission_slug = ? AND id = ?",
         )
         .run(nextStatus, reason, Date.now(), missionSlug, sliceId);
       this.recordEvent(missionSlug, "slice.released", { reason, nextStatus }, sliceId);
-      return true;
+      return null;
     });
-    if (!found) return { ok: false, reason: `Unknown slice: ${sliceId}` };
+    if (refused) return { ok: false, reason: refused };
     this.writeSnapshot(missionSlug);
     const updated = this.getSlice(missionSlug, sliceId);
     if (!updated) return { ok: false, reason: "Failed to reload slice" };
