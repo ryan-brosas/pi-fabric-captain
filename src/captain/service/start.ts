@@ -19,6 +19,7 @@ import { BuildRefusal, planRelease, type Release, writeRelease } from "./release
 import { mayRun, type RollbackScope, rollback, writeUnitFile } from "./start-rollback.js";
 import {
   fixedPath,
+  notifyPins,
   PROOF_TOOLS,
   probeTools,
   REQUIRED_TOOLS,
@@ -127,10 +128,15 @@ function preflight(root: string, mission: MissionRecord, slices: SliceRecord[], 
     if (!(e instanceof BuildRefusal)) throw e;
     return { refusals: [...refusals, { rule: "bad-build" as const, reason: e.message }] };
   }
+  // Notify tools join the PATH (after the pinned tools) so a card's notification resolves in the unit; a
+  // copy inside the repo is left out rather than refused, since the notifier falls back without it.
+  const notify = notifyPins(deps.searchPath).filter(
+    (p) => checkUnitCode(root, [{ label: p.name, path: p.path }]).length === 0,
+  );
   const env: UnitEnv = {
     workingDirectory: release.dir,
     envFile: deps.paths.envFile,
-    pathEnv: fixedPath(tools.pins),
+    pathEnv: fixedPath([...tools.pins, ...notify]),
   };
   // The release folder may not exist yet, so probes run from an empty temp folder outside the repo.
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "captain-probe-"));

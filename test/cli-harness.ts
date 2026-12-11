@@ -1,5 +1,5 @@
 import os from "node:os";
-import { refuseMissionFolder } from "../src/captain/provider-control.js";
+import { refuseMissionFolder } from "../src/captain/control-guard.js";
 import { type CliDeps, main as cliMain } from "../src/cli.js";
 
 /**

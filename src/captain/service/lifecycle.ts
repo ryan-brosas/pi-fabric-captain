@@ -28,7 +28,8 @@ export function unfinishedMissions(store: CaptainStore): string[] {
     .filter((m) => m.status === "active" || m.status === "paused")
     .filter((m) => {
       const outcomes = [...sliceOutcomes(store.listSlices(m.slug)).values()];
-      return outcomes.length === 0 || outcomes.some((o) => o !== "done");
+      // A slice you dropped from a card counts as accepted, as in `missionExit`.
+      return outcomes.length === 0 || outcomes.some((o) => o !== "done" && o !== "dropped");
     })
     .map((m) => m.slug)
     .sort();
@@ -39,7 +40,8 @@ export type RunExitCode = (typeof RUN_EXIT)[keyof typeof RUN_EXIT];
 
 /**
  * Prints where one mission stands and returns its code: `merged` only when it has slices and every one
- * is done; `paused` when it is paused with work left (and why); else `blocked`, which an empty mission is too.
+ * is done or dropped from a card, or it was ended from its card; `paused` when it is paused with work left
+ * (and why); else `blocked`, which an empty mission is too.
  */
 export function missionExit(store: CaptainStore, slug: string, out: (line: string) => void): RunExitCode {
   const slices = store.listSlices(slug);
@@ -53,7 +55,13 @@ export function missionExit(store: CaptainStore, slug: string, out: (line: strin
   }
   const unmerged = slices.filter((s) => s.status !== "split" && outcome.get(s.id) !== "done");
   for (const s of unmerged) out(`${s.status} ${s.id}: ${s.lastError ?? "no reason recorded"}`);
-  if (slices.length > 0 && slices.every((s) => outcome.get(s.id) === "done")) return RUN_EXIT.merged;
+  // A slice you dropped from a card counts as accepted.
+  const accepted = (id: string) => outcome.get(id) === "done" || outcome.get(id) === "dropped";
+  if (slices.length > 0 && slices.every((s) => accepted(s.id))) return RUN_EXIT.merged;
+  if (store.getMission(slug)?.status === "aborted") {
+    out(`ended ${slug} early from its card; its branches stay`);
+    return RUN_EXIT.merged;
+  }
   if (store.getMission(slug)?.status === "paused") {
     out(`paused ${slug}: ${store.meter.lastPause(slug)?.reason ?? "no reason recorded"}`);
     return RUN_EXIT.paused;
