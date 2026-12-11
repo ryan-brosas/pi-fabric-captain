@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
-import { prepareBaseWorktree, prepareSliceWorktree, verifySlice } from "../src/captain/git-refinery.js";
+import {
+  integrateSlice,
+  prepareBaseWorktree,
+  prepareSliceWorktree,
+  verifySlice,
+} from "../src/captain/git-refinery.js";
+import { LENSES } from "../src/captain/kernel.js";
 import { lawEdits, planProofs, runProofs } from "../src/captain/proof-check.js";
 import { runCommand } from "../src/captain/service/exec.js";
 import { gdpWiredNeed } from "../src/captain/service/preflight.js";
@@ -100,6 +106,40 @@ describe("a removed or weakened law escalates as a law edit (4.6 S1)", () => {
       git(repo, ["mv", "b.ts", "c.ts"]);
       commitFile(repo, "a.py", "# gdp: law x: a <= b\n");
       expect(lawEdits(repo, base)).toEqual(["a.py", "b.ts"]);
+    }),
+  );
+});
+
+describe("integrateSlice refuses a code-law edit without an approved card (4.6 N7)", () => {
+  test(
+    "a weakened law in src/limiter.ts: verify passes and every lens passes, the merge is still refused",
+    withRepo(async (repo, store) => {
+      commitFile(repo, "src/limiter.ts", LAW + CODE);
+      const f = fakes();
+      store.initMission({ slug: "m", goal: "Backstop" });
+      prepareBaseWorktree(store, "m");
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["src/**"] });
+      expect(store.claimSlice("m", "a").ok).toBe(true);
+      const wt = prepareSliceWorktree(store, "m", "a");
+      commitFile(wt.worktreePath, "src/limiter.ts", `// gdp: law used never passes the limit: true\n${CODE}`);
+      const receipt = await verifySlice(store, "m", "a", { commands: ["true"], proof: f.options });
+      expect(receipt.passed).toBe(true);
+      expect(receipt.risk).toMatchObject({ laws: true, lawPaths: ["src/limiter.ts"] });
+      store.markSliceCompleted("m", "a");
+      for (const lens of LENSES) {
+        store.recordReview("m", "a", {
+          lens,
+          runner: lens,
+          passed: true,
+          patchId: receipt.patchId,
+          findings: "ok",
+          recordedAt: 1,
+        });
+      }
+      const r = integrateSlice(store, "m", "a", { postMergeCommands: ["true"] });
+      expect(r.ok).toBe(false);
+      expect(r.reason).toContain("Edits law files (src/limiter.ts); needs an approved law-edit card");
+      expect(git(repo, ["rev-parse", "captain/m/integration"])).toBe(git(repo, ["rev-parse", "main"]));
     }),
   );
 });
