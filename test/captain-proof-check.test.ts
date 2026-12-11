@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -40,8 +40,14 @@ interface Fakes {
   args(tool: string): string;
 }
 
+const roots: string[] = [];
+afterAll(() => {
+  for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
+});
+
 function fakes(tools: readonly string[] = ["bend", "lean", "gdp-wired"]): Fakes {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "captain-proof-"));
+  roots.push(root);
   const bin = path.join(root, "bin");
   const home = path.join(root, "home");
   fs.mkdirSync(bin);
@@ -78,7 +84,7 @@ function ctx(repo: string, f: Fakes) {
   return {
     worktree: repo,
     repoRoot: repo,
-    logPrefix: path.join(repo, "..", `${path.basename(repo)}-proof`),
+    logPrefix: path.join(f.bin, "..", "logs", "proof"),
     options: f.options,
   };
 }
