@@ -2,11 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { pauseFromPi, piActor, resumeFromPi } from "../captain/provider-control.js";
+import { formatSpend } from "../captain/caps.js";
+import { controlRoot, pauseFromPi, piActor, resumeFromPi, wakeFor } from "../captain/provider-control.js";
 import { startFromPi } from "../captain/service/pi-start.js";
 import type { StartDeps } from "../captain/service/start.js";
+import type { Wake } from "../captain/service/wake.js";
 import { CaptainStore } from "../captain/store.js";
-import type { MissionRecord } from "../captain/types.js";
 import { CliHerdrClient } from "../herdr/hc-client.js";
 import {
   discoverHerdrTemplates,
@@ -17,16 +18,7 @@ import {
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const STARTER_TEMPLATES_DIR = path.resolve(MODULE_DIR, "../../templates");
 
-/** Spend against caps, for example `tokens 1200/50000, minutes 3/120, dollars 0.00/off`. */
-export function formatSpend({ caps, spend }: MissionRecord): string {
-  const cap = (n: number | null, show: (v: number) => string = String) => (n === null ? "off" : show(n));
-  const dollars = (cents: number) => (cents / 100).toFixed(2);
-  return [
-    `tokens ${spend.tokens}/${cap(caps.tokens)}`,
-    `minutes ${Math.floor(spend.workerSeconds / 60)}/${cap(caps.minutes)}`,
-    `dollars ${dollars(spend.dollarCents)}/${cap(caps.dollarCents, dollars)}`,
-  ].join(", ");
-}
+export { formatSpend } from "../captain/caps.js";
 
 function formatMissionSummary(repoRoot: string, slug?: string): string {
   const dbPath = path.join(repoRoot, ".pi", "captains", "captain.sqlite");
@@ -46,14 +38,15 @@ function formatMissionSummary(repoRoot: string, slug?: string): string {
       const slices = store.listSlices(m.slug);
       const openDecisions = store.listDecisions(m.slug).filter((d) => d.status === "open");
       lines.push(
-        `[${m.status}] ${m.slug} — ${m.goal} (${formatSpend(m)}, open decisions ${openDecisions.length})`,
+        `[${m.status}] ${m.slug} — ${m.goal} (${formatSpend(m)}, open cards ${openDecisions.length})`,
       );
       for (const s of slices) {
         const seat = s.terminalAddress ? `${s.seatRunner} @ ${s.terminalAddress}` : s.seatRunner;
         lines.push(`  - ${s.id} [${s.status}] ${s.title} (${seat})`);
       }
       for (const d of openDecisions) {
-        lines.push(`  ! decision ${d.id}: ${d.title} — ${d.summary}`);
+        lines.push(`  ! card ${d.id} [${d.kind}]: ${d.title} — ${d.summary}`);
+        lines.push(`    options: ${d.options.map((o) => o.id).join(", ")}`);
       }
     }
     return lines.join("\n");
@@ -68,6 +61,7 @@ async function control(
   tokens: string[],
   ctx: ExtensionCommandContext,
   startOverrides?: Partial<StartDeps>,
+  wake: Wake = wakeFor(startOverrides),
 ): Promise<boolean> {
   const slug = tokens[1];
   if (!slug || !["start", "pause", "resume"].includes(sub)) return false;
@@ -83,15 +77,24 @@ async function control(
     ctx.ui.notify(r.started ? r.message : [r.message, ...r.output].join("\n"), r.started ? "info" : "error");
     return true;
   }
-  if (!fs.existsSync(path.join(ctx.cwd, ".pi", "captains", "captain.sqlite"))) {
-    ctx.ui.notify(`No Captain store in ${ctx.cwd}`, "error");
+  // The same caller guard as captain.pause and captain.resume: no mission folder, only this session's repo.
+  let root: string;
+  try {
+    root = controlRoot(ctx.cwd, undefined);
+  } catch (e) {
+    ctx.ui.notify(e instanceof Error ? e.message : String(e), "error");
     return true;
   }
-  const store = new CaptainStore(ctx.cwd);
+  if (!fs.existsSync(path.join(root, ".pi", "captains", "captain.sqlite"))) {
+    ctx.ui.notify(`No Captain store in ${root}`, "error");
+    return true;
+  }
+  const store = new CaptainStore(root);
   try {
     const reason = tokens.slice(2).join(" ") || "no reason given";
     const by = piActor(ctx);
-    const r = sub === "pause" ? pauseFromPi(store, slug, by, reason) : resumeFromPi(store, slug, by, reason);
+    const r =
+      sub === "pause" ? pauseFromPi(store, slug, by, reason) : resumeFromPi(store, slug, by, reason, wake);
     ctx.ui.notify(r.message, "info");
   } catch (e) {
     ctx.ui.notify(e instanceof Error ? e.message : String(e), "error");
@@ -105,6 +108,7 @@ export function registerCaptainUi(
   pi: ExtensionAPI,
   herdrClient = new CliHerdrClient(),
   startOverrides?: Partial<StartDeps>,
+  wake?: Wake,
 ): void {
   pi.registerCommand("captain", {
     description:
@@ -112,7 +116,7 @@ export function registerCaptainUi(
     handler: async (rawArgs: string, ctx: ExtensionCommandContext) => {
       const tokens = rawArgs.trim().split(/\s+/).filter(Boolean);
       const sub = tokens[0] ?? "status";
-      if (await control(sub, tokens, ctx, startOverrides)) return;
+      if (await control(sub, tokens, ctx, startOverrides, wake)) return;
 
       if (sub === "templates") {
         const dir = resolveHerdrTemplatesDir();

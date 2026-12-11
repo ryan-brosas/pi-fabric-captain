@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { CommandRunner } from "../src/captain/service/exec.js";
-import { combineExits, unfinishedMissions } from "../src/captain/service/lifecycle.js";
+import { combineExits, missionExit, unfinishedMissions } from "../src/captain/service/lifecycle.js";
 import { startMission } from "../src/captain/service/start.js";
 import { RUN_EXIT } from "../src/captain/service/types.js";
 import { BACKUP_INTERVAL_SEC, renderUnit } from "../src/captain/service/unit.js";
@@ -82,6 +82,22 @@ describe("service lifecycle: the unit disables itself when its repo has no unfin
       setStatus(repo, "com", "completed");
       setStatus(repo, "abo", "aborted");
       expect(unfinishedMissions(store)).toEqual(["act", "blk", "empty", "pau"]);
+    }),
+  );
+
+  test(
+    "a slice dropped from a card counts as accepted: its mission is finished once the rest merged (4.2b x 4.5c)",
+    withRepo(async (repo, store) => {
+      addMission(store, "m");
+      store.addSlice({ missionSlug: "m", id: "b", title: "B", scopeGlobs: ["b/**"] });
+      const db = new DatabaseSync(path.join(repo, ".pi", "captains", "captain.sqlite"));
+      db.exec(
+        "UPDATE slices SET status = 'integrated' WHERE id = 'a'; UPDATE slices SET status = 'dropped' WHERE id = 'b'",
+      );
+      db.close();
+      expect(unfinishedMissions(store)).toEqual([]);
+      const lines: string[] = [];
+      expect(missionExit(store, "m", (l) => lines.push(l))).toBe(RUN_EXIT.merged);
     }),
   );
 

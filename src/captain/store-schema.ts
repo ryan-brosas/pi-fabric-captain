@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { LENSES } from "./kernel.js";
+import { MERGE_SCHEMA } from "./store-merges.js";
 import { METER_SCHEMA } from "./store-meter.js";
 import type {
   DecisionCard,
@@ -16,7 +17,7 @@ import type {
 } from "./types.js";
 
 /** Bump on every schema change: nothing migrates while v0.2 is a pre-release (guard: test/captain-schema.test.ts). */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== "string" || !raw) return fallback;
@@ -141,9 +142,10 @@ function createSchema(db: DatabaseSync): void {
     );
 
     CREATE TABLE decisions (
-      id TEXT PRIMARY KEY,
+      id TEXT NOT NULL,
       mission_slug TEXT NOT NULL REFERENCES missions(slug) ON DELETE CASCADE,
       slice_id TEXT,
+      kind TEXT NOT NULL CHECK (kind IN ('slice', 'law-edit', 'pause', 'note')),
       title TEXT NOT NULL,
       summary TEXT NOT NULL,
       changes_summary TEXT NOT NULL DEFAULT '',
@@ -151,10 +153,23 @@ function createSchema(db: DatabaseSync): void {
       proof_paths TEXT NOT NULL DEFAULT '[]',
       terminal_address TEXT,
       fabric_decision_id TEXT,
-      status TEXT NOT NULL DEFAULT 'open',
+      patch_id TEXT,
+      options TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'answered', 'cancelled')),
+      answer TEXT,
+      applied_at INTEGER,
+      result TEXT,
+      notified_at INTEGER,
       created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (mission_slug, id),
+      CHECK ((status = 'answered') = (answer IS NOT NULL)),
+      CHECK (applied_at IS NULL OR status = 'answered')
     );
+    CREATE UNIQUE INDEX decisions_open_slice ON decisions (mission_slug, slice_id)
+      WHERE status = 'open' AND kind IN ('slice', 'law-edit');
+    CREATE UNIQUE INDEX decisions_open_pause ON decisions (mission_slug)
+      WHERE status = 'open' AND kind = 'pause';
 
     CREATE TABLE workers (
       id TEXT PRIMARY KEY,
@@ -200,6 +215,7 @@ function createSchema(db: DatabaseSync): void {
       FOREIGN KEY (mission_slug, slice_id) REFERENCES slices (mission_slug, id) ON DELETE CASCADE
     );
 
+    ${MERGE_SCHEMA}
     ${METER_SCHEMA}
     CREATE TABLE events (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -301,7 +317,14 @@ export function rowToDecision(row: Record<string, unknown>): DecisionCard {
     proofPaths: parseJson<string[]>(row.proof_paths, []),
     terminalAddress: typeof row.terminal_address === "string" ? row.terminal_address : null,
     fabricDecisionId: typeof row.fabric_decision_id === "string" ? row.fabric_decision_id : null,
+    kind: String(row.kind) as DecisionCard["kind"],
+    patchId: optStr(row.patch_id),
+    options: parseJson<DecisionCard["options"]>(row.options, []),
     status: String(row.status) as DecisionCard["status"],
+    answer: parseJson<DecisionCard["answer"]>(row.answer, null),
+    appliedAt: optNum(row.applied_at),
+    result: optStr(row.result),
+    notifiedAt: optNum(row.notified_at),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   };

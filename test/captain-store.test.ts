@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { meters } from "../src/captain/caps.js";
+import { readWriter } from "../src/captain/merge-writer.js";
 import { scopesOverlap } from "../src/captain/scope.js";
 import { CaptainStore } from "../src/captain/store.js";
 import { refuseFencedCwd } from "../src/herdr/spawn-fence.js";
@@ -82,13 +83,13 @@ describe("CaptainStore input checks", () => {
 });
 
 describe("CaptainStore schema version", () => {
-  test("a fresh database gets schema version 6 and opens again", () => {
+  test("a fresh database gets schema version 7 and opens again", () => {
     const repo = tempRepo();
     try {
       const store = new CaptainStore(repo);
       store.initMission({ slug: "alpha", goal: "Ship alpha" });
       store.close();
-      expect(pragma(store.dbPath, "user_version")).toBe(6);
+      expect(pragma(store.dbPath, "user_version")).toBe(7);
       expect(pragma(store.dbPath, "journal_mode")).toBe("wal");
 
       const again = new CaptainStore(repo);
@@ -115,19 +116,24 @@ describe("CaptainStore schema version", () => {
       expect(pragma(dbPath, "journal_mode")).toBe("delete");
 
       const future = new DatabaseSync(dbPath);
-      future.exec("PRAGMA user_version = 7");
+      future.exec("PRAGMA user_version = 8");
       future.close();
-      expect(() => new CaptainStore(repo)).toThrow(`${dbPath} has schema version 7, not 6`);
+      expect(() => new CaptainStore(repo)).toThrow(`${dbPath} has schema version 8, not 7`);
+
+      const v6 = new DatabaseSync(dbPath);
+      v6.exec("PRAGMA user_version = 6");
+      v6.close();
+      expect(() => new CaptainStore(repo)).toThrow(`${dbPath} has schema version 6, not 7`);
 
       const v3 = new DatabaseSync(dbPath);
       v3.exec("PRAGMA user_version = 3");
       v3.close();
-      expect(() => new CaptainStore(repo)).toThrow(`${dbPath} has schema version 3, not 6`);
+      expect(() => new CaptainStore(repo)).toThrow(`${dbPath} has schema version 3, not 7`);
 
       const v4 = new DatabaseSync(dbPath);
       v4.exec("PRAGMA user_version = 4");
       v4.close();
-      expect(() => new CaptainStore(repo)).toThrow(`${dbPath} has schema version 4, not 6`);
+      expect(() => new CaptainStore(repo)).toThrow(`${dbPath} has schema version 4, not 7`);
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }
@@ -185,7 +191,10 @@ describe("CaptainStore (SQLite WAL + Capy Drive + kernel caps + scope leases)", 
       store.addSpend("alpha", { tokens: 999 });
       expect(store.claimSlice("alpha", "s3").ok).toBe(true);
 
-      store.markSliceIntegrated("alpha", "s1", "abc123");
+      const heads = { preHead: "pre", sliceHead: "abc123" };
+      const writer = readWriter(process.pid);
+      store.merges.begin({ missionSlug: "alpha", sliceId: "s1", ...heads, startedAt: 1, writer });
+      store.markSliceIntegrated("alpha", "s1", "abc123", heads);
       const spent = store.addSpend("alpha", { tokens: 1, workerSeconds: 90 });
       expect(spent.spend).toEqual({ tokens: 1000, workerSeconds: 90, dollarCents: 0 });
       const capBlocked = store.claimSlice("alpha", "s4");

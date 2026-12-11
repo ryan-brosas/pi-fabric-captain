@@ -1,6 +1,6 @@
 import { type FailureCause, requiredLenses } from "../kernel.js";
 import { LENS_TEMPLATES } from "../risk.js";
-import { doneSliceIds, findScopeConflicts } from "../scope.js";
+import { doneSliceIds, findScopeConflicts, sliceOutcomes } from "../scope.js";
 import type {
   ReviewVerdict,
   SliceRecord,
@@ -77,6 +77,8 @@ interface Step {
   /** Completed slices a crash left mid-rebase: this step rebases them instead of reviewing or merging. */
   rebasing: Set<string>;
   canStart: boolean;
+  /** The mission is completed or aborted: its slices never change again, and every live worker stops. */
+  ended: boolean;
 }
 
 /**
@@ -110,8 +112,10 @@ function settlePhase(st: Step): void {
       st.effects.push({ kind: "attach", sliceId, workerId, terminal: found });
     const terminal = worker.terminal ?? found ?? null;
     const status = st.status.get(sliceId);
-    if (terminal !== null && !(status && ACTIVE.includes(status))) {
-      const reason = `slice ${sliceId} is ${status ?? "gone"}`;
+    if (terminal !== null && (st.ended || !(status && ACTIVE.includes(status)))) {
+      const reason = st.ended
+        ? `mission ${st.s.mission.slug} is ${st.s.mission.status}`
+        : `slice ${sliceId} is ${status ?? "gone"}`;
       st.effects.push({ kind: "stopWorker", sliceId, workerId, terminal, reason });
       continue;
     }
@@ -185,11 +189,21 @@ function outcomePhase(st: Step): void {
  */
 function claimPhase(st: Step, holding: readonly SliceRecord[]): Set<string> {
   const claimed = new Set<string>();
+  // A pending slice that depends on a dropped slice can never build: it blocks with its own card.
+  const outcomes = sliceOutcomes(st.s.slices);
+  for (const slice of st.s.slices) {
+    if (st.status.get(slice.id) !== "pending") continue;
+    const dropped = slice.dependsOn.filter((d) => outcomes.get(d) === "dropped");
+    if (dropped.length === 0) continue;
+    const reason = `It depends on ${dropped.map((d) => `slice ${d}`).join(", ")}, which you dropped`;
+    st.effects.push({ kind: "escalate", sliceId: slice.id, trigger: "dropped-dependency", reason });
+    st.status.set(slice.id, "blocked");
+  }
   if (!st.canStart) return claimed;
   const done = doneSliceIds(st.s.slices);
   const active: SliceRecord[] = [...st.s.slices.filter((x) => x.status === "in_progress"), ...holding];
   for (const slice of st.s.slices) {
-    if (slice.status !== "pending") continue;
+    if (st.status.get(slice.id) !== "pending") continue;
     if (!slice.dependsOn.every((d) => done.has(d))) continue;
     if (findScopeConflicts(slice.scopeGlobs, active).length > 0) continue;
     st.effects.push({ kind: "claim", sliceId: slice.id });
@@ -258,6 +272,12 @@ function reviewPhase(st: Step): string[] {
     }
     const missing = required.filter((lens) => !reviews.some((r) => r.lens === lens && r.passed));
     if (missing.length === 0) {
+      // Law edits merge only with your approval of this exact patch-id; anything else opens a law-edit card.
+      if (receipt.risk.laws && !(st.s.lawApproved?.[slice.id] ?? []).includes(current)) {
+        const reason = `Edits law files: ${receipt.risk.lawPaths.join(", ")}`;
+        st.effects.push({ kind: "escalate", sliceId: slice.id, trigger: "law-edit", reason });
+        continue;
+      }
       ready.push(slice.id);
       continue;
     }
@@ -329,8 +349,10 @@ export function decideStep(s: Snapshot): { effects: Effect[]; gate: StartGate } 
     newReviews: new Map(),
     rebasing: new Set(),
     canStart: false,
+    ended: s.mission.status === "completed" || s.mission.status === "aborted",
   };
   settlePhase(st);
+  if (st.ended) return endedStep(st);
   outcomePhase(st);
   const gate = meterPhase(s, st.live);
   st.effects.push(...gate.effects);
@@ -343,6 +365,26 @@ export function decideStep(s: Snapshot): { effects: Effect[]; gate: StartGate } 
   return {
     effects: st.effects,
     gate: { canStart: gate.canStart, startRefusal: gate.startRefusal, spend: gate.spend },
+  };
+}
+
+/**
+ * The whole step of a completed or aborted mission (laws/slice.laws.ts: an ended mission's slices never
+ * change). `settlePhase` already settled finished workers and stopped every live one; each settled result
+ * is discarded, and only spend is still charged. Nothing claims, builds, verifies, reviews, judges,
+ * rebases, merges or reverts, so no slice status and no card changes.
+ */
+function endedStep(st: Step): { effects: Effect[]; gate: StartGate } {
+  for (const o of st.outcomes) {
+    const { id: workerId, sliceId } = o.worker;
+    const reason = `${o.worker.role} ${o.outcome}, but mission ${st.s.mission.slug} is ${st.s.mission.status}`;
+    st.effects.push({ kind: "discard", sliceId, workerId, reason });
+  }
+  const gate = meterPhase(st.s, st.live);
+  st.effects.push(...gate.effects.filter((e) => e.kind === "meter"));
+  return {
+    effects: st.effects,
+    gate: { canStart: false, startRefusal: gate.startRefusal, spend: gate.spend },
   };
 }
 

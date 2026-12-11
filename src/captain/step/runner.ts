@@ -2,14 +2,18 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { buildHerdrTaskPrompt } from "../../herdr/settlement.js";
+import { type MergeRecovery, recoverMerges } from "../git-merge-undo.js";
 import { integrationHead } from "../git-rebase.js";
 import { integrateSlice, prepareSliceWorktree, verifySlice } from "../git-refinery.js";
+import type { Notifier } from "../notify.js";
 import type { GroupLimits } from "../process-group.js";
 import type { ProofOptions } from "../proof-check.js";
 import { LENS_TEMPLATES } from "../risk.js";
 import type { SlotPool } from "../slots.js";
 import type { CaptainStore } from "../store.js";
 import type { MissionRecord, Role, SliceRecord } from "../types.js";
+import { applyAnswers, notifyCards, reconcileCards } from "./cards.js";
+import { consume } from "./consume.js";
 import { decideStep, followUp } from "./decide.js";
 import { escalate, resolveFailure } from "./failure.js";
 import type { JudgeHost } from "./judge.js";
@@ -41,6 +45,10 @@ export interface StepOptions {
   tokenSources?: readonly TokenSource[];
   /** How long each token source may take per step; a slower read fails. Default `TOKEN_READ_TIMEOUT_MS`. */
   tokenReadTimeoutMs?: number;
+  /** Runs once per newly opened Accept Card. Default: none, so nothing is sent (the CLI passes the real one). */
+  notify?: Notifier;
+  /** Called after each applied effect is traced. Tests throw from it to crash a step between effects. */
+  afterEffect?: (applied: AppliedEffect) => void;
   /**
    * The machine-wide slot pool (4.3b). Every builder, reviewer and judge leases a slot before it starts; with
    * none free the start waits for a later step. Absent: no pool, as in tests that don't exercise it.
@@ -75,6 +83,8 @@ export interface StepResult {
    * unleased, over the machine cap. Each is recorded as a `slot.lost` event and stopped this step.
    */
   leasesLost: string[];
+  /** Merges a crashed step started and never recorded, settled before deciding; `left` ones stay on the branch. */
+  merges: MergeRecovery[];
 }
 
 interface Ctx {
@@ -236,28 +246,8 @@ async function startWorker(
   return { ok: true, workerId: id, terminal };
 }
 
-class Refused extends Error {}
-
 function withSnapshot(ctx: Ctx, result: EffectResult): EffectResult {
   if (result.ok) ctx.store.writeSnapshot(ctx.mission.slug);
-  return result;
-}
-
-/**
- * Applies a write in one transaction and, when it acts on a settled worker's result, marks the worker
- * applied in that transaction. A refused write rolls back and leaves the result for the next step.
- */
-function consume(ctx: Ctx, workerId: string | undefined, write: () => EffectResult): EffectResult {
-  let result: EffectResult = { ok: true };
-  try {
-    ctx.store.transaction(() => {
-      result = write();
-      if (!result.ok) throw new Refused();
-      if (workerId !== undefined) ctx.store.markWorkerApplied(workerId, ctx.now());
-    });
-  } catch (err) {
-    if (!(err instanceof Refused)) throw err;
-  }
   return result;
 }
 
@@ -352,11 +342,11 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
     case "rebuild":
     case "recover":
       return applyRebase(store, slug, effect);
-    case "block":
-      return consume(ctx, effect.workerId, () => {
-        const r = store.releaseSlice(slug, effect.sliceId, effect.reason, "blocked");
-        return r.ok ? { ok: true } : { ok: false, reason: r.reason };
-      });
+    case "block": {
+      // The rebase path's block: escalated like any other, so its card opens in the same transaction.
+      const e = { ...effect, kind: "escalate" as const, trigger: "rebase" as const };
+      return consume(ctx, effect.workerId, () => withSnapshot(ctx, escalate(ctx, e)));
+    }
     case "discard":
       return consume(ctx, effect.workerId, () => ({ ok: true }));
     case "fail": {
@@ -397,8 +387,12 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
 export async function runStep(store: CaptainStore, slug: string, options: StepOptions): Promise<StepResult> {
   const startedAt = performance.now();
   const now = options.now ?? Date.now;
+  // Answers recorded since the last step apply first, so this step decides on what you chose.
+  const answered = store.getMission(slug) ? applyAnswers(store, slug, now) : [];
   const mission = store.getMission(slug);
   if (!mission) throw new Error(`Unknown mission: ${slug}`);
+  // After End too: a dropped slice's unrecorded merge must not stay on the integration branch.
+  const merges = recoverMerges(store, slug, now());
   const workers = store.listUnsettledWorkers(slug);
   // Every lease of a live worker beats; this mission's other worker leases are freed. A busy pool skips it.
   const synced = options.slots?.sync(
@@ -457,18 +451,22 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     tokensReadOk: sources.length > 0 && tokens.errors.length === 0,
     tokenErrors: tokens.errors,
     tokenFailures: failures,
+    lawApproved: lawApprovals(store, slug),
     leasesLost,
   };
   const step = store.nextStep(slug);
   const trace = tracePath(mission);
   mendTrace(trace);
-  const write = (effect: Effect, result: EffectResult) =>
+  const write = (effect: AppliedEffect["effect"], result: EffectResult) => {
     fs.appendFileSync(trace, `${JSON.stringify({ at: now(), step, effect, result })}\n`);
+    options.afterEffect?.({ effect, result });
+  };
+  for (const a of answered) write(a.effect, a.result);
   const decided = decideStep(snapshot);
   const ctx: Ctx = { store, mission, options, now, gate: decided.gate };
   const queue = decided.effects;
   const refused = new Set<string>();
-  const applied: AppliedEffect[] = [];
+  const applied: AppliedEffect[] = [...answered];
   for (let i = 0; i < queue.length; i += 1) {
     const effect = queue[i] as Effect;
     const exempt = effect.kind === "block" || effect.kind === "escalate";
@@ -495,7 +493,18 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     applied.push({ effect, result });
     queue.splice(i + 1, 0, ...followUp(effect, result));
   }
-  const progressed = applied.some((a) => a.result.ok && a.effect.kind !== "meter");
+  reconcileCards(store, slug, now());
+  if (options.notify) {
+    const notifyAt = performance.now();
+    for (const a of await notifyCards(store, slug, options.notify, now)) {
+      write(a.effect, a.result);
+      applied.push(a);
+    }
+    elsewhereMs += performance.now() - notifyAt;
+  }
+  const progressed = applied.some(
+    (a) => a.result.ok && a.effect.kind !== "meter" && a.effect.kind !== "notify",
+  );
   const live = store.listUnsettledWorkers(slug).length;
   const total = performance.now() - startedAt;
   return {
@@ -507,5 +516,17 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     tokenErrors: tokens.errors,
     slotWaits: applied.filter((a) => !a.result.ok && a.result.waiting === SLOT_WAIT).length,
     leasesLost,
+    merges,
   };
+}
+
+/** The patch-ids you approved law edits for, by slice, from applied law-edit cards. */
+function lawApprovals(store: CaptainStore, slug: string): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const c of store.cards.list(slug)) {
+    if (c.kind !== "law-edit" || c.appliedAt === null || c.answer?.option !== "approve") continue;
+    if (!c.sliceId || !c.patchId) continue;
+    out[c.sliceId] = [...(out[c.sliceId] ?? []), c.patchId];
+  }
+  return out;
 }
