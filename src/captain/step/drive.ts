@@ -1,3 +1,4 @@
+import { withDriverLock } from "../service/driver-lock.js";
 import type { CaptainStore } from "../store.js";
 import type { MissionRecord } from "../types.js";
 import { runStep, type StepOptions, type StepResult } from "./runner.js";
@@ -32,13 +33,18 @@ export interface DriveResult {
   stepped: string[];
 }
 
-/** Runs steps for one mission until it has nothing left to do (`driveMissions` with that one slug). */
+/**
+ * Runs steps for one mission until it has nothing left to do (`driveMissions` with that one slug). Like
+ * `driveMissions`, it holds the repo's driver lock while it runs (ADR 0001), and throws
+ * `another Captain is driving this repo (pid N)` when another process holds it.
+ */
 export async function runMission(
   store: CaptainStore,
   slug: string,
   options: MissionRunOptions,
 ): Promise<StepResult[]> {
-  return (await driveMissions(store, () => [slug], options)).results;
+  const run = async () => (await driveMissions(store, () => [slug], options)).results;
+  return withDriverLock(store.repoRoot, { unit: false, slug }, run);
 }
 
 /**
@@ -52,12 +58,24 @@ export async function runMission(
  * returns after an idle pass with nothing to wait for, unless `select` now names a mission that pass did
  * not step.
  *
+ * It holds the repo's driver lock while it runs (ADR 0001): it borrows the lock when this process already
+ * holds it (`run`, `run --unit`), else takes it, and throws `another Captain is driving this repo (pid N)`
+ * when another process holds it. `runStep` is the low-level single step and takes no lock.
+ *
  * With a slot pool, each mission joins the run's heartbeat just before its first step (its start sweep),
  * and one timer beats every joined mission's leases while the loop lasts. A beat's first error is
  * rethrown before the next step, so the run ends as an error (`RUN_EXIT.error`, which the unit restarts),
  * never mid-step.
  */
 export async function driveMissions(
+  store: CaptainStore,
+  select: MissionSelector,
+  options: MissionRunOptions,
+): Promise<DriveResult> {
+  return withDriverLock(store.repoRoot, { unit: false, slug: null }, () => drive(store, select, options));
+}
+
+async function drive(
   store: CaptainStore,
   select: MissionSelector,
   options: MissionRunOptions,

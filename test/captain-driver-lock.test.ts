@@ -1,81 +1,24 @@
-import { describe, expect, test } from "bun:test";
-import { type ChildProcess, spawn } from "node:child_process";
+import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { resumeFromPi } from "../src/captain/provider-control.js";
 import { driverHolder, takeDriverLock } from "../src/captain/service/driver-lock.js";
-import { startFromPi } from "../src/captain/service/pi-start.js";
-import { startMission } from "../src/captain/service/start.js";
-import type { CaptainStore } from "../src/captain/store.js";
-import { harness, plan, refusedWith, systemctlCalls } from "./service-harness.js";
-import { markStarted, type Plan, withRepo } from "./step-fixtures.js";
+import {
+  type Child,
+  captain,
+  end,
+  endAll,
+  holding,
+  missions,
+  settle,
+  start,
+  until,
+} from "./driver-lock-harness.js";
+import { markStarted, withRepo } from "./step-fixtures.js";
 
-const CHILD = path.join(import.meta.dir, "fixtures", "driver-child.ts");
 const DIST_LOCK = path.resolve(import.meta.dir, "..", "dist", "captain", "service", "driver-lock.js");
 
-/** One real separate process, with its output so far and how it ended. */
-interface Child {
-  proc: ChildProcess;
-  pid: number;
-  out: () => string;
-  err: () => string;
-  exit: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
-}
-
-function start(file: string, args: string[], env: Record<string, string> = {}): Child {
-  const proc = spawn(file, args, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
-  let out = "";
-  let err = "";
-  proc.stdout?.on("data", (d) => {
-    out += String(d);
-  });
-  proc.stderr?.on("data", (d) => {
-    err += String(d);
-  });
-  const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
-    proc.on("exit", (code, signal) => resolve({ code, signal })),
-  );
-  return { proc, pid: proc.pid ?? -1, out: () => out, err: () => err, exit };
-}
-
-/** `fg <repo> <slug>`, `unit <repo>` or `lock <repo>` in its own bun process (test/fixtures/driver-child.ts). */
-const captain = (args: string[], plans: Record<string, Plan> = {}) =>
-  start(process.execPath, [CHILD, ...args], { CAPTAIN_TEST_PLANS: JSON.stringify(plans) });
-
-async function until(what: string, ok: () => boolean, ms = 20_000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!ok()) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 25));
-  }
-}
-
-const settle = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/** Kills a child that is still running and waits for it. */
-async function end(child: Child | undefined, signal: NodeJS.Signals = "SIGKILL") {
-  if (!child) return;
-  if (child.proc.exitCode === null && child.proc.signalCode === null) child.proc.kill(signal);
-  await child.exit;
-}
-
-/** Mission m with slice a whose builder never finishes (the holder stays busy), and mission n with slice b. */
-const HANG = { a: { hang: true } };
-function missions(store: CaptainStore): void {
-  store.initMission({ slug: "m", goal: "held", caps: { tokens: 1000, minutes: 60 } });
-  store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
-  store.initMission({ slug: "n", goal: "next" });
-  store.addSlice({ missionSlug: "n", id: "b", title: "B", scopeGlobs: ["b/**"] });
-}
-
-/** A foreground run of m that holds the lock with a builder that never finishes. */
-async function holding(repo: string, slug = "m"): Promise<Child> {
-  const holder = captain(["fg", repo, slug], HANG);
-  await until("the holder's builder", () => / startWorker [ab] builder /.test(holder.out()));
-  expect(driverHolder(repo)).toMatchObject({ pid: holder.pid, unit: false, slug });
-  return holder;
-}
+afterEach(endAll);
 
 /** A hash of every file under .pi/captains except the driver lock's own files. */
 function snapshot(repo: string): string {
@@ -122,15 +65,22 @@ describe("one driver per repo (driver lock)", () => {
     "a holder killed with SIGKILL frees the lock, and the next run takes it",
     withRepo(async (repo, store) => {
       missions(store);
-      const holder = await holding(repo);
-      holder.proc.kill("SIGKILL");
-      expect((await holder.exit).signal).toBe("SIGKILL");
-      expect(driverHolder(repo)).toBeNull();
-      const next = captain(["fg", repo, "n"]);
-      expect(await next.exit).toEqual({ code: 0, signal: null });
-      expect(next.out()).toContain("mission n: 1 integrated");
-      expect(next.err()).not.toContain("another Captain");
-      expect(driverHolder(repo)).toBeNull();
+      let holder: Child | undefined;
+      let next: Child | undefined;
+      try {
+        holder = await holding(repo);
+        holder.proc.kill("SIGKILL");
+        expect((await holder.exit).signal).toBe("SIGKILL");
+        expect(driverHolder(repo)).toBeNull();
+        next = captain(["fg", repo, "n"]);
+        expect(await next.exit).toEqual({ code: 0, signal: null });
+        expect(next.out()).toContain("mission n: 1 integrated");
+        expect(next.err()).not.toContain("another Captain");
+        expect(driverHolder(repo)).toBeNull();
+      } finally {
+        await end(holder);
+        await end(next);
+      }
     }),
     60_000,
   );
@@ -199,51 +149,33 @@ describe("one driver per repo (driver lock)", () => {
   );
 
   test(
-    "Pi start and resume don't start the unit while a manual run holds the lock; a unit holder doesn't block start",
+    "item 4: a waiting unit picks up the manual run's mission once that run ends (a worker record counts as started)",
     withRepo(async (repo, store) => {
-      plan(store);
-      store.initMission({ slug: "n", goal: "next" });
-      store.addSlice({ missionSlug: "n", id: "b", title: "B", scopeGlobs: ["b/**"] });
-      const h = harness();
+      missions(store);
       let holder: Child | undefined;
       let unit: Child | undefined;
       try {
-        holder = captain(["fg", repo, "n"], { b: { hang: true } });
-        await until("the holder's builder", () => / startWorker b builder /.test((holder as Child).out()));
-        const r = await refusedWith(h, repo, "manual-run");
-        expect(r.refusals[0]?.reason).toContain(
-          `another Captain is driving this repo (pid ${holder.pid}), a manual run of mission n`,
+        // Nobody marked m started: only the manual run's builder record makes it count (4.5c rule).
+        expect(store.meter.startedMissions().has("m")).toBe(false);
+        holder = await holding(repo);
+        expect(store.meter.startedMissions().has("m")).toBe(true);
+        expect(store.meter.startedMissions().has("n")).toBe(false);
+        unit = captain(["unit", repo], { a: { hang: true } });
+        await until("the unit's waiting line", () =>
+          (unit as Child).out().includes("waiting for the Captain"),
         );
-        const pi = await startFromPi({ repo, slug: "m", yes: true, overrides: h.deps });
-        expect(pi.started).toBe(false);
-        expect(pi.message).toContain(`manual-run: another Captain is driving this repo (pid ${holder.pid})`);
-        expect(systemctlCalls(h)).toEqual([]);
-        store.meter.pause("m", "pi", "test", 1, "test");
-        const resumed = resumeFromPi(store, "m", "test", "go on");
-        expect(resumed.resumed).toBe(true);
-        expect(resumed.message).toContain(
-          `A manual Captain run (pid ${holder.pid}) drives this repo: it drives only mission n; start m once it ends.`,
-        );
-        await end(holder);
-        expect(driverHolder(repo)).toBeNull();
-        store.meter.pause("m", "pi", "test", 2, "test");
-        expect(resumeFromPi(store, "m", "test", "go on").message).toContain("start it again");
-        // The unit holding the lock is the repo's own driver: start goes ahead (a restart replaces it).
-        // A fresh mission u (n's builder died with the holder, so n would block and end the unit).
-        store.initMission({ slug: "u", goal: "unit" });
-        store.addSlice({ missionSlug: "u", id: "c", title: "C", scopeGlobs: ["c/**"] });
-        markStarted(store, "u");
-        unit = captain(["unit", repo], { c: { hang: true } });
-        await until("the unit's builder", () => / startWorker c builder /.test((unit as Child).out()));
-        expect(driverHolder(repo)).toMatchObject({ pid: unit.pid, unit: true, slug: null });
-        const ok = await startMission(repo, "m", h.deps);
-        expect(ok.refusals).toEqual([]);
-        expect(ok.code).toBe(0);
-        expect(systemctlCalls(h).some((c) => c.includes("start") || c.includes("restart"))).toBe(true);
+        // The user presses Ctrl-C on the manual run.
+        holder.proc.kill("SIGINT");
+        expect((await holder.exit).signal).toBe("SIGINT");
+        await until("the unit's take-over", () => (unit as Child).out().includes("driving this repo now"));
+        await until("the unit to step m", () => /\bm step \d+ /.test((unit as Child).out()));
+        // Its pass ends with where m stands: the unit took the mission over as its own.
+        await until("the unit's report on m", () => /^mission m: /m.test((unit as Child).out()));
+        expect((unit as Child).out()).not.toMatch(/\bn step \d+ /);
+        if (process.env.CAPTAIN_SHOW_ITEM4) console.log((unit as Child).out());
       } finally {
         await end(holder);
         await end(unit);
-        h.cleanup();
       }
     }),
     60_000,
@@ -271,10 +203,12 @@ describe("one driver per repo (driver lock)", () => {
   );
 
   test(
-    "the lock survives garbage collection of its handle (Bun closes a collected DatabaseSync)",
+    "the lock survives garbage collection, and the holder's own driverHolder, second take and withDriverLock (N1)",
     withRepo(async (repo) => {
       const holder = captain(["lock", repo]);
       try {
+        // The child took the lock, then called driverHolder, a second takeDriverLock (refused) and an empty
+        // withDriverLock on it, then dropped every reference and forced GC (test/fixtures/driver-child.ts).
         await until("the lock child", () => holder.out().includes("ready"));
         await settle(300);
         expect(driverHolder(repo)?.pid).toBe(holder.pid);
@@ -309,18 +243,31 @@ describe("one driver per repo (driver lock)", () => {
     60_000,
   );
 
-  test("only the CLI's run and the unit's driveRepo step missions outside the step loop itself", () => {
+  test("every call that steps missions or writes merges goes through a driver-locked path", () => {
     const src = path.resolve(import.meta.dir, "..", "src");
     const walk = (d: string): string[] =>
       fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => {
         const p = path.join(d, e.name);
         return e.isDirectory() ? walk(p) : p.endsWith(".ts") ? [p] : [];
       });
-    const callers = walk(src)
-      .filter((f) => !f.includes(`${path.sep}step${path.sep}`))
-      .filter((f) => /\b(runStep|driveMissions|runMission|driveRepo)\(/.test(fs.readFileSync(f, "utf8")))
-      .map((f) => path.relative(src, f));
-    // Each new caller must take the driver lock first (cli.ts lockRepo) and be added here.
-    expect(callers.sort()).toEqual(["captain/service/lifecycle.ts", "cli.ts"]);
+    const names = ["runStep", "runMission", "driveMissions", "driveRepo", "recoverMerges", "integrateSlice"];
+    const callers: Record<string, string[]> = Object.fromEntries(names.map((n) => [n, []]));
+    for (const file of walk(src)) {
+      const text = fs.readFileSync(file, "utf8");
+      for (const n of names)
+        if (new RegExp(`(?<!function )\\b${n}\\(`).test(text)) callers[n]?.push(path.relative(src, file));
+    }
+    // runMission and driveMissions take the lock themselves (withDriverLock), and run and run --unit hold it
+    // from before their first step. runStep is unlocked: only driveMissions may call it. Merge recovery
+    // (4.2b, at step start) and the merge itself run only inside runStep. A new caller must hold the lock
+    // and be added here on purpose.
+    expect(callers).toEqual({
+      runStep: ["captain/step/drive.ts"],
+      runMission: ["cli.ts"],
+      driveMissions: ["captain/service/lifecycle.ts", "captain/step/drive.ts"],
+      driveRepo: ["cli.ts"],
+      recoverMerges: ["captain/step/runner.ts"],
+      integrateSlice: ["captain/step/runner.ts"],
+    });
   });
 });

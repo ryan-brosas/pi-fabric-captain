@@ -40,10 +40,17 @@ export function driverLockPath(repoRoot: string): string {
 }
 
 /**
- * Strong references to the held connections. Bun closes a DatabaseSync it garbage-collects, and closing the
- * file drops its fcntl lock (m4-5d probe), so a lock must never be reachable only from a local.
+ * Strong references to the held connections, with how many users in this process share each one (the take
+ * plus every `withDriverLock` borrowing it). Bun closes a DatabaseSync it garbage-collects, and closing the
+ * file drops its fcntl lock (m4-5d probe), so a lock must never be reachable only from a local. The map is not
+ * what keeps a second take from dropping the lock: SQLite shares one fd per inode, so a second DatabaseSync
+ * that fails and closes leaves it held. Only a raw `fs` open and close of driver.lock in the holder drops it,
+ * which no Captain code does; the map makes a second take refuse and keeps the connection alive.
  */
-const held = new Map<string, DatabaseSync>();
+const held = new Map<string, { db: DatabaseSync; refs: number }>();
+
+/** The settle Pi's start, resume and card-answer paths pass to `driverHolder`: they must not block Pi for long. */
+export const PI_SETTLE_MS = 50;
 
 const infoPath = (lockFile: string) => path.join(path.dirname(lockFile), DRIVER_INFO_FILE);
 
@@ -68,13 +75,26 @@ function readInfo(file: string): DriverHolder | null {
   }
 }
 
+/** One user of this process's lock is done; the last one closes it, which drops the lock. */
 function release(lockFile: string): void {
-  const db = held.get(lockFile);
-  if (!db) return;
+  const entry = held.get(lockFile);
+  if (!entry) return;
+  entry.refs -= 1;
+  if (entry.refs > 0) return;
   // Still holding the lock here, so no other driver's driver.json can be removed.
   if (readInfo(infoPath(lockFile))?.pid === process.pid) fs.rmSync(infoPath(lockFile), { force: true });
   held.delete(lockFile);
-  db.close();
+  entry.db.close();
+}
+
+/** A release that counts once however often it is called. */
+function once(lockFile: string): () => void {
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    release(lockFile);
+  };
 }
 
 /**
@@ -84,6 +104,7 @@ function release(lockFile: string): void {
  */
 export function takeDriverLock(repoRoot: string, role: DriverRole, now = Date.now): TakeDriverLock {
   const file = driverLockPath(repoRoot);
+  // A second take in this process is refused: the first one's owner releases it.
   if (held.has(file)) return { ok: false, holder: driverHolder(repoRoot) };
   const db = new DatabaseSync(file);
   try {
@@ -97,25 +118,91 @@ export function takeDriverLock(repoRoot: string, role: DriverRole, now = Date.no
     if (!isBusy(err) && !/database is locked/i.test(String(err))) throw err;
     return { ok: false, holder: driverHolder(repoRoot) };
   }
-  held.set(file, db);
+  held.set(file, { db, refs: 1 });
   const holder: DriverHolder = { pid: process.pid, ...role, since: now() };
   writeInfo(infoPath(file), holder);
-  return { ok: true, lock: { path: file, holder, release: () => release(file) } };
+  return { ok: true, lock: { path: file, holder, release: once(file) } };
 }
 
+/**
+ * Runs `fn` while this process holds the repo's driver lock. A process that already holds it (the CLI's
+ * `run`, or an outer call) lends it, and the lock stays until its owner releases it. Otherwise this takes it,
+ * and releases it after `fn`. Throws `another Captain is driving this repo (pid N)` when another process
+ * holds it. `runMission` and `driveMissions` run through this, so a library caller can't step missions beside
+ * the service.
+ */
+export async function withDriverLock<T>(
+  repoRoot: string,
+  role: DriverRole,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const file = driverLockPath(repoRoot);
+  const mine = held.get(file);
+  let done: () => void;
+  if (mine) {
+    mine.refs += 1;
+    done = once(file);
+  } else {
+    const r = takeDriverLock(repoRoot, role);
+    if (!r.ok) throw new Error(drivenBy(r.holder));
+    done = r.lock.release;
+  }
+  try {
+    return await fn();
+  } finally {
+    done();
+  }
+}
+
+/** What `/proc/locks` says about `lockFile`: the locking pid, or why there is none. */
+type Locking = { pid: number } | { pid: null; unreadable: boolean; lines: string[] };
+
 /** The pid of the process holding a write lock on `lockFile`, from /proc/locks (Linux only, ADR 0005). */
-function lockingPid(lockFile: string): number | null {
+function lockingPid(lockFile: string, procLocks: string): Locking {
   const ino = String(fs.statSync(lockFile).ino);
   const real = fs.realpathSync(lockFile);
-  for (const line of fs.readFileSync("/proc/locks", "utf8").split("\n")) {
+  let text: string;
+  try {
+    text = fs.readFileSync(procLocks, "utf8");
+  } catch {
+    return { pid: null, unreadable: true, lines: [] };
+  }
+  const lines: string[] = [];
+  for (const line of text.split("\n")) {
     // "1: POSIX  ADVISORY  WRITE 1234 08:02:5678 0 EOF"; a waiter's line has "->" after the number.
     const f = line.trim().split(/\s+/);
+    if (f.some((x) => x.split(":")[2] === ino)) lines.push(line);
     if (f[1] !== "POSIX" || f[3] !== "WRITE" || f[5]?.split(":")[2] !== ino) continue;
     const pid = Number(f[4]);
     // An inode number is unique only per filesystem: the pid must have this very file open.
-    if (Number.isInteger(pid) && pid > 0 && hasOpen(pid, real)) return pid;
+    if (Number.isInteger(pid) && pid > 0 && hasOpen(pid, real)) return { pid };
   }
-  return null;
+  return { pid: null, unreadable: false, lines };
+}
+
+/** N3: a holder missed while driver.lock exists leaves evidence when `CAPTAIN_DEBUG_DRIVER_LOCK` is set. */
+function debugMiss(file: string, lines: readonly string[]): void {
+  if (!process.env.CAPTAIN_DEBUG_DRIVER_LOCK) return;
+  let ino = "?";
+  try {
+    ino = String(fs.statSync(file).ino);
+  } catch {
+    // Removed meanwhile; still say what /proc/locks had.
+  }
+  const shown = lines.length > 0 ? lines.join(" | ") : "none";
+  console.error(
+    `driver-lock debug: no holder for ${file} (inode ${ino}); /proc/locks lines for it: ${shown}`,
+  );
+}
+
+/** Whether `pid` is a live process (a pid we may not signal still counts). */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
 }
 
 function hasOpen(pid: number, file: string): boolean {
@@ -135,14 +222,22 @@ function hasOpen(pid: number, file: string): boolean {
 
 const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+export interface HolderOptions {
+  /** How long to wait for `driver.json` to name the locking pid. Default 500 ms; Pi passes `PI_SETTLE_MS`. */
+  settleMs?: number;
+  /** Test seam: the file read as /proc/locks. */
+  procLocks?: string;
+}
+
 /**
  * Who holds the repo's driver lock, or null when nobody does (no lock file, or no live process holds it).
  * Passive: it reads /proc/locks and never opens the lock file, so it can neither take nor drop a lock.
  * `driver.json` is trusted only when it names the locking pid; just after a take it may lag, so this waits up
- * to `settleMs` for it, then answers `unit: false, slug: null` (the cautious answer for "may I start the unit").
- * Callers that would start the repo's unit: start it only when this is null or `unit` is true.
+ * to `settleMs` for it, then answers `unit: false, slug: null`: a manual run of an unknown mission, the
+ * cautious answer (start then leaves half-made worktrees alone). With /proc/locks unreadable it can't see the
+ * lock, so it trusts a `driver.json` whose pid is alive, again as `unit: false`, and answers null without one.
  */
-export function driverHolder(repoRoot: string, settleMs = 500): DriverHolder | null {
+export function driverHolder(repoRoot: string, opts: HolderOptions = {}): DriverHolder | null {
   let file: string;
   try {
     file = driverLockPath(repoRoot);
@@ -150,13 +245,17 @@ export function driverHolder(repoRoot: string, settleMs = 500): DriverHolder | n
   } catch {
     return null;
   }
-  const deadline = Date.now() + settleMs;
+  const deadline = Date.now() + (opts.settleMs ?? 500);
   for (;;) {
-    const pid = lockingPid(file);
-    if (pid === null) return null;
+    const locking = lockingPid(file, opts.procLocks ?? "/proc/locks");
     const info = readInfo(infoPath(file));
-    if (info?.pid === pid) return info;
-    if (Date.now() >= deadline) return { pid, unit: false, slug: null, since: 0 };
+    if (locking.pid === null) {
+      if (locking.unreadable && info && alive(info.pid)) return { ...info, unit: false };
+      debugMiss(file, locking.lines);
+      return null;
+    }
+    if (info?.pid === locking.pid) return info;
+    if (Date.now() >= deadline) return { pid: locking.pid, unit: false, slug: null, since: 0 };
     sleepSync(20);
   }
 }
