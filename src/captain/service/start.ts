@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { sweepProofBases } from "../proof-base.js";
 import { CaptainStore } from "../store.js";
 import type { MissionRecord, SliceRecord } from "../types.js";
 import { type DriverHolder, type DriverLock, driverHolder, lagging, takeDriverLock } from "./driver-lock.js";
@@ -344,6 +345,17 @@ function takeForMoves(run: StartRun): boolean {
   return r.ok;
 }
 
+/**
+ * N4: in the same locked section as the moves, removes the `<drive>/proof-base/` checkouts a crashed or killed
+ * driver left. Start takes the lock for it when the moves did not; while another process holds it, that
+ * driver owns them, so start leaves them alone.
+ */
+function sweepStaleProofBase(run: StartRun, mission: MissionRecord, git: string): void {
+  if (!run.lock && !takeForMoves(run)) return;
+  for (const dir of sweepProofBases(run.root, [mission.driveDir], git))
+    run.deps.out(`removed ${dir}, a proof check's checkout a stopped Captain left`);
+}
+
 /** The driver holding the lock owns the slice worktrees: start moves none of them, and says so. */
 function leftToDriver(run: StartRun, d: DriverHolder | null): null {
   // A lagging driver.json may be the unit or a manual run (re-check N4).
@@ -441,6 +453,7 @@ async function startIn(run: StartRun, root: string, store: CaptainStore): Promis
   let stuck: StartResult | null;
   try {
     stuck = moveHalfMade(run, mission, store, u, leaveMoves);
+    if (!stuck) sweepStaleProofBase(run, mission, u.git);
   } finally {
     run.lock?.release();
     run.lock = null;

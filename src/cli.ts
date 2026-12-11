@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { CARDS_USAGE, cardsCommand } from "./captain/cards-cli.js";
 import { refuseMissionFolder } from "./captain/control-guard.js";
 import { commandNotifier, type Notifier } from "./captain/notify.js";
+import { sweepProofBases } from "./captain/proof-base.js";
 import {
   type DriverLock,
   drivenBy,
@@ -290,6 +291,12 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     lock = await lockRepo(root, args, deps, out, err);
     if (!lock) return RUN_EXIT.blocked;
     store = new CaptainStore(root);
+    // N4: this process holds the driver lock, so no verify of another driver is using a proof-base checkout.
+    for (const dir of sweepProofBases(
+      root,
+      store.listMissions().map((m) => m.driveDir),
+    ))
+      out(`removed ${dir}, a proof check's checkout a stopped Captain left`);
     const labels: Record<string, string> =
       args.slug === undefined ? { repo: repoLabel(root) } : { mission: args.slug };
     wake = deps.wake ?? (deps.host ? undefined : new HcEventWake({ labels }));
