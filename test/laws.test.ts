@@ -17,7 +17,6 @@ type LawFile = {
   mutants?: { rule: Loose; refutedBy: string | null }[];
   lawsOf: (r: Loose) => { laws: Loose[]; stepLaws: Loose[] };
 };
-};
 
 const files: LawFile[] = [budget, slots, driver, slice];
 // Proving the slice lifecycle takes 4-7 s on a loaded machine, past bun's 5 s default.
