@@ -98,7 +98,7 @@ const DESCRIPTORS: FabricActionDescriptor[] = [
   {
     name: "decision_record",
     description:
-      "Record a note card from Pi (information only), shown with the mission's Accept Cards in /captain and herdr-app. status cancelled closes it. The service's own cards are answered with captain.card_answer.",
+      "Record a note card from Pi (information only), shown with the mission's Accept Cards in /captain and herdr-app. status cancelled closes it. The id may not have the service's c<N> format (use n1, n2, ...). The service's own cards are answered with captain.card_answer. Refused from a Captain mission folder.",
     risk: "write",
     inputSchema: {
       type: "object",

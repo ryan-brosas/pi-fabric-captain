@@ -1,6 +1,6 @@
 ---
 name: captain
-description: Plan Captain missions from Pi with typed captain.* actions (init, slice_add, status), record Accept Cards, and bring herdr-core workers into view. The Captain service, not Pi, drives the mission loop.
+description: Plan Captain missions from Pi with typed captain.* actions (init, slice_add, status), answer Accept Cards, write notes, and bring herdr-core workers into view. The Captain service, not Pi, drives the mission loop.
 ---
 
 # Captain (`pi-fabric-captain`)
@@ -14,10 +14,12 @@ The Captain service is the only driver of a repo. From Pi you plan and steer; th
 - `captain.init({ slug, goal, baseBranch?, tokenCap?, minuteCap?, dollarCap?, gracePercent?, maxRetries?, maxSplitDepth? })` sets the caps. `dollarCap` is in dollars and off unless set; `gracePercent` defaults to 10, `maxRetries` and `maxSplitDepth` to 2.
 - `captain.slice_add({ slug, id, title, description?, kind?, scopeGlobs?, dependsOn?, parentSliceId? })`
 - `captain.status({ slug? })`
-- `captain.decision_record({ slug, id, title, summary, status, sliceId?, ... })` records or answers an Accept Card.
+- `captain.card_answer({ slug, cardId, option, tokenCap?, minuteCap?, dollarCap? })` answers an open Accept Card of the Captain service. `option` must be one of the card's: `retry` or `drop` (blocked slice), `approve` or `drop` (law edit, bound to one patch-id), `raise-caps`, `resume` or `end` (pause; only `raise-caps` takes caps). The first answer wins. The service applies it at its next step, and the call starts the repo's service if it had exited.
+- `captain.decision_record({ slug, id, title, summary, status, sliceId?, ... })` writes a note card: information only, `status` is `open` or `cancelled`. It can't answer or change a service card, and `id` may not have the service's `c<N>` format (use `n1`, `n2`, ...).
+- From a shell: `pi-fabric-captain cards list <repo> [<slug>] [--json]` and `pi-fabric-captain cards answer <repo> <slug> <card-id> --option <id> [--tokens N] [--minutes N] [--dollars N] [--answered-by <name>] [--json]`. Exit 0 ok, 1 refused, 2 usage error.
 - `captain.herdr_templates({ installMissing? })`, `captain.herdr_keep({ terminal, place? })`, `captain.herdr_park({ terminal })` and `captain.herdr_peek({ terminal })` list templates and move worker terminals in and out of view.
 
-Pi sessions can't call `captain.slice_claim`, `slice_update`, `verify` or `integrate`, or start a `herdr.*` worker inside a mission worktree. Captain writes a `.herdr-spawn-fence` file in `.pi/captains/`, and `herdr.*` runners refuse any cwd at or below a fence, symlinks resolved. The error names the service.
+Pi sessions can't call `captain.slice_claim`, `slice_update`, `verify` or `integrate`, or start a `herdr.*` worker inside a mission worktree. Captain writes a `.herdr-spawn-fence` file in `.pi/captains/`, and `herdr.*` runners refuse any cwd at or below a fence, symlinks resolved. The error names the service. The controls (`start`, `pause`, `resume`, `set_caps`, `card_answer`, `decision_record`) and `pi-fabric-captain cards answer` refuse a caller whose cwd is at or below a fence too, so a worker can't answer its own card.
 
 ## Rules
 
