@@ -28,6 +28,12 @@ function noNewline(value: string): string {
   return value;
 }
 
+/** Seconds between restarts. */
+export const RESTART_SEC = 30;
+
+/** More than `burst` starts within `intervalSec` stops the unit; RESTART_SEC must let that happen. */
+export const START_LIMIT = { intervalSec: 1800, burst: 5 } as const;
+
 /** A path setting: `%` would start a systemd specifier. */
 const plain = (value: string): string => noNewline(value).replace(/%/g, "%%");
 
@@ -35,21 +41,28 @@ const plain = (value: string): string => noNewline(value).replace(/%/g, "%%");
 const quoted = (value: string): string =>
   `"${noNewline(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%")}"`;
 
-/** One `ExecStart=` word: systemd also expands `$VAR` there, so `$` becomes `$$`. */
+/**
+ * One `ExecStart=` argument: systemd also expands `$VAR` there, so `$` becomes `$$`. Not for the
+ * executable itself: systemd never unescapes `$$` in that word, so it stays `quoted`.
+ */
 const execWord = (value: string): string => quoted(value).replace(/\$/g, "$$$$");
 
 /**
  * The unit file text. It pins `PATH`, loads the optional env file, and runs the release snapshot,
  * never the repo checkout. It restarts after any failure (a crash exits `RUN_EXIT.error`, a kill is a
  * signal) but not after `run` exits `RUN_EXIT.blocked` on a blocked slice, which would only loop.
+ * An error that repeats stops for good: `START_LIMIT.burst` starts, `RESTART_SEC` apart, fit well inside
+ * `START_LIMIT.intervalSec`, so systemd's start limit trips instead of restarting forever.
  */
 export function renderUnit(spec: UnitSpec): string {
   const cli = path.join(spec.releaseDir, "dist", "cli.js");
-  const exec = [spec.node, cli, "run", spec.repoRoot, spec.slug].map(execWord).join(" ");
+  const exec = [quoted(spec.node), ...[cli, "run", spec.repoRoot, spec.slug].map(execWord)].join(" ");
   return [
     "# Written by pi-fabric-captain start; the next start overwrites edits.",
     "[Unit]",
     `Description=${plain(`pi-fabric-captain for ${spec.repoRoot}`)}`,
+    `StartLimitIntervalSec=${START_LIMIT.intervalSec}`,
+    `StartLimitBurst=${START_LIMIT.burst}`,
     "",
     "[Service]",
     "Type=exec",
@@ -59,7 +72,7 @@ export function renderUnit(spec: UnitSpec): string {
     `ExecStart=${exec}`,
     "Restart=on-failure",
     `RestartPreventExitStatus=${RUN_EXIT.blocked}`,
-    "RestartSec=30",
+    `RestartSec=${RESTART_SEC}`,
     "",
     "[Install]",
     "WantedBy=default.target",
