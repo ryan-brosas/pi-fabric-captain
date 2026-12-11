@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   integrateSlice,
+  parseGitVersion,
   prepareBaseWorktree,
   prepareSliceWorktree,
   refKind,
@@ -108,9 +109,24 @@ describe("Captain risk classification and lens table", () => {
     ];
     for (const file of gateFiles) expect(classifyRisk([file], 10).lenses).toContain("law-guard");
     expect(classifyRisk(["src/app/main.ts"], 10).lenses).toEqual(["reviewer"]);
-    expect(classifyRisk(["src/captain/provider.ts", "src/captain/types.ts"], 10).lenses).toEqual([
-      "reviewer",
-    ]);
+    expect(classifyRisk(["src/captain/types.ts"], 10).lenses).toEqual(["reviewer"]);
+  });
+
+  test("the worker boundary needs security-reviewer", () => {
+    const boundary = [
+      "src/captain/provider.ts",
+      "src/herdr/spawn-fence.ts",
+      "src/herdr/runner-factory.ts",
+      "src/herdr-runners.ts",
+    ];
+    for (const file of boundary) expect(classifyRisk([file], 10).lenses).toContain("security-reviewer");
+    expect(classifyRisk(["src/herdr/settlement.ts"], 10).lenses).toEqual(["reviewer"]);
+  });
+
+  test("parses git versions for the 2.41 floor", () => {
+    expect(parseGitVersion("git version 2.41.0")).toEqual([2, 41]);
+    expect(parseGitVersion("git version 2.53.1.windows.1")).toEqual([2, 53]);
+    expect(parseGitVersion("hub version 3")).toBeNull();
   });
 
   test("refKind classifies git refs before any write", () => {
@@ -377,6 +393,38 @@ describe("Captain git Refinery on the kernel merge gate", () => {
     } finally {
       store.close();
       fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses to verify with a git older than 2.41", () => {
+    const repo = initGitRepo();
+    const store = new CaptainStore(repo);
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "old-git-"));
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const oldPath = process.env.PATH;
+    try {
+      store.initMission({ slug: "og", goal: "Old git" });
+      prepareBaseWorktree(store, "og");
+      store.addSlice({ missionSlug: "og", id: "g1", title: "G", scopeGlobs: ["g/**"] });
+      expect(store.claimSlice("og", "g1").ok).toBe(true);
+      const wt = prepareSliceWorktree(store, "og", "g1");
+      commitFile(wt.worktreePath, "g/file.txt", "g\n", "g");
+      fs.writeFileSync(
+        path.join(bin, "git"),
+        `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "git version 2.40.1"; exit 0; fi\nexec ${realGit} "$@"\n`,
+        { mode: 0o755 },
+      );
+      process.env.PATH = `${bin}:${oldPath}`;
+      expect(() => verifySlice(store, "og", "g1", { commands: ["true"] })).toThrow(
+        "Captain needs git 2.41 or later",
+      );
+      process.env.PATH = oldPath;
+      expect(verifySlice(store, "og", "g1", { commands: ["true"] }).passed).toBe(true);
+    } finally {
+      process.env.PATH = oldPath;
+      store.close();
+      fs.rmSync(repo, { recursive: true, force: true });
+      fs.rmSync(bin, { recursive: true, force: true });
     }
   });
 
