@@ -6,7 +6,7 @@ import type { MissionRecord, SliceRecord } from "../types.js";
 import { type CommandRunner, firstLine } from "./exec.js";
 import { realish } from "./paths.js";
 import { checkDrivePaths, checkGit, checkPlan, checkPlatform, checkUnitCode } from "./preflight.js";
-import { planRelease, type Release, writeRelease } from "./release.js";
+import { BuildRefusal, planRelease, type Release, writeRelease } from "./release.js";
 import {
   fixedPath,
   PROOF_TOOLS,
@@ -45,6 +45,8 @@ export interface StartResult {
   refusals: Refusal[];
   recovered: Recovery[];
   unitPath?: string;
+  /** Set when start stopped an active unit and then failed: whether the old unit runs again. */
+  unitState?: "running" | "stopped";
 }
 
 interface Ready {
@@ -101,7 +103,14 @@ function preflight(root: string, mission: MissionRecord, slices: SliceRecord[], 
     tools = pinTools(root, PROOF_TOOLS, deps, tools.pins);
     if (tools.refusals.length > 0) return { refusals: [...refusals, ...tools.refusals] };
   }
-  const release = planRelease(deps.packageRoot, deps.paths.releasesRoot, deps.run, git);
+  let release: Release;
+  try {
+    release = planRelease(deps.packageRoot, deps.paths.releasesRoot, deps.run, git);
+  } catch (e) {
+    // A stale or missing build stamp, or a symlink in dist/, is the user's to fix: refuse, don't fail.
+    if (!(e instanceof BuildRefusal)) throw e;
+    return { refusals: [...refusals, { rule: "bad-build" as const, reason: e.message }] };
+  }
   const env: UnitEnv = {
     workingDirectory: release.dir,
     envFile: deps.paths.envFile,
@@ -141,7 +150,8 @@ function warnEnvFile(envFile: string, err: (line: string) => void): void {
 
 /**
  * `start <repo> <slug>`: pre-flight, unit generation, confirmation, then release snapshot, worktree
- * recovery, install and start. A refused or declined start changes nothing.
+ * recovery, install and start. A refused or declined start changes nothing. Once start has stopped an
+ * active unit, any later failure starts the old unit again and says whether it runs (exit 2).
  */
 export async function startMission(repo: string, slug: string, deps: StartDeps): Promise<StartResult> {
   const given = path.resolve(repo);
@@ -153,6 +163,38 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     deps.err(`start ${slug} refused:`);
     for (const r of refusals) deps.err(`  ${r.rule}: ${r.reason}`);
     return { code: 1, refusals, recovered };
+  };
+  const systemctl = (...args: string[]) => deps.run("systemctl", ["--user", ...args]);
+  /** Set once start stopped an active unit; a later failure must bring the old unit back. */
+  let undo: { name: string; unitPath: string; current: string | null; wrote: boolean } | null = null;
+  let recovered: Recovery[] = [];
+  const rollback = (line: string, refusals: Refusal[] = []): StartResult => {
+    const u = undo as NonNullable<typeof undo>;
+    deps.err(line);
+    for (const r of refusals) deps.err(`  ${r.rule}: ${r.reason}`);
+    let why: string | null = null;
+    if (u.wrote) {
+      try {
+        if (u.current === null) fs.rmSync(u.unitPath, { force: true });
+        else writeUnitFile(u.unitPath, u.current);
+        const reload = systemctl("daemon-reload");
+        if (reload.status !== 0) why = `systemctl --user daemon-reload failed: ${firstLine(reload)}`;
+      } catch (e) {
+        why = `could not put the old unit file back: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
+    if (why === null) {
+      systemctl("reset-failed", u.name);
+      const again = systemctl("start", u.name);
+      if (again.status !== 0) why = `systemctl --user start ${u.name} failed: ${firstLine(again)}`;
+    }
+    const unitState = why === null ? "running" : "stopped";
+    deps.err(
+      why === null
+        ? `${u.name} was stopped for this start and is running again on its old unit`
+        : `${u.name} is stopped: start stopped it, then failed, and could not start it again (${why})`,
+    );
+    return { code: 2, refusals, recovered, unitState };
   };
   if (!fs.existsSync(path.join(given, ".pi", "captains", "captain.sqlite")))
     return fail(`No Captain store in ${given}`);
@@ -176,13 +218,18 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     const unitPath = path.join(deps.paths.unitDir, name);
     const current = fs.existsSync(unitPath) ? fs.readFileSync(unitPath, "utf8") : null;
     const changed = current !== text;
+    const isActive = () => systemctl("is-active", "--quiet", name).status === 0;
+    // An active, unchanged unit is not stopped, so its half-made worktrees stay: nothing to ask about.
+    const leaveMoves = moves.length > 0 && !changed && isActive();
     if (changed) {
       deps.out(`${current === null ? "New" : "Changed"} unit ${unitPath}:`);
       deps.out(text);
     }
-    for (const m of moves) deps.out(`will move half-made slice ${m.sliceId} worktree aside (${m.detail})`);
+    if (leaveMoves)
+      deps.out(`${name} is running, so half-made worktrees were left alone; stop it and start again`);
+    else for (const m of moves) deps.out(`will move half-made slice ${m.sliceId} worktree aside (${m.detail})`);
     // Ask before anything changes: a new or changed unit, or a worktree to move, even under an unchanged unit.
-    if (changed || moves.length > 0) {
+    if (changed || (moves.length > 0 && !leaveMoves)) {
       const question = changed
         ? `Install and start ${name}?`
         : `Move those worktrees aside and start ${name}?`;
@@ -197,36 +244,42 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     }
 
     writeRelease(release);
-    let recovered: Recovery[] = [];
-    if (moves.length > 0) {
-      const active = deps.run("systemctl", ["--user", "is-active", "--quiet", name]).status === 0;
-      if (active && !changed) {
-        deps.out(`${name} is running, so half-made worktrees were left alone; stop it and start again`);
-      } else {
-        let todo = moves;
-        if (active) {
-          // The unit restarts anyway, so stop the driver first, then move only what is still half-made.
-          const stop = deps.run("systemctl", ["--user", "stop", name]);
-          if (stop.status !== 0) return fail(`systemctl --user stop ${name} failed: ${firstLine(stop)}`);
-          const again = planRecovery(mission, store.listSlices(slug), deps.run, git).moves;
-          todo = again.filter((m) => moves.some((p) => p.sliceId === m.sliceId && p.dir === m.dir));
-        }
-        const done = applyRecovery(mission, todo, deps.run, deps.now(), git);
-        recovered = done.recovered;
-        for (const r of recovered)
-          deps.out(`recovered slice ${r.sliceId} worktree (${r.detail}): moved to ${r.movedTo}`);
-        if (done.refusals.length > 0) return refuse(done.refusals, recovered);
+    if (moves.length > 0 && !leaveMoves) {
+      let todo = moves;
+      if (changed && isActive()) {
+        // The unit restarts anyway, so stop the driver first, then move only what is still half-made.
+        const stop = systemctl("stop", name);
+        if (stop.status !== 0) return fail(`systemctl --user stop ${name} failed: ${firstLine(stop)}`);
+        undo = { name, unitPath, current, wrote: false };
+        const again = planRecovery(mission, store.listSlices(slug), deps.run, git).moves;
+        todo = again.filter((m) => moves.some((p) => p.sliceId === m.sliceId && p.dir === m.dir));
+      }
+      const done = applyRecovery(mission, todo, deps.run, deps.now(), git);
+      recovered = done.recovered;
+      for (const r of recovered)
+        deps.out(`recovered slice ${r.sliceId} worktree (${r.detail}): moved to ${r.movedTo}`);
+      if (done.refusals.length > 0) {
+        if (undo) return rollback(`start ${slug} failed after stopping ${name}:`, done.refusals);
+        return refuse(done.refusals, recovered);
       }
     }
-    if (changed) writeUnitFile(unitPath, text);
-    for (const args of [["daemon-reload"], ["enable", name], [changed ? "restart" : "start", name]]) {
-      const r = deps.run("systemctl", ["--user", ...args]);
-      if (r.status !== 0) return fail(`systemctl --user ${args.join(" ")} failed: ${firstLine(r)}`);
+    if (changed) {
+      writeUnitFile(unitPath, text);
+      if (undo) undo.wrote = true;
+    }
+    // reset-failed first: a user who runs start asked for a start, and a tripped start limit refuses one.
+    const steps = [["daemon-reload"], ["enable", name], ["reset-failed", name], [changed ? "restart" : "start", name]];
+    for (const args of steps) {
+      const r = systemctl(...args);
+      if (r.status === 0 || args[0] === "reset-failed") continue;
+      const line = `systemctl --user ${args.join(" ")} failed: ${firstLine(r)}`;
+      return undo ? rollback(line) : fail(line);
     }
     deps.out(`started ${name} for mission ${slug} from release ${release.id}`);
     return { code: 0, refusals: [], recovered, unitPath };
   } catch (e) {
-    return fail(`start ${slug} failed: ${e instanceof Error ? e.message : String(e)}`);
+    const line = `start ${slug} failed: ${e instanceof Error ? e.message : String(e)}`;
+    return undo ? rollback(line) : fail(line);
   } finally {
     store.close();
   }

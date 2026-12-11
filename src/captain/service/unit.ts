@@ -52,8 +52,9 @@ const execWord = (value: string): string => quoted(value).replace(/\$/g, "$$$$")
  * never the repo checkout. It restarts after any failure (a crash exits `RUN_EXIT.error`, a kill is a
  * signal) but not after `run` exits `RUN_EXIT.blocked` on a blocked slice or `RUN_EXIT.paused` on a paused
  * mission, which would only loop.
- * An error that repeats stops for good: `START_LIMIT.burst` starts, `RESTART_SEC` apart, fit well inside
- * `START_LIMIT.intervalSec`, so systemd's start limit trips instead of restarting forever.
+ * An error that repeats fast stops the unit: more than `START_LIMIT.burst` starts within
+ * `START_LIMIT.intervalSec` trips systemd's start limit, so a run that fails in under about 360 s
+ * (1800 s / 5) stops after the sixth start. A run that lasts longer before each failure keeps restarting.
  */
 export function renderUnit(spec: UnitSpec): string {
   const cli = path.join(spec.releaseDir, "dist", "cli.js");

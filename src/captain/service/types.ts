@@ -14,7 +14,8 @@ export type PreflightRule =
   | "unit-invalid"
   | "not-confirmed"
   | "mission-finished"
-  | "repo-mismatch";
+  | "repo-mismatch"
+  | "bad-build";
 
 /**
  * What `run` exits with. The unit restarts on any failure except `blocked` and `paused` (a mission

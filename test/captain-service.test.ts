@@ -325,6 +325,7 @@ describe("first start", () => {
         expect(systemctlCalls(h).map((c) => c.slice(2))).toEqual([
           ["daemon-reload"],
           ["enable", name],
+          ["reset-failed", name],
           ["restart", name],
         ]);
       } finally {

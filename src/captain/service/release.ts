@@ -12,11 +12,18 @@ export interface Release {
   packageRoot: string;
 }
 
+/** A build that start refuses (exit 1) rather than fails on: a stale or missing stamp, or a symlink in `dist/`. */
+export class BuildRefusal extends Error {}
+
+/** Code-unit order, the same under every locale, so one `dist/` gets one id on every machine. */
+const byName = (a: fs.Dirent, b: fs.Dirent): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
 function hashTree(root: string, hash: crypto.Hash): void {
-  for (const entry of fs
-    .readdirSync(root, { withFileTypes: true })
-    .sort((a, b) => a.name.localeCompare(b.name))) {
+  for (const entry of fs.readdirSync(root, { withFileTypes: true }).sort(byName)) {
     const p = path.join(root, entry.name);
+    // tsc never writes links, and a copied link would still point into the checkout.
+    if (entry.isSymbolicLink())
+      throw new BuildRefusal(`${p} is a symlink, which a release can't hold; remove it and run \`bun run build\` again`);
     // Framed by type and length, so no two different trees feed the hash the same bytes.
     if (entry.isDirectory()) {
       hash.update(`d\0${entry.name}\0`);
@@ -52,7 +59,7 @@ export function readStamp(packageRoot: string): BuildStamp | null {
   if (!fs.existsSync(file)) return null;
   const v = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<BuildStamp> | null;
   if (!v || !(v.sha === null || typeof v.sha === "string") || typeof v.dirty !== "boolean")
-    throw new Error(`${file} is not a build stamp; run \`bun run build\` again`);
+    throw new BuildRefusal(`${file} is not a build stamp; run \`bun run build\` again`);
   return { sha: v.sha, dirty: v.dirty };
 }
 
@@ -71,9 +78,9 @@ export function releaseId(packageRoot: string, run: CommandRunner, git = "git"):
   const dist = path.join(packageRoot, "dist");
   if (head?.status === 0) {
     const sha = head.stdout.trim();
-    if (!stamp) throw new Error(`${dist} has no build stamp; run \`bun run build\` first`);
+    if (!stamp) throw new BuildRefusal(`${dist} has no build stamp; run \`bun run build\` first`);
     if (stamp.sha !== sha)
-      throw new Error(
+      throw new BuildRefusal(
         `${dist} was built from ${stamp.sha ?? "no commit"}, but HEAD is ${sha}; run \`bun run build\` again`,
       );
   }

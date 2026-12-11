@@ -39,7 +39,10 @@ describe("recovery under an unchanged unit", () => {
         expect(fs.readFileSync(path.join(dir, "README.md"), "utf8")).toBe("partial");
         expect(fs.existsSync(path.join(repo, ".pi", "captains", "m", "recovered"))).toBe(false);
         expect(touched(h.calls)).toEqual([]);
-        expect(systemctlCalls(h)).toEqual([]);
+        // Nit 7: start asks whether the unit runs before asking to move anything; that read is the only call.
+        expect(systemctlCalls(h)).toEqual([
+          ["systemctl", "--user", "is-active", "--quiet", unitName(fs.realpathSync(repo), runCommand)],
+        ]);
 
         h.deps.confirm = undefined;
         const quiet = await startMission(repo, "m", h.deps);
@@ -67,7 +70,7 @@ describe("recovery under an active unit", () => {
         expect(r.recovered.map((x) => x.sliceId)).toEqual(["a"]);
         expect(fs.existsSync(dir)).toBe(false);
         const verbs = systemctlCalls(h).map((c) => c[2]);
-        expect(verbs).toEqual(["is-active", "stop", "daemon-reload", "enable", "restart"]);
+        expect(verbs).toEqual(["is-active", "stop", "daemon-reload", "enable", "reset-failed", "restart"]);
         const stopAt = h.calls.findIndex((c) => c[0] === "systemctl" && c[2] === "stop");
         const pruneAt = h.calls.findIndex((c) => c.includes("prune"));
         expect(stopAt).toBeGreaterThanOrEqual(0);
@@ -206,6 +209,10 @@ describe("release label", () => {
       const one = tree("one", { x: "y\0z" });
       const two = tree("two", { x: "", y: "z" });
       expect(contentHash(one)).not.toBe(contentHash(two));
+      // Should-fix 3 (M7): with type and name framed but no length, both feed "f\0x\0Af\0y\0B".
+      const three = tree("three", { x: "A", y: "B" });
+      const four = tree("four", { x: "Af\0y\0B" });
+      expect(contentHash(three)).not.toBe(contentHash(four));
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

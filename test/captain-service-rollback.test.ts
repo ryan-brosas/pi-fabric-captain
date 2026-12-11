@@ -1,0 +1,310 @@
+import { describe, expect, test } from "bun:test";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { CommandRunner } from "../src/captain/service/exec.js";
+import { runCommand } from "../src/captain/service/exec.js";
+import { contentHash, STAMP_FILE } from "../src/captain/service/release.js";
+import { startMission } from "../src/captain/service/start.js";
+import { unitName } from "../src/captain/service/unit.js";
+import {
+  halfMade,
+  type Harness,
+  harness,
+  override,
+  plan,
+  refusedWith,
+  stampBuild,
+  systemctlCalls,
+} from "./service-harness.js";
+import { git, withRepo } from "./step-fixtures.js";
+
+const verbs = (h: Harness) => systemctlCalls(h).map((c) => c.slice(2));
+
+/** Records every systemctl call, including ones an override answers; `fail` names verbs that exit 1. */
+function systemctlLog(h: Harness, fail: (verb: string) => boolean): string[][] {
+  const log: string[][] = [];
+  const base: CommandRunner = h.deps.run;
+  h.deps.run = (file, args, opts) => {
+    if (file === "systemctl") {
+      log.push(args.slice(1));
+      if (fail(args[1] ?? "")) return { status: 1, stdout: "", stderr: `Job ${args[1]} failed` };
+    }
+    return base(file, args, opts);
+  };
+  return log;
+}
+
+describe("should-fix 1: a failure after stopping an active unit starts the old unit again", () => {
+  test(
+    "probe A: prune fails after stop; the old unit is started and the result says it runs",
+    withRepo(async (repo, store) => {
+      plan(store);
+      halfMade(repo);
+      const h = harness();
+      h.state.active = true;
+      const name = unitName(fs.realpathSync(repo), runCommand);
+      h.deps.run = override(h.deps.run, (_f, a) => (a.includes("prune") ? "!fatal: index.lock exists" : null));
+      try {
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(2);
+        expect(r.unitState).toBe("running");
+        expect(r.refusals.map((x) => x.rule)).toEqual(["broken-worktree"]);
+        expect(verbs(h)).toEqual([
+          ["is-active", "--quiet", name],
+          ["stop", name],
+          ["reset-failed", name],
+          ["start", name],
+        ]);
+        const text = h.lines.join("\n");
+        expect(text).toContain("is running again on its old unit");
+        expect(text).not.toContain("refused");
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+
+  test(
+    "probe A, start fails too: the result says the unit is stopped",
+    withRepo(async (repo, store) => {
+      plan(store);
+      halfMade(repo);
+      const h = harness();
+      h.state.active = true;
+      h.deps.run = override(h.deps.run, (_f, a) => (a.includes("prune") ? "!fatal: index.lock exists" : null));
+      const log = systemctlLog(h, (v) => v === "start");
+      try {
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(2);
+        expect(r.unitState).toBe("stopped");
+        expect(log.map((a) => a[0])).toEqual(["is-active", "stop", "reset-failed", "start"]);
+        expect(h.lines.join("\n")).toContain("is stopped: start stopped it, then failed");
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+
+  test(
+    "probe B: the unit file write fails with EACCES after stop; the old unit is started",
+    withRepo(async (repo, store) => {
+      plan(store);
+      halfMade(repo);
+      const h = harness();
+      h.state.active = true;
+      const name = unitName(fs.realpathSync(repo), runCommand);
+      fs.mkdirSync(h.deps.paths.unitDir, { recursive: true });
+      fs.chmodSync(h.deps.paths.unitDir, 0o500);
+      try {
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(2);
+        expect(r.unitState).toBe("running");
+        expect(r.recovered.map((x) => x.sliceId)).toEqual(["a"]);
+        expect(verbs(h)).toEqual([
+          ["is-active", "--quiet", name],
+          ["stop", name],
+          ["reset-failed", name],
+          ["start", name],
+        ]);
+        const text = h.lines.join("\n");
+        expect(text).toContain("EACCES");
+        expect(text).toContain("is running again on its old unit");
+      } finally {
+        fs.chmodSync(h.deps.paths.unitDir, 0o700);
+        h.cleanup();
+      }
+    }),
+  );
+
+  test(
+    "a failing restart after the new unit was written puts the old unit file back first",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      try {
+        const first = await startMission(repo, "m", h.deps);
+        expect(first.code).toBe(0);
+        const unitPath = first.unitPath ?? "";
+        fs.writeFileSync(unitPath, `${fs.readFileSync(unitPath, "utf8")}# old\n`);
+        const old = fs.readFileSync(unitPath, "utf8");
+        halfMade(repo);
+        h.state.active = true;
+        const log = systemctlLog(h, (v) => v === "restart");
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(2);
+        expect(r.unitState).toBe("running");
+        expect(fs.readFileSync(unitPath, "utf8")).toBe(old);
+        expect(log.map((a) => a[0])).toEqual([
+          "is-active",
+          "stop",
+          "daemon-reload",
+          "enable",
+          "reset-failed",
+          "restart",
+          "daemon-reload",
+          "reset-failed",
+          "start",
+        ]);
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+});
+
+describe("should-fix 2: reset-failed before start", () => {
+  test(
+    "reset-failed runs right before start, and its failure is ignored",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      const name = unitName(fs.realpathSync(repo), runCommand);
+      try {
+        expect((await startMission(repo, "m", h.deps)).code).toBe(0);
+        const log = systemctlLog(h, (v) => v === "reset-failed");
+        expect((await startMission(repo, "m", h.deps)).code).toBe(0);
+        expect(log).toEqual([["daemon-reload"], ["enable", name], ["reset-failed", name], ["start", name]]);
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+});
+
+describe("should-fix 3 (M3): re-plan after stop", () => {
+  test(
+    "a worktree the stopped driver finished is healthy on re-plan and does not move",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const dir = halfMade(repo);
+      const h = harness();
+      h.state.active = true;
+      h.deps.run = override(h.deps.run, (f, a) => {
+        if (f === "systemctl" && a[1] === "stop") {
+          // The driver finishes its checkout as it shuts down.
+          fs.rmSync(dir, { recursive: true, force: true });
+          git(repo, ["worktree", "add", "-q", "-b", "captain/m/slice/a", dir, "main"]);
+        }
+        return null;
+      });
+      try {
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(0);
+        expect(r.recovered).toEqual([]);
+        expect(fs.existsSync(path.join(dir, ".git"))).toBe(true);
+        expect(fs.existsSync(path.join(repo, ".pi", "captains", "m", "recovered"))).toBe(false);
+        expect(h.calls.some((c) => c.includes("prune"))).toBe(false);
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+});
+
+describe("nit 7: an active, unchanged unit", () => {
+  test(
+    "does not ask about moving worktrees, since nothing will move",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      try {
+        expect((await startMission(repo, "m", h.deps)).code).toBe(0);
+        const dir = halfMade(repo);
+        h.state.active = true;
+        const asked: string[] = [];
+        h.deps.yes = false;
+        h.deps.confirm = async (q) => {
+          asked.push(q);
+          return false;
+        };
+        const r = await startMission(repo, "m", h.deps);
+        expect(asked).toEqual([]);
+        expect(r.code).toBe(0);
+        expect(fs.existsSync(path.join(dir, "README.md"))).toBe(true);
+        expect(h.lines.some((l) => l.includes("will move"))).toBe(false);
+        expect(h.lines.some((l) => l.includes("left alone"))).toBe(true);
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+});
+
+/** A git package with `/dist/` ignored, one commit and a stamped dist. */
+function stampedPkg(tmp: string): string {
+  const pkg = path.join(tmp, "pkg");
+  fs.mkdirSync(path.join(pkg, "dist"), { recursive: true });
+  git(pkg, ["init", "-q", "-b", "main"]);
+  fs.writeFileSync(path.join(pkg, ".gitignore"), "/dist/\n");
+  fs.writeFileSync(path.join(pkg, "package.json"), "{}\n");
+  git(pkg, ["add", "."]);
+  git(pkg, ["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "v1"]);
+  fs.writeFileSync(path.join(pkg, "dist", "cli.js"), "built");
+  stampBuild(pkg);
+  return pkg;
+}
+
+describe("build refusals", () => {
+  test(
+    "nit 1: a stale or missing build stamp refuses the start with exit 1",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      try {
+        const pkg = stampedPkg(h.tmp);
+        h.deps.packageRoot = pkg;
+        fs.writeFileSync(path.join(pkg, "src.txt"), "v2\n");
+        git(pkg, ["add", "."]);
+        git(pkg, ["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "v2"]);
+        const stale = await refusedWith(h, repo, "bad-build");
+        expect(stale.refusals[0]?.reason).toContain("run `bun run build` again");
+        fs.rmSync(path.join(pkg, "dist", STAMP_FILE));
+        const missing = await refusedWith(h, repo, "bad-build");
+        expect(missing.refusals[0]?.reason).toContain("no build stamp; run `bun run build`");
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+
+  test(
+    "nit 2: a symlink in dist is refused with a clear message",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      try {
+        const pkg = stampedPkg(h.tmp);
+        fs.symlinkSync("cli.js", path.join(pkg, "dist", "link.js"));
+        expect(() => contentHash(pkg)).toThrow("is a symlink");
+        h.deps.packageRoot = pkg;
+        const r = await refusedWith(h, repo, "bad-build");
+        expect(r.refusals[0]?.reason).toContain(`${path.join(pkg, "dist", "link.js")} is a symlink`);
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+
+  test("nit 3: hashTree orders names by code unit, not by locale", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-order-"));
+    try {
+      fs.mkdirSync(path.join(tmp, "dist"));
+      fs.writeFileSync(path.join(tmp, "package.json"), "{}");
+      fs.writeFileSync(path.join(tmp, "dist", "a"), "lower");
+      fs.writeFileSync(path.join(tmp, "dist", "B"), "upper");
+      // "B" (0x42) sorts before "a" (0x61) by code unit; localeCompare puts "a" first.
+      const want = crypto
+        .createHash("sha256")
+        .update("f\x00B\x005\x00upper")
+        .update("f\x00a\x005\x00lower")
+        .update("\0package.json\0{}")
+        .digest("hex")
+        .slice(0, 12);
+      expect(contentHash(tmp)).toBe(want);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
