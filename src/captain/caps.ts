@@ -1,4 +1,4 @@
-import { graceFor, type Meter, mayStart } from "./kernel.js";
+import { graceFor, MAX_NAT, type Meter, mayStart } from "./kernel.js";
 import type { Caps, MissionRecord, WorkerRecord } from "./types.js";
 
 export const DEFAULT_CAPS: Caps = {
@@ -9,6 +9,34 @@ export const DEFAULT_CAPS: Caps = {
   maxRetries: 2,
   maxSplitDepth: 2,
 };
+
+/** A whole number from 0 to `MAX_NAT`, the largest the kernel takes, or a RangeError naming `what`. */
+export function wholeNumber(what: string, n: unknown): number {
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > MAX_NAT) {
+    throw new RangeError(`${what} must be a whole number from 0 to ${MAX_NAT}, got ${String(n)}`);
+  }
+  return n;
+}
+
+/**
+ * `base` with each given cap checked and set: whole numbers, or null for a cap that may be off. Refuses
+ * caps the kernel can't scale (cap + grace past `MAX_NAT`).
+ */
+export function resolveCaps(input: Partial<Caps> = {}, base: Caps = DEFAULT_CAPS): Caps {
+  const caps = { ...base };
+  for (const key of Object.keys(DEFAULT_CAPS) as (keyof Caps)[]) {
+    const v = input[key];
+    if (v === undefined) continue;
+    if (v === null && (key === "tokens" || key === "minutes" || key === "dollarCents")) caps[key] = null;
+    else (caps as Record<keyof Caps, number | null>)[key] = wholeNumber(`caps.${key}`, v);
+  }
+  try {
+    startRefusal({ caps, spend: { tokens: 0, workerSeconds: 0, dollarCents: 0 } });
+  } catch (err) {
+    throw new RangeError(`caps are too large for the kernel once scaled: ${(err as Error).message}`);
+  }
+  return caps;
+}
 
 export interface Meters {
   tokens: Meter;

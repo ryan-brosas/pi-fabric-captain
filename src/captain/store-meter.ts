@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
+import { resolveCaps } from "./caps.js";
 import { TOKEN_ERROR_MAX } from "./step/tokens.js";
-import type { Spend, WorkerRecord } from "./types.js";
+import type { Caps, Spend, WorkerRecord } from "./types.js";
 
 /**
  * Tables for 4.3 metering. `createSchema` runs this on a new database only, so any change here bumps
@@ -34,8 +35,14 @@ export interface Charged {
   tokens: number;
 }
 
-/** Why a mission stopped starting workers. `caps`: a cap was reached (4.3b's card answers it). */
-export type PauseCause = "caps";
+/**
+ * Why a mission stopped starting workers. `caps`: a cap was reached (4.3b's card answers it). `pi`: a Pi
+ * session paused it (`captain.pause`); its reason names who.
+ */
+export type PauseCause = "caps" | "pi";
+
+/** The spend caps `captain.set_caps` may change. Tokens and minutes stay set (pre-flight needs both). */
+export type CapsChange = Partial<Pick<Caps, "tokens" | "minutes" | "dollarCents">>;
 
 /** The last pause of a mission. Read it while `mission.status` is `paused`. */
 export interface MissionPause {
@@ -193,13 +200,19 @@ export class MeterTable {
   }
 
   /** Pauses an active mission and records why. Returns false when the mission was not active. */
-  pause(missionSlug: string, cause: PauseCause, reason: string, at: number): boolean {
-    const paused = this.store.transaction(() => this.pauseRow(missionSlug, cause, reason, at));
+  pause(missionSlug: string, cause: PauseCause, reason: string, at: number, by?: string): boolean {
+    const paused = this.store.transaction(() => this.pauseRow(missionSlug, cause, reason, at, by));
     if (paused) this.store.writeSnapshot(missionSlug);
     return paused;
   }
 
-  private pauseRow(missionSlug: string, cause: PauseCause, reason: string, at: number): boolean {
+  private pauseRow(
+    missionSlug: string,
+    cause: PauseCause,
+    reason: string,
+    at: number,
+    by: string | undefined,
+  ): boolean {
     const when = this.wholeNumber("pause.at", at);
     const res = this.db
       .prepare("UPDATE missions SET status = 'paused', updated_at = ? WHERE slug = ? AND status = 'active'")
@@ -212,8 +225,71 @@ export class MeterTable {
            cause = excluded.cause, reason = excluded.reason, paused_at = excluded.paused_at`,
       )
       .run(missionSlug, cause, reason, when);
-    this.store.recordEvent(missionSlug, "mission.paused", { cause, reason, at: when });
+    const event = by === undefined ? { cause, reason, at: when } : { cause, by, reason, at: when };
+    this.store.recordEvent(missionSlug, "mission.paused", event);
     return true;
+  }
+
+  /**
+   * Sets a paused mission active again and records who resumed it (`mission.resumed`). Returns false when
+   * it was not paused. A cap still reached pauses it again at the next step.
+   */
+  resume(missionSlug: string, by: string, reason: string, at: number): boolean {
+    const resumed = this.store.transaction(() => {
+      const when = this.wholeNumber("resume.at", at);
+      const res = this.db
+        .prepare("UPDATE missions SET status = 'active', updated_at = ? WHERE slug = ? AND status = 'paused'")
+        .run(when, missionSlug);
+      if (res.changes === 0) return false;
+      const pausedFor = this.lastPause(missionSlug)?.cause ?? null;
+      this.store.recordEvent(missionSlug, "mission.resumed", { by, reason, at: when, pausedFor });
+      return true;
+    });
+    if (resumed) this.store.writeSnapshot(missionSlug);
+    return resumed;
+  }
+
+  /**
+   * Changes a mission's spend caps and records the change (`mission.caps`). Token and minute caps stay
+   * whole numbers of at least 1; the dollar cap is whole cents. Refuses a finished mission. Spend is
+   * untouched: a cap below it pauses the mission at the next step, as any cap does.
+   */
+  setCaps(missionSlug: string, change: CapsChange, by: string, at: number): Caps {
+    for (const key of ["tokens", "minutes"] as const) {
+      const v = change[key];
+      if (v !== undefined && (typeof v !== "number" || v < 1))
+        throw new RangeError(`caps.${key} must stay set to a whole number of at least 1, got ${String(v)}`);
+    }
+    const caps = this.store.transaction(() => {
+      const row = this.db.prepare("SELECT * FROM missions WHERE slug = ?").get(missionSlug) as
+        | Record<string, unknown>
+        | undefined;
+      if (!row) throw new Error(`Unknown mission: ${missionSlug}`);
+      if (row.status === "completed" || row.status === "aborted")
+        throw new Error(`mission ${missionSlug} is ${String(row.status)}; its caps can't change`);
+      const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+      const before: Caps = {
+        tokens: num(row.token_cap),
+        minutes: num(row.minute_cap),
+        dollarCents: num(row.dollar_cap_cents),
+        gracePercent: Number(row.grace_percent),
+        maxRetries: Number(row.max_retries),
+        maxSplitDepth: Number(row.max_split_depth),
+      };
+      const next = resolveCaps(change, before);
+      const when = this.wholeNumber("caps.at", at);
+      this.db
+        .prepare(
+          "UPDATE missions SET token_cap = ?, minute_cap = ?, dollar_cap_cents = ?, updated_at = ? WHERE slug = ?",
+        )
+        .run(next.tokens, next.minutes, next.dollarCents, when, missionSlug);
+      const spendCaps = (c: Caps) => ({ tokens: c.tokens, minutes: c.minutes, dollarCents: c.dollarCents });
+      const event = { by, at: when, before: spendCaps(before), after: spendCaps(next) };
+      this.store.recordEvent(missionSlug, "mission.caps", event);
+      return next;
+    });
+    this.store.writeSnapshot(missionSlug);
+    return caps;
   }
 
   /** The mission's last pause, or null if it never paused. */
