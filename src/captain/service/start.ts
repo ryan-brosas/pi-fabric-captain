@@ -408,12 +408,18 @@ function activate(run: StartRun, u: UnitPlan): StartResult {
 /**
  * A 4.5a unit named its one mission in `ExecStart` and wrote no `mission.started`. The rewrite drops that slug,
  * and a mission its unit started has no worker until its first pass starts one, so mark it started here, or the
- * new unit would never drive it (re-check MF1).
+ * new unit would never drive it (re-check MF1). One you ran by hand since stays yours until its own start (Q50, N3).
  */
 function keepOldSlug(run: StartRun, store: CaptainStore, u: UnitPlan, info: StartInfo): void {
   const old = u.current === null ? null : unitSlug(u.current);
   if (old === null || old === run.slug || !store.getMission(old)) return;
   if (store.meter.startedMissions().has(old)) return;
+  if (store.meter.manualMissions().has(old)) {
+    run.deps.out(
+      `${u.name} was driving mission ${old}, but you ran it by hand, so it stays yours: run start ${old} to have the service drive it`,
+    );
+    return;
+  }
   store.meter.markStarted(old, info);
   run.deps.out(`${u.name} was driving mission ${old}; the new unit drives it on`);
 }

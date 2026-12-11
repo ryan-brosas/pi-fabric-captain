@@ -149,16 +149,18 @@ describe("one driver per repo (driver lock)", () => {
   );
 
   test(
-    "item 4: a waiting unit picks up the manual run's mission once that run ends (a worker record counts as started)",
+    "item 4, Q50: once a manual run ends, the waiting unit only watches its mission; it stays yours until start",
     withRepo(async (repo, store) => {
       missions(store);
       let holder: Child | undefined;
       let unit: Child | undefined;
       try {
-        // Nobody marked m started: only the manual run's builder record makes it count (4.5c rule).
+        // Nobody marked m started. Under 4.5c its manual builder's record made it count; Q50 (the user's
+        // changed rule): the manual run marks it manual, so the record doesn't make it the service's.
         expect(store.meter.startedMissions().has("m")).toBe(false);
         holder = await holding(repo);
-        expect(store.meter.startedMissions().has("m")).toBe(true);
+        expect(store.meter.startedMissions().has("m")).toBe(false);
+        expect(store.meter.manualMissions()).toEqual(new Set(["m"]));
         expect(store.meter.startedMissions().has("n")).toBe(false);
         unit = captain(["unit", repo], { a: { hang: true } });
         await until("the unit's waiting line", () =>
@@ -168,9 +170,16 @@ describe("one driver per repo (driver lock)", () => {
         holder.proc.kill("SIGINT");
         expect((await holder.exit).signal).toBe("SIGINT");
         await until("the unit's take-over", () => (unit as Child).out().includes("driving this repo now"));
+        // It steps m only for the worker the manual run left behind (settled here: FakeHost doesn't know it).
         await until("the unit to step m", () => /\bm step \d+ /.test((unit as Child).out()));
-        // Its pass ends with where m stands: the unit took the mission over as its own.
-        await until("the unit's report on m", () => /^mission m: /m.test((unit as Child).out()));
+        // Then nothing is left for it: m stays yours, so no report on m and no hold on the unit.
+        await until("the unit's end", () => (unit as Child).out().includes("no unfinished missions left"));
+        const text = (unit as Child).out();
+        expect(text).not.toMatch(/^mission m: /m);
+        expect(text).not.toMatch(/\bm step \d+ (fail|escalate|claim|startWorker|verify|merge|complete) /);
+        expect(text).toMatch(/\bm step \d+ settle a builder failed /);
+        expect(store.getSlice("m", "a")?.status).toBe("in_progress");
+        expect(store.meter.startedMissions().has("m")).toBe(false);
         expect((unit as Child).out()).not.toMatch(/\bn step \d+ /);
         if (process.env.CAPTAIN_SHOW_ITEM4) console.log((unit as Child).out());
       } finally {

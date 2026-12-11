@@ -31,10 +31,10 @@ export function unfinishedMissions(store: CaptainStore): string[] {
 
 /**
  * Whether the unit drives a mission, and if not, why (re-check 2 N1): `ended` (completed or aborted),
- * `done` (it has slices and every one is done or dropped), `not-started` (no `mission.started`, or no such
- * mission), else `drives`.
+ * `done` (it has slices and every one is done or dropped), `manual` (run by hand and not started since: it
+ * stays yours, Q50), `not-started` (no `mission.started`, or no such mission), else `drives`.
  */
-export type ServiceDrive = "drives" | "not-started" | "done" | "ended";
+export type ServiceDrive = "drives" | "not-started" | "manual" | "done" | "ended";
 
 /**
  * The one rule `unfinishedMissions` applies to each mission (above), with the reason it fails. The wake's note
@@ -52,7 +52,8 @@ export function serviceDrive(
   const outcomes = [...sliceOutcomes(store.listSlices(m.slug)).values()];
   // A slice you dropped from a card counts as accepted, as in `missionExit`.
   if (outcomes.length > 0 && outcomes.every((o) => o === "done" || o === "dropped")) return "done";
-  return started.has(m.slug) ? "drives" : "not-started";
+  if (started.has(m.slug)) return "drives";
+  return store.meter.manualMissions().has(m.slug) ? "manual" : "not-started";
 }
 
 /** Whether the unit drives `slug`: `serviceDrive` says `drives`. */
@@ -111,13 +112,24 @@ export function disableWhenDone(store: CaptainStore, unit: string, run: CommandR
 /**
  * What the unit steps each pass (ADR 0001: one service drives every mission of its repo): every
  * unfinished mission that is active, plus a paused one that still has unsettled workers, so its cap
- * grace can stop them and the meter keeps counting them.
+ * grace can stop them and the meter keeps counting them. A manual mission's live workers (a manual run
+ * ended by Ctrl-C leaves its `hc` workers running) join the same way, but only to be watched (`watched`).
  */
 export function repoMissions(store: CaptainStore): string[] {
-  return unfinishedMissions(store).filter(
+  const driven = unfinishedMissions(store).filter(
     (slug) => store.getMission(slug)?.status === "active" || store.listUnsettledWorkers(slug).length > 0,
   );
+  const manual = [...store.meter.manualMissions()].filter(
+    (slug) => watched(store, slug) && store.listUnsettledWorkers(slug).length > 0,
+  );
+  return [...driven, ...manual].sort();
 }
+
+/**
+ * Whether the unit only watches `slug` (Q50): a mission run by hand stays yours until `start`, so the unit
+ * settles and meters its live workers and enforces its caps, and starts, merges and answers nothing.
+ */
+export const watched = (store: CaptainStore, slug: string): boolean => serviceDrive(store, slug) === "manual";
 
 /** The unit's exit over all its missions: blocked if any is, else paused if any is, else merged. */
 export function combineExits(codes: readonly RunExitCode[]): RunExitCode {
@@ -148,7 +160,7 @@ export async function driveRepo(store: CaptainStore, options: DriveRepoOptions):
   const { unit, run, out, err } = options;
   for (;;) {
     // driveMissions returns only once a pass has stepped every mission repoMissions names.
-    await driveMissions(store, repoMissions, options);
+    await driveMissions(store, repoMissions, { ...options, watch: watched });
     const started = store.meter.startedMissions();
     const open = store
       .listMissions()
