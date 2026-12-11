@@ -331,14 +331,10 @@ export class CaptainStore {
         return { ok: false, reason: `Unmet dependencies: ${missingDeps.join(", ")}` };
       }
 
-      const activeSlices = all.filter((s) => s.status === "in_progress");
-      const conflicts = findScopeConflicts(slice.scopeGlobs, activeSlices);
-      if (conflicts.length > 0) {
+      const leased = this.scopeRefusal(slice, all);
+      if (leased) {
         this.db.exec("ROLLBACK");
-        return {
-          ok: false,
-          reason: `Scope lease conflict with ${conflicts.map((c) => `${c.sliceId}(${c.overlap})`).join(", ")}`,
-        };
+        return { ok: false, reason: leased };
       }
 
       const refusal = startRefusal(mission);
@@ -570,13 +566,29 @@ export class CaptainStore {
     return r;
   }
 
-  /** Sends a completed slice back to a builder to resolve a conflicted rebase, and counts it. */
+  /** Why a slice can't take its scope lease: another in-progress slice holds an overlapping scope. */
+  private scopeRefusal(slice: SliceRecord, all: SliceRecord[]): string | null {
+    const active = all.filter((s) => s.status === "in_progress" && s.id !== slice.id);
+    const conflicts = findScopeConflicts(slice.scopeGlobs, active);
+    if (conflicts.length === 0) return null;
+    return `Scope lease conflict with ${conflicts.map((c) => `${c.sliceId}(${c.overlap})`).join(", ")}`;
+  }
+
+  /**
+   * Sends a completed slice back to a builder to resolve a conflicted rebase, and counts it. Takes the
+   * scope lease like a claim: while another in-progress slice holds an overlapping scope, it refuses and
+   * the slice waits, completed, for a later step.
+   */
   reopenForRebuild(
     missionSlug: string,
     sliceId: string,
     reason: string,
   ): { ok: true } | { ok: false; reason: string } {
-    const refused = this.transaction(() => this.rebases.rebuild(missionSlug, sliceId, reason, Date.now()));
+    const refused = this.transaction(() => {
+      const slice = this.getSlice(missionSlug, sliceId);
+      const leased = slice ? this.scopeRefusal(slice, this.listSlices(missionSlug)) : null;
+      return leased ?? this.rebases.rebuild(missionSlug, sliceId, reason, Date.now());
+    });
     if (refused) return { ok: false, reason: refused };
     this.writeSnapshot(missionSlug);
     return { ok: true };

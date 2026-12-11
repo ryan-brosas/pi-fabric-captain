@@ -124,6 +124,12 @@ async function startWorker(
   const { store, mission } = ctx;
   const slice = store.getSlice(mission.slug, effect.sliceId);
   if (!slice?.worktreePath) return { ok: false, reason: `Slice ${effect.sliceId} has no worktree` };
+  if (effect.role === "builder" && store.getRebase(mission.slug, slice.id)?.rebasing) {
+    return {
+      ok: false,
+      reason: `Slice ${slice.id} worktree may be mid-rebase: its rebase mark is still set`,
+    };
+  }
   const id = (ctx.options.newId ?? randomUUID)();
   const reportPath = path.join(mission.driveDir, "workers", id, "report.json");
   fs.mkdirSync(path.dirname(reportPath), { recursive: true });
@@ -272,6 +278,7 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
     }
     case "rebase":
     case "rebuild":
+    case "recover":
       return applyRebase(store, slug, effect);
     case "block":
       return consume(ctx, effect.workerId, () => {

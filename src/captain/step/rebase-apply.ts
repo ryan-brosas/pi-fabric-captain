@@ -1,4 +1,4 @@
-import { rebaseSlice } from "../git-rebase.js";
+import { rebaseSlice, recoverSliceRebase } from "../git-rebase.js";
 import type { CaptainStore } from "../store.js";
 import type { Effect, EffectResult } from "./types.js";
 
@@ -8,8 +8,16 @@ const message = (err: unknown): string => (err instanceof Error ? err.message : 
 export function applyRebase(
   store: CaptainStore,
   slug: string,
-  effect: Extract<Effect, { kind: "rebase" | "rebuild" }>,
+  effect: Extract<Effect, { kind: "rebase" | "rebuild" | "recover" }>,
 ): EffectResult {
+  if (effect.kind === "recover") {
+    try {
+      recoverSliceRebase(store, slug, effect.sliceId);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: message(err) };
+    }
+  }
   if (effect.kind === "rebuild") {
     const r = store.reopenForRebuild(slug, effect.sliceId, effect.reason);
     return r.ok ? { ok: true } : { ok: false, reason: r.reason };

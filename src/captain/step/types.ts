@@ -125,6 +125,8 @@ export type Effect =
   | { kind: "merge"; sliceId: string }
   /** Rebases a completed slice's branch onto the integration head; recovers a rebase a crash left first. */
   | { kind: "rebase"; sliceId: string }
+  /** Aborts a rebase left in a reopened slice's worktree and clears its mark, before any builder starts. */
+  | { kind: "recover"; sliceId: string }
   /** Sends a completed slice back to a builder to resolve a conflicted rebase. */
   | { kind: "rebuild"; sliceId: string; reason: string }
   /** The tracer's stand-in for failure handling; 4.2 replaces it with the judge and an Accept Card. */

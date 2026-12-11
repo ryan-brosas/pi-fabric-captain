@@ -18,8 +18,14 @@ interface Run {
   stderr: string;
 }
 
+/** Every git call here runs with `core.fsmonitor` off, so repo config can't run a monitor in Captain's process. */
+const NO_FSMONITOR = ["-c", "core.fsmonitor=false"];
+
+/** Hooks off for git calls that move HEAD or write commits. */
+const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
+
 function run(cwd: string, args: string[]): Run {
-  const res = spawnSync("git", args, { cwd, encoding: "utf8" });
+  const res = spawnSync("git", [...NO_FSMONITOR, ...args], { cwd, encoding: "utf8" });
   return { ok: res.status === 0, stdout: res.stdout ?? "", stderr: (res.stderr ?? "").trim() };
 }
 
@@ -30,12 +36,15 @@ function must(cwd: string, args: string[]): string {
 }
 
 /**
- * Repo config a worker can edit must not run code or change the replay: no hooks, no signing prompt,
- * no autosquash, no autostash, no other branch moved along (`--update-refs`).
+ * What Captain's rebase turns off that repo config, which a builder can edit, would otherwise turn on:
+ * hooks (`core.hooksPath=/dev/null` and `--no-verify`), commit signing, `core.fsmonitor` (off on every git
+ * call in this file), autosquash, autostash, replaying merges (`--no-rebase-merges`), and moving other
+ * branches along (`--no-update-refs`). Filters (`filter.*.smudge`/`clean`) and merge drivers set in repo
+ * config or `.gitattributes` still run, as they do in the refinery's own merge: builders aren't sandboxed,
+ * and verify runs repo commands anyway.
  */
 const REBASE = [
-  "-c",
-  "core.hooksPath=/dev/null",
+  ...NO_HOOKS,
   "-c",
   "commit.gpgSign=false",
   "rebase",
@@ -43,6 +52,7 @@ const REBASE = [
   "--no-autosquash",
   "--no-autostash",
   "--no-update-refs",
+  "--no-rebase-merges",
 ];
 
 /** A rebase (merge or apply backend) is in progress in this worktree. */
@@ -53,21 +63,53 @@ export function rebaseInProgress(worktree: string): boolean {
   });
 }
 
+/** The branch the rebase in progress in this worktree replays (`refs/heads/...`), or null when unknown. */
+export function rebasingBranch(worktree: string): string | null {
+  for (const dir of ["rebase-merge", "rebase-apply"]) {
+    const p = run(worktree, ["rev-parse", "--git-path", `${dir}/head-name`]);
+    const file = p.ok ? path.resolve(worktree, p.stdout.trim()) : "";
+    if (file && fs.existsSync(file)) return fs.readFileSync(file, "utf8").trim() || null;
+  }
+  return null;
+}
+
 /**
- * Aborts a rebase a crash left in the worktree. git moves the branch only when a rebase finishes, so the
- * abort puts the branch and worktree back where they were. Throws when the rebase can't be cleared.
+ * Aborts a rebase of `branch` a crash left in the worktree. git moves the branch only when a rebase
+ * finishes, so the abort puts the branch and worktree back where they were. Refuses a rebase of any other
+ * branch, and throws when the rebase can't be cleared.
  */
-export function recoverRebase(worktree: string): boolean {
+export function recoverRebase(worktree: string, branch: string): boolean {
   if (!rebaseInProgress(worktree)) return false;
-  const res = run(worktree, ["rebase", "--abort"]);
+  const rebasing = rebasingBranch(worktree);
+  if (rebasing !== `refs/heads/${branch}`) {
+    throw new Error(
+      `The rebase in progress in ${worktree} is of ${rebasing ?? "an unknown branch"}, not ${branch}; clear it by hand`,
+    );
+  }
+  const res = run(worktree, [...NO_HOOKS, "rebase", "--abort"]);
   if (rebaseInProgress(worktree)) {
     throw new Error(`A rebase in ${worktree} could not be aborted (${res.stderr}); clear it by hand`);
   }
   return true;
 }
 
+/**
+ * The slice worktree's real path, which must sit under the mission's `worktrees` folder: a symlink or an
+ * edited row that leads anywhere else (the user's checkout) is refused before git runs there.
+ */
+export function sliceWorktree(mission: MissionRecord, worktree: string | null, sliceId: string): string {
+  if (!worktree || !fs.existsSync(path.join(worktree, ".git")))
+    throw new Error(`Slice ${sliceId} has no worktree`);
+  const root = fs.realpathSync(path.join(mission.driveDir, "worktrees"));
+  const real = fs.realpathSync(worktree);
+  if (!real.startsWith(`${root}${path.sep}`)) {
+    throw new Error(`Slice ${sliceId} worktree ${worktree} is not under ${root}`);
+  }
+  return real;
+}
+
 function replay(mission: MissionRecord, worktree: string, branch: string): RebaseOutcome {
-  recoverRebase(worktree);
+  recoverRebase(worktree, branch);
   const head = run(worktree, ["symbolic-ref", "-q", "HEAD"]).stdout.trim();
   if (head !== `refs/heads/${branch}`) {
     throw new Error(`Slice worktree has ${head || "a detached HEAD"} checked out, not ${branch}`);
@@ -89,7 +131,7 @@ function replay(mission: MissionRecord, worktree: string, branch: string): Rebas
   const conflictFiles = run(worktree, ["diff", "--name-only", "--diff-filter=U", "-z"])
     .stdout.split("\0")
     .filter(Boolean);
-  recoverRebase(worktree);
+  recoverRebase(worktree, branch);
   const back = must(worktree, ["rev-parse", "HEAD"]);
   if (back !== fromSha) throw new Error(`Aborting the rebase left ${branch} at ${back}, not ${fromSha}`);
   return { clean: false, onto, fromSha, conflictFiles };
@@ -106,7 +148,7 @@ export function rebaseSlice(store: CaptainStore, slug: string, sliceId: string):
   const slice = store.getSlice(slug, sliceId);
   if (!slice) throw new Error(`Unknown slice: ${sliceId}`);
   store.beginRebase(slug, sliceId);
-  const worktree = slice.worktreePath;
+  let worktree: string | null = null;
   let outcome: RebaseOutcome;
   try {
     const branch = slice.branchName ?? "";
@@ -116,11 +158,10 @@ export function rebaseSlice(store: CaptainStore, slug: string, sliceId: string):
       );
     }
     if (slice.status !== "completed") throw new Error(`Slice ${sliceId} is ${slice.status}, not completed`);
-    if (!worktree || !fs.existsSync(path.join(worktree, ".git"))) {
-      throw new Error(`Slice ${sliceId} has no worktree`);
-    }
+    worktree = sliceWorktree(mission, slice.worktreePath, sliceId);
     outcome = replay(mission, worktree, branch);
   } catch (err) {
+    // The mark stays set only while the slice's own, contained worktree is still mid-rebase.
     if (!worktree || !fs.existsSync(worktree) || !rebaseInProgress(worktree)) {
       store.endRebase(slug, sliceId, { kind: "failed" });
     }
@@ -132,4 +173,26 @@ export function rebaseSlice(store: CaptainStore, slug: string, sliceId: string):
     outcome.clean ? { kind: "clean" } : { kind: "conflict", files: outcome.conflictFiles },
   );
   return outcome;
+}
+
+/**
+ * Clears the rebase mark of a slice reopened while it was still set (a retry, or by hand): aborts the
+ * slice's own rebase left in its worktree first, so no builder starts on a detached mid-rebase HEAD.
+ * Throws, leaving the mark set, when the worktree is not the slice's or the rebase can't be cleared.
+ */
+export function recoverSliceRebase(store: CaptainStore, slug: string, sliceId: string): void {
+  const mission = store.getMission(slug);
+  if (!mission) throw new Error(`Unknown mission: ${slug}`);
+  const slice = store.getSlice(slug, sliceId);
+  if (!slice) throw new Error(`Unknown slice: ${sliceId}`);
+  if (slice.worktreePath && fs.existsSync(slice.worktreePath)) {
+    const branch = slice.branchName ?? "";
+    if (refKind(mission, branch) !== "slice" || !mayWrite("slice")) {
+      throw new Error(
+        `Captain may not write ${branch || "(no branch)"}: it is not a captain/${slug}/slice/* branch`,
+      );
+    }
+    recoverRebase(sliceWorktree(mission, slice.worktreePath, sliceId), branch);
+  }
+  store.endRebase(slug, sliceId, { kind: "recovered" });
 }

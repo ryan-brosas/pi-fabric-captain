@@ -12,12 +12,40 @@ export const REBASE_CONFLICT = "Rebase conflict:";
 export const isRebaseConflict = (lastError: string | null): boolean =>
   lastError?.startsWith(REBASE_CONFLICT) ?? false;
 
+/** How many conflict file names a prompt or a stored reason names, and how long each may be. */
+export const MAX_NAMED_FILES = 20;
+export const MAX_NAME_LENGTH = 200;
+
+/**
+ * Conflict file names come from the repo, so before they reach a builder prompt or a stored reason:
+ * control and format characters (newlines included) are stripped, each name is capped, and the list is
+ * capped with "and N more".
+ */
+export function fileList(files: readonly string[]): string {
+  if (files.length === 0) return "(no file named)";
+  const named = files.slice(0, MAX_NAMED_FILES).map((f) => {
+    const clean = f.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, "");
+    if (clean === "") return "(unprintable name)";
+    return clean.length > MAX_NAME_LENGTH ? `${clean.slice(0, MAX_NAME_LENGTH)}...` : clean;
+  });
+  const more = files.length - named.length;
+  return more > 0 ? `${named.join(", ")} and ${more} more` : named.join(", ");
+}
+
+/** Slices whose rebase mark is still set: Captain's rebase of them did not end. */
+export const rebaseMarked = (s: Snapshot): Set<string> =>
+  new Set((s.rebases ?? []).filter((r) => r.rebasing).map((r) => r.sliceId));
+
+/** The reason a clean rebase that dropped every commit blocks: the change is already upstream. */
+export const ALREADY_UPSTREAM =
+  "Rebase left no commits: the slice's changes are already on the integration branch, so there is nothing to merge";
+
 /**
  * Rebases each completed slice that a step left mid-rebase (the store's mark is still set): the rebase
  * effect recovers the worktree first. Returns those slices, which skip review and merge in this step.
  */
 export function rebasePhase(s: Snapshot, effects: Effect[]): Set<string> {
-  const marked = new Set((s.rebases ?? []).filter((r) => r.rebasing).map((r) => r.sliceId));
+  const marked = rebaseMarked(s);
   const rebasing = new Set<string>();
   for (const slice of s.slices) {
     if (slice.status !== "completed" || !marked.has(slice.id)) continue;
@@ -27,10 +55,8 @@ export function rebasePhase(s: Snapshot, effects: Effect[]): Set<string> {
   return rebasing;
 }
 
-const files = (r: EffectResult): string => {
-  const list = Array.isArray(r.conflictFiles) ? (r.conflictFiles as string[]) : [];
-  return list.length > 0 ? list.join(", ") : "(no file named)";
-};
+const files = (r: EffectResult): string =>
+  fileList(Array.isArray(r.conflictFiles) ? (r.conflictFiles as unknown[]).map(String) : []);
 
 /**
  * Follow-ups of the rebase path, or null for an effect it does not handle. A merge that conflicts rebases;
@@ -41,9 +67,17 @@ export function rebaseFollowUp(effect: Effect, result: EffectResult): Effect[] |
   if (effect.kind === "merge" && !result.ok && Array.isArray(result.conflictFiles)) {
     return [{ kind: "rebase", sliceId }];
   }
+  if (effect.kind === "recover") {
+    return result.ok
+      ? []
+      : [{ kind: "block", sliceId, reason: `Rebase could not be recovered: ${result.reason}` }];
+  }
   if (effect.kind !== "rebase") return null;
   if (!result.ok) return [{ kind: "block", sliceId, reason: `Rebase could not run: ${result.reason}` }];
-  if (afterConflict(result.clean === true) === "reverify") return [{ kind: "verify", sliceId }];
+  if (afterConflict(result.clean === true) === "reverify") {
+    const empty = typeof result.headSha === "string" && result.headSha === result.onto;
+    return [empty ? { kind: "block", sliceId, reason: ALREADY_UPSTREAM } : { kind: "verify", sliceId }];
+  }
   const rebuilds = typeof result.rebuilds === "number" ? result.rebuilds : 0;
   if (rebuilds >= MAX_REBUILDS) {
     const reason = `${REBASE_CONFLICT} still conflicts with the integration branch after a builder resolved it once, in ${files(result)}`;
@@ -59,7 +93,7 @@ export function rebuildTask(
   rebase: RebaseRecord | null,
 ): string | null {
   if (!rebase || rebase.rebuilds === 0) return null;
-  const where = rebase.conflictFiles.length > 0 ? ` in ${rebase.conflictFiles.join(", ")}` : "";
+  const where = rebase.conflictFiles.length > 0 ? ` in ${fileList(rebase.conflictFiles)}` : "";
   return [
     `This branch conflicts with ${mission.integrationBranch}${where}.`,
     `Run \`git rebase ${mission.integrationBranch}\`, resolve each conflict keeping this slice's intent,`,

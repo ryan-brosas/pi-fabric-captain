@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { LENSES, mayMerge, mayWrite, mergeTarget, type RefKind } from "./kernel.js";
 import { classifyRisk } from "./risk.js";
+import { fileList } from "./step/rebase.js";
 import type { CaptainStore } from "./store.js";
 import type { CommandReceipt, IntegrateResult, MissionRecord, SliceRecord, VerifyReceipt } from "./types.js";
 
@@ -345,7 +346,17 @@ export function mergeConflicts(
 ): { files: string[] | null; error?: string } {
   const res = spawnSync(
     "git",
-    ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", `refs/heads/${branch}`, head],
+    [
+      "-c",
+      "core.fsmonitor=false",
+      "merge-tree",
+      "--write-tree",
+      "--name-only",
+      "--no-messages",
+      "-z",
+      `refs/heads/${branch}`,
+      head,
+    ],
     { cwd, encoding: "utf8" },
   );
   if (res.status === 0) return { files: null };
@@ -411,9 +422,8 @@ export function integrateSlice(
   const probe = mergeConflicts(mission.integrationDir, mission.integrationBranch, liveHead);
   if (probe.error) return refuse(`Could not test the merge for conflicts: ${probe.error}`);
   if (probe.files) {
-    const where = probe.files.length > 0 ? probe.files.join(", ") : "(no file named)";
     return {
-      ...refuse(`Merge conflicts with ${mission.integrationBranch} in ${where}`),
+      ...refuse(`Merge conflicts with ${mission.integrationBranch} in ${fileList(probe.files)}`),
       conflictFiles: probe.files,
     };
   }

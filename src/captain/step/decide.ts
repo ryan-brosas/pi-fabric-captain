@@ -10,7 +10,7 @@ import type {
   WorkerVerdict,
 } from "../types.js";
 import { meterPhase } from "./meter.js";
-import { rebaseFollowUp, rebasePhase } from "./rebase.js";
+import { rebaseFollowUp, rebaseMarked, rebasePhase } from "./rebase.js";
 import type { Effect, EffectResult, Snapshot } from "./types.js";
 
 type ReviewFact = Pick<ReviewVerdict, "lens" | "passed" | "patchId" | "findings">;
@@ -159,8 +159,14 @@ function claimPhase(st: Step): Set<string> {
 
 /** Prepares the worktree of each in-progress slice without one, and starts a builder where none runs. */
 function buildPhase(st: Step, claimed: Set<string>): void {
+  const marked = rebaseMarked(st.s);
   for (const slice of st.s.slices) {
     if (st.status.get(slice.id) !== "in_progress" || st.touched.has(slice.id)) continue;
+    // A slice reopened with its rebase mark still set gets its worktree recovered before any builder.
+    if (marked.has(slice.id)) {
+      st.effects.push({ kind: "recover", sliceId: slice.id });
+      continue;
+    }
     if (claimed.has(slice.id) || !slice.worktreePath) st.effects.push({ kind: "prepare", sliceId: slice.id });
     const building = st.live.some((w) => w.sliceId === slice.id && w.role === "builder");
     if (!building && st.canStart) {

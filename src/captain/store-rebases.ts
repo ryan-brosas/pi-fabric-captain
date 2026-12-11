@@ -8,7 +8,9 @@ export type RebaseEnd =
   /** git stopped on a conflict and the rebase was aborted: the branch is where it was. */
   | { kind: "conflict"; files: string[] }
   /** It never ran, or failed before changing the branch. */
-  | { kind: "failed" };
+  | { kind: "failed" }
+  /** A rebase left in a reopened slice's worktree was aborted, or none was left: the branch is where it was. */
+  | { kind: "recovered" };
 
 type RecordEvent = (missionSlug: string, kind: string, payload: unknown, sliceId: string) => void;
 
