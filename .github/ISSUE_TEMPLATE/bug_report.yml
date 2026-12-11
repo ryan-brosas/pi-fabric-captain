@@ -1,0 +1,27 @@
+name: Bug report
+description: Report a bug in pi-fabric-captain or its herdr-core runners
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened
+      description: Short description of the failure and the expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      placeholder: |
+        1. Command or fabric_exec call
+        2. Observed output
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Output of `hc --version`, `node -v`, `bun -v`, and `pi-fabric` version
+    validations:
+      required: false

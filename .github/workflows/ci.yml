@@ -1,0 +1,54 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check-and-test:
+    name: check & test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck, lint, line limit, and build
+        run: bun run check
+
+      - name: Run unit, SQLite, Refinery, runner, and provider tests
+        run: bun run test
+
+      - name: Verify Node ESM dist entrypoints
+        run: bun run test:node
+
+      - name: Verify herdr-app mod syntax and manifest
+        run: |
+          node --check herdr-mod/captain/main.js
+          node -e "const m = JSON.parse(require('fs').readFileSync('herdr-mod/captain/mod.json', 'utf8')); if (!m.id || !m.entry) throw new Error('Invalid mod.json');"
+
+      - name: Verify npm package tarball contents
+        if: matrix.os == 'ubuntu-latest'
+        run: npm pack --dry-run

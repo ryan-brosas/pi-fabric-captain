@@ -1,0 +1,25 @@
+# Local environment files (commit only examples with placeholder values)
+.env
+.env.*
+!.env.example
+!.env.*.example
+!.env.sample
+
+# Build artifacts and dependencies
+/dist/
+/node_modules/
+
+# Runtime state
+/.pi/fabric/
+/.pi/captains/
+herdr-mod/**/gpui-kit.d.ts
+herdr-mod/**/herdr.d.ts
+herdr-mod/**/jsconfig.json
+/.pi/npm/
+/.pi/git/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# OS-generated metadata
+.DS_Store
