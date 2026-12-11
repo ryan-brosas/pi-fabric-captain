@@ -21,9 +21,9 @@ export interface TokenSource {
 
 /**
  * A source whose read failed or timed out this step. The step reads the same workers again next step,
- * settled ones included, until a read succeeds, so their tokens are charged then. A source that never
- * succeeds charges nothing: the runner records each failure as a `meter.token_error` event and the CLI
- * prints it.
+ * settled ones included, until a read succeeds, so their tokens are charged then. The runner records
+ * each failure as a `meter.token_error` event and the CLI prints it. After `TOKEN_READ_FAILURE_LIMIT`
+ * failed reads in a row for a settled worker the mission pauses (`meterPhase`).
  */
 export interface TokenReadError {
   source: string;
