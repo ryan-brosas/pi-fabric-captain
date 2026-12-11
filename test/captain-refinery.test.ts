@@ -101,9 +101,16 @@ describe("Captain risk classification and lens table", () => {
       "src/captain/kernel/kernel.d.mts",
       "scripts/check-kernel.ts",
       "src/captain/risk.ts",
+      "src/captain/caps.ts",
+      "src/captain/scope.ts",
+      "src/captain/store.ts",
+      "src/captain/git-refinery.ts",
     ];
     for (const file of gateFiles) expect(classifyRisk([file], 10).lenses).toContain("law-guard");
     expect(classifyRisk(["src/app/main.ts"], 10).lenses).toEqual(["reviewer"]);
+    expect(classifyRisk(["src/captain/provider.ts", "src/captain/types.ts"], 10).lenses).toEqual([
+      "reviewer",
+    ]);
   });
 
   test("refKind classifies git refs before any write", () => {
