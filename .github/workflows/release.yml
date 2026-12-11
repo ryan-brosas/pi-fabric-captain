@@ -16,6 +16,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -43,10 +46,16 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          TARBALL=$(ls pi-fabric-captain-*.tgz | head -n 1)
-          gh release create "${GITHUB_REF_NAME}" "${TARBALL}" \
+          set -- pi-fabric-captain-*.tgz
+          # Notes start at the last stable release this tag contains, not at a pre-release.
+          start=()
+          for t in $(git tag --list 'v*' --sort=-v:refname); do
+            case "$t" in *-*|"${GITHUB_REF_NAME}") continue ;; esac
+            if git merge-base --is-ancestor "$t" HEAD; then start=(--notes-start-tag "$t"); break; fi
+          done
+          gh release create "${GITHUB_REF_NAME}" "$1" \
             --title "${GITHUB_REF_NAME}" \
-            --generate-notes \
-            --latest \
+            --generate-notes "${start[@]}" \
             --discussion-category Announcements

@@ -25,20 +25,25 @@ jobs:
       contents: write
       discussions: write
     env:
-      GH_TOKEN: ${{ github.token }}
       SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Skip a commit that already has a release
+      # A commit that has a release, or sits behind one, gets none. Notes add up, so its PRs show in the next one.
+      - name: Skip a commit at or behind a release
         id: seen
         run: |
-          if git tag --points-at "$SHA" --list 'v*' | grep -q .; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
+          for t in $(git tag --list 'v*'); do
+            if git merge-base --is-ancestor "$SHA" "$t"; then
+              echo "Already released in $t"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done
 
       - uses: oven-sh/setup-bun@v2
         if: steps.seen.outputs.skip != 'true'
@@ -72,6 +77,8 @@ jobs:
       - name: Pre-release and announce
         if: steps.seen.outputs.skip != 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ steps.version.outputs.version }}
           PREVIOUS: ${{ steps.version.outputs.previous }}
         run: |
