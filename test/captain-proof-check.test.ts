@@ -9,7 +9,7 @@ import {
 } from "../src/captain/git-refinery.js";
 import { LENSES } from "../src/captain/kernel.js";
 import { planProofs, runProofs } from "../src/captain/proof-check.js";
-import { runMission } from "../src/captain/step/runner.js";
+import { runMission } from "../src/captain/step/drive.js";
 import type { CaptainStore } from "../src/captain/store.js";
 import { alive, type Fakes, fakes } from "./proof-fixtures.js";
 import { commitFile, FakeHost, FakeJudge, fast, git, withRepo } from "./step-fixtures.js";

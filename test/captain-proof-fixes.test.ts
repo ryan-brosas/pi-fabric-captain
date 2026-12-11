@@ -7,7 +7,7 @@ import { runCommand } from "../src/captain/service/exec.js";
 import { gdpWiredNeed } from "../src/captain/service/preflight.js";
 import { startMission } from "../src/captain/service/start.js";
 import { REQUIRED_TOOLS } from "../src/captain/service/tools.js";
-import { runMission } from "../src/captain/step/runner.js";
+import { runMission } from "../src/captain/step/drive.js";
 import type { CaptainStore } from "../src/captain/store.js";
 import { fakes, gone } from "./proof-fixtures.js";
 import { harness, plan, refusedWith, writeTools } from "./service-harness.js";
