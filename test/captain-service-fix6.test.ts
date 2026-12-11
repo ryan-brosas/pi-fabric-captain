@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
-import { harness, plan, refusedWith } from "./service-harness.js";
+import { runCommand } from "../src/captain/service/exec.js";
+import { applyRecovery } from "../src/captain/service/worktree-recovery.js";
+import { halfMade, harness, plan, refusedWith } from "./service-harness.js";
 import { withRepo } from "./step-fixtures.js";
 
 const driveOf = (repo: string) => path.join(fs.realpathSync(repo), ".pi", "captains", "m");
@@ -42,6 +44,52 @@ describe("codex 1: the default slice worktree path is checked before start", () 
         );
       } finally {
         h.cleanup();
+      }
+    }),
+  );
+});
+
+describe("codex 2: recovery moves stay inside the mission drive", () => {
+  test(
+    "a symlinked <drive>/recovered is refused before anything changes; the half-made folder stays",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const dir = halfMade(repo);
+      const h = harness();
+      try {
+        const away = path.join(h.tmp, "away");
+        fs.mkdirSync(away);
+        fs.symlinkSync(away, path.join(driveOf(repo), "recovered"));
+        const r = await refusedWith(h, repo, "broken-worktree");
+        expect(r.refusals[0]?.reason).toContain("Captain won't move it");
+        expect(r.refusals[0]?.reason).toContain(`${path.join(driveOf(repo), "recovered")} resolves to`);
+        expect(fs.readdirSync(away)).toEqual([]);
+        expect(fs.existsSync(path.join(dir, "README.md"))).toBe(true);
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+
+  test(
+    "applyRecovery refuses a recovered folder that became a symlink after the plan, and moves nothing",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const dir = halfMade(repo);
+      const mission = store.getMission("m");
+      if (!mission) throw new Error("no mission");
+      const away = fs.mkdtempSync(path.join(path.dirname(fs.realpathSync(repo)), "captain-away-"));
+      try {
+        fs.symlinkSync(away, path.join(driveOf(repo), "recovered"));
+        const move = { sliceId: "a", state: "no-git" as const, detail: "non-empty folder with no .git", dir };
+        const r = applyRecovery(mission, [move], runCommand, 1000, "git");
+        expect(r.recovered).toEqual([]);
+        expect(r.refusals[0]?.reason).toContain("won't move it to");
+        expect(r.refusals[0]?.reason).not.toContain("already moved");
+        expect(fs.readdirSync(away)).toEqual([]);
+        expect(fs.existsSync(path.join(dir, "README.md"))).toBe(true);
+      } finally {
+        fs.rmSync(away, { recursive: true, force: true });
       }
     }),
   );

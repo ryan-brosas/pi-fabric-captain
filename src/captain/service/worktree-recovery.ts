@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { MissionRecord, SliceRecord } from "../types.js";
 import { type CommandRunner, firstLine } from "./exec.js";
-import { isBelow, realish } from "./paths.js";
+import { isBelow, realish, unsafeBelow } from "./paths.js";
 import type { Refusal } from "./types.js";
 
 /**
@@ -91,10 +91,17 @@ export function planRecovery(
     if (seen.state === "foreign") refuse(`${seen.detail}; move it away by hand`);
     else if (!isBelow(dir, mission.driveDir))
       refuse(`${seen.detail}, and it is outside ${mission.driveDir}, so Captain won't move it`);
-    else moves.push({ sliceId: slice.id, state: seen.state, detail: seen.detail, dir });
+    else {
+      const unsafe = unsafeBelow(recoveredDir(mission), mission.driveDir);
+      if (unsafe) refuse(`${seen.detail}, but Captain won't move it: ${unsafe}`);
+      else moves.push({ sliceId: slice.id, state: seen.state, detail: seen.detail, dir });
+    }
   }
   return { moves, refusals };
 }
+
+/** Where broken worktrees are moved: inside the drive, never through a symlink. */
+export const recoveredDir = (mission: MissionRecord): string => path.join(mission.driveDir, "recovered");
 
 /**
  * Moves each planned worktree to `<driveDir>/recovered/<slice>-<now>` (nothing is deleted), unlocks and
@@ -111,9 +118,12 @@ export function applyRecovery(
   const recovered: Recovery[] = [];
   const refusals: Refusal[] = [];
   for (const m of moves) {
-    const movedTo = path.join(mission.driveDir, "recovered", `${m.sliceId}-${now}`);
+    const movedTo = path.join(recoveredDir(mission), `${m.sliceId}-${now}`);
     let moved = false;
     try {
+      // Checked again here: the recovered folder may have become a symlink since pre-flight.
+      const unsafe = unsafeBelow(movedTo, mission.driveDir);
+      if (unsafe) throw new Error(`won't move it to ${movedTo}: ${unsafe}`);
       run(git, ["-C", mission.repoRoot, "worktree", "unlock", m.dir]);
       fs.mkdirSync(path.dirname(movedTo), { recursive: true });
       fs.renameSync(m.dir, movedTo);
