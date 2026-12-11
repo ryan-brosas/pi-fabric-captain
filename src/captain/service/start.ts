@@ -1,13 +1,24 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { CaptainStore } from "../store.js";
+import type { MissionRecord, SliceRecord } from "../types.js";
 import { type CommandRunner, firstLine } from "./exec.js";
+import { realish } from "./paths.js";
 import { checkDrivePaths, checkGit, checkPlan, checkPlatform, checkUnitCode } from "./preflight.js";
-import { snapshotRelease } from "./release.js";
-import { fixedPath, probeTools, repoHasProofBend, resolveTools, toolNames } from "./tools.js";
-import type { Refusal, ServicePaths, UnitEnv } from "./types.js";
+import { planRelease, type Release, writeRelease } from "./release.js";
+import {
+  fixedPath,
+  PROOF_TOOLS,
+  probeTools,
+  REQUIRED_TOOLS,
+  repoHasProofBend,
+  resolveTools,
+  toolHomeDirs,
+} from "./tools.js";
+import type { Refusal, ServicePaths, ToolPin, UnitEnv } from "./types.js";
 import { renderUnit, unitName, verifyUnit } from "./unit.js";
-import { type Recovery, recoverSliceWorktrees } from "./worktree-recovery.js";
+import { applyRecovery, type PlannedMove, planRecovery, type Recovery } from "./worktree-recovery.js";
 
 export interface StartDeps {
   paths: ServicePaths;
@@ -15,6 +26,8 @@ export interface StartDeps {
   platform: NodeJS.Platform;
   /** The `PATH` tools are pinned from: the caller's. */
   searchPath: string;
+  /** Where `~/.bend/bin` and `~/.elan/bin` are looked for. Default: `os.homedir()`. */
+  home?: string;
   /** The pi-fabric-captain checkout or install whose `dist/` becomes the release. */
   packageRoot: string;
   /** `--yes`: install a new or changed unit without asking. */
@@ -34,12 +47,104 @@ export interface StartResult {
   unitPath?: string;
 }
 
+interface Ready {
+  pins: ToolPin[];
+  release: Release;
+  env: UnitEnv;
+  moves: PlannedMove[];
+}
+
+/** The mission rules: still open, made in this very repo, plan and drive paths sound, on Linux. */
+function checkMission(
+  root: string,
+  mission: MissionRecord,
+  slices: SliceRecord[],
+  platform: NodeJS.Platform,
+) {
+  const out: Refusal[] = [];
+  if (mission.status === "completed" || mission.status === "aborted")
+    out.push({ rule: "mission-finished", reason: `mission ${mission.slug} is ${mission.status}` });
+  if (realish(mission.repoRoot) !== root)
+    out.push({
+      rule: "repo-mismatch",
+      reason: `mission ${mission.slug} was made in ${mission.repoRoot}, not ${root}; start it from there`,
+    });
+  return [
+    ...out,
+    ...checkPlatform(platform),
+    ...checkPlan(mission, slices),
+    ...checkDrivePaths(mission, slices),
+  ];
+}
+
+/** Pins tools; refuses missing ones and any code inside the repo before anything runs. */
+function pinTools(root: string, names: readonly string[], deps: StartDeps, extra: ToolPin[] = []) {
+  const { pins, missing } = resolveTools(names, deps.searchPath, toolHomeDirs(deps.home ?? os.homedir()));
+  const refusals: Refusal[] = [
+    ...missing.map((name) => ({ rule: "tool-missing" as const, reason: `${name} is not on PATH` })),
+    ...checkUnitCode(root, [
+      { label: "releases folder", path: deps.paths.releasesRoot },
+      ...[...extra, ...pins].map((p) => ({ label: p.name, path: p.path })),
+    ]),
+  ];
+  return { pins: [...extra, ...pins], refusals };
+}
+
+/** Every read-only rule. Writes nothing; runs nothing from inside the repo. */
+function preflight(root: string, mission: MissionRecord, slices: SliceRecord[], deps: StartDeps) {
+  const refusals = checkMission(root, mission, slices, deps.platform);
+  if (deps.platform !== "linux") return { refusals };
+  let tools = pinTools(root, REQUIRED_TOOLS, deps);
+  if (tools.refusals.length > 0) return { refusals: [...refusals, ...tools.refusals] };
+  const git = tools.pins.find((p) => p.name === "git")?.path as string;
+  if (repoHasProofBend(root, deps.run, git)) {
+    tools = pinTools(root, PROOF_TOOLS, deps, tools.pins);
+    if (tools.refusals.length > 0) return { refusals: [...refusals, ...tools.refusals] };
+  }
+  const release = planRelease(deps.packageRoot, deps.paths.releasesRoot, deps.run, git);
+  const env: UnitEnv = {
+    workingDirectory: release.dir,
+    envFile: deps.paths.envFile,
+    pathEnv: fixedPath(tools.pins),
+  };
+  // The release folder may not exist yet, so probes run from an empty temp folder outside the repo.
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "captain-probe-"));
+  try {
+    const probe = probeTools(tools.pins, { ...env, workingDirectory: cwd }, deps.run);
+    refusals.push(...probe.refusals);
+    const gitVersion = probe.versions.get("git");
+    if (gitVersion !== undefined) refusals.push(...checkGit(gitVersion));
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+  const plan = planRecovery(mission, slices, deps.run);
+  refusals.push(...plan.refusals);
+  const ready: Ready = { pins: tools.pins, release, env, moves: plan.moves };
+  return { refusals, ready };
+}
+
+/** Replaces the unit file itself, never what a symlink at its path points to. */
+function writeUnitFile(unitPath: string, text: string): void {
+  fs.mkdirSync(path.dirname(unitPath), { recursive: true });
+  const tmp = `${unitPath}.tmp-${process.pid}`;
+  fs.rmSync(tmp, { force: true });
+  fs.writeFileSync(tmp, text, { encoding: "utf8", flag: "wx" });
+  fs.renameSync(tmp, unitPath);
+}
+
+function warnEnvFile(envFile: string, err: (line: string) => void): void {
+  if (!fs.existsSync(envFile)) return;
+  const mode = fs.statSync(envFile).mode & 0o777;
+  if ((mode & 0o077) !== 0)
+    err(`warning: ${envFile} is mode ${mode.toString(8)}, readable beyond you; run chmod 600 on it`);
+}
+
 /**
- * `start <repo> <slug>`: pre-flight, release snapshot, unit generation, confirmation, install, start.
- * Nothing is installed unless every pre-flight rule passes.
+ * `start <repo> <slug>`: pre-flight, unit generation, confirmation, then release snapshot, worktree
+ * recovery, install and start. A refused or declined start changes nothing.
  */
 export async function startMission(repo: string, slug: string, deps: StartDeps): Promise<StartResult> {
-  const root = path.resolve(repo);
+  const given = path.resolve(repo);
   const fail = (line: string): StartResult => {
     deps.err(line);
     return { code: 2, refusals: [], recovered: [] };
@@ -49,50 +154,23 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     for (const r of refusals) deps.err(`  ${r.rule}: ${r.reason}`);
     return { code: 1, refusals, recovered };
   };
-  if (!fs.existsSync(path.join(root, ".pi", "captains", "captain.sqlite")))
-    return fail(`No Captain store in ${root}`);
+  if (!fs.existsSync(path.join(given, ".pi", "captains", "captain.sqlite")))
+    return fail(`No Captain store in ${given}`);
+  const root = fs.realpathSync(given);
   const store = new CaptainStore(root);
   try {
     const mission = store.getMission(slug);
     if (!mission) return fail(`No mission ${slug} in ${root}`);
-    const slices = store.listSlices(slug);
-    const refusals = [
-      ...checkPlatform(deps.platform),
-      ...checkPlan(mission, slices),
-      ...checkDrivePaths(mission, slices),
-    ];
-    if (deps.platform !== "linux") return refuse(refusals);
+    const { refusals, ready } = preflight(root, mission, store.listSlices(slug), deps);
+    if (refusals.length > 0 || !ready) return refuse(refusals);
+    const { release, env, moves } = ready;
 
-    const { pins, missing } = resolveTools(toolNames(repoHasProofBend(root, deps.run)), deps.searchPath);
-    for (const name of missing) refusals.push({ rule: "tool-missing", reason: `${name} is not on PATH` });
-    const release = snapshotRelease(deps.packageRoot, deps.paths.releasesRoot, deps.run);
-    refusals.push(
-      ...checkUnitCode(root, [
-        { label: "release", path: release.dir },
-        ...pins.map((p) => ({ label: p.name, path: p.path })),
-      ]),
-    );
-    const env: UnitEnv = {
-      workingDirectory: release.dir,
-      envFile: deps.paths.envFile,
-      pathEnv: fixedPath(pins),
-    };
-    const probe = probeTools(pins, env, deps.run);
-    refusals.push(...probe.refusals);
-    const gitVersion = probe.versions.get("git");
-    if (gitVersion !== undefined) refusals.push(...checkGit(gitVersion));
-    if (refusals.length > 0) return refuse(refusals);
-
-    const { recovered, refusals: broken } = recoverSliceWorktrees(mission, slices, deps.run, deps.now());
-    for (const r of recovered)
-      deps.out(`recovered slice ${r.sliceId} worktree (${r.detail}): moved to ${r.movedTo}`);
-    if (broken.length > 0) return refuse(broken, recovered);
-
-    const node = pins.find((p) => p.name === "node")?.path as string;
+    const node = ready.pins.find((p) => p.name === "node")?.path as string;
     const name = unitName(root, deps.run);
     const text = renderUnit({ repoRoot: root, slug, node, releaseDir: release.dir, env });
     const invalid = verifyUnit(name, text, deps.run);
-    if (invalid) return refuse([{ rule: "unit-invalid", reason: invalid }], recovered);
+    if (invalid) return refuse([{ rule: "unit-invalid", reason: invalid }]);
+    warnEnvFile(deps.paths.envFile, deps.err);
 
     const unitPath = path.join(deps.paths.unitDir, name);
     const current = fs.existsSync(unitPath) ? fs.readFileSync(unitPath, "utf8") : null;
@@ -100,16 +178,30 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     if (changed) {
       deps.out(`${current === null ? "New" : "Changed"} unit ${unitPath}:`);
       deps.out(text);
+      for (const m of moves) deps.out(`will move half-made slice ${m.sliceId} worktree aside (${m.detail})`);
       const ok = deps.yes || (deps.confirm ? await deps.confirm(`Install and start ${name}? [y/N] `) : false);
       if (!ok) {
         const reason = deps.confirm
-          ? "you did not confirm the unit; nothing was installed"
+          ? "you did not confirm the unit; nothing was changed"
           : "a non-interactive start needs --yes to install this unit";
-        return refuse([{ rule: "not-confirmed", reason }], recovered);
+        return refuse([{ rule: "not-confirmed", reason }]);
       }
-      fs.mkdirSync(deps.paths.unitDir, { recursive: true });
-      fs.writeFileSync(unitPath, text, "utf8");
     }
+
+    writeRelease(release);
+    let recovered: Recovery[] = [];
+    if (moves.length > 0) {
+      if (deps.run("systemctl", ["--user", "is-active", "--quiet", name]).status === 0) {
+        deps.out(`${name} is running, so half-made worktrees were left alone; stop it and start again`);
+      } else {
+        const done = applyRecovery(mission, moves, deps.run, deps.now());
+        recovered = done.recovered;
+        for (const r of recovered)
+          deps.out(`recovered slice ${r.sliceId} worktree (${r.detail}): moved to ${r.movedTo}`);
+        if (done.refusals.length > 0) return refuse(done.refusals, recovered);
+      }
+    }
+    if (changed) writeUnitFile(unitPath, text);
     for (const args of [["daemon-reload"], ["enable", name], [changed ? "restart" : "start", name]]) {
       const r = deps.run("systemctl", ["--user", ...args]);
       if (r.status !== 0) return fail(`systemctl --user ${args.join(" ")} failed: ${firstLine(r)}`);

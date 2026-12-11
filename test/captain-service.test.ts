@@ -3,80 +3,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { prepareSliceWorktree } from "../src/captain/git-refinery.js";
-import { type CommandResult, type CommandRunner, runCommand } from "../src/captain/service/exec.js";
+import { runCommand } from "../src/captain/service/exec.js";
 import { checkDrivePaths, findCycle } from "../src/captain/service/preflight.js";
-import { type StartDeps, startMission } from "../src/captain/service/start.js";
+import { startMission } from "../src/captain/service/start.js";
 import { probeTools, REQUIRED_TOOLS, resolveTools } from "../src/captain/service/tools.js";
 import { renderUnit, unitName, verifyUnit } from "../src/captain/service/unit.js";
-import type { CaptainStore } from "../src/captain/store.js";
 import { main } from "../src/cli.js";
+import { fakeTool, harness, plan, refusedWith, systemctlCalls } from "./service-harness.js";
 import { commitFile, git, withRepo } from "./step-fixtures.js";
-
-const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
-
-interface Harness {
-  deps: StartDeps;
-  calls: string[][];
-  lines: string[];
-  bin: string;
-  /** Per-tool answer of the stubbed `systemd-run <tool> --version`. */
-  probe: Map<string, CommandResult>;
-  cleanup: () => void;
-}
-
-/** Temp unit dir, env file and releases; fake tools on a temp PATH; `systemd-run` and `systemctl` stubbed. */
-function harness(tools: readonly string[] = REQUIRED_TOOLS): Harness {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-service-"));
-  const bin = path.join(tmp, "bin");
-  fs.mkdirSync(bin);
-  for (const t of tools) fs.writeFileSync(path.join(bin, t), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  const calls: string[][] = [];
-  const lines: string[] = [];
-  const probe = new Map<string, CommandResult>();
-  const run: CommandRunner = (file, args, opts) => {
-    calls.push([file, ...args]);
-    if (file === "systemd-run") {
-      const tool = path.basename(args[args.indexOf("--") + 1] ?? "");
-      const out = tool === "git" ? "git version 2.47.1\n" : `${tool} 1.0\n`;
-      return probe.get(tool) ?? { status: 0, stdout: out, stderr: "" };
-    }
-    if (file === "systemctl") return { status: 0, stdout: "", stderr: "" };
-    return runCommand(file, args, opts);
-  };
-  const deps: StartDeps = {
-    paths: {
-      unitDir: path.join(tmp, "systemd", "user"),
-      envFile: path.join(tmp, "config", "env"),
-      releasesRoot: path.join(tmp, "releases"),
-    },
-    run,
-    platform: "linux",
-    searchPath: bin,
-    packageRoot: PACKAGE_ROOT,
-    yes: true,
-    out: (l) => lines.push(l),
-    err: (l) => lines.push(l),
-    now: () => 1000,
-  };
-  return { deps, calls, lines, bin, probe, cleanup: () => fs.rmSync(tmp, { recursive: true, force: true }) };
-}
-
-function plan(store: CaptainStore, caps: { tokens?: number | null; minutes?: number | null } = {}) {
-  store.initMission({ slug: "m", goal: "g", caps: { tokens: 1000, minutes: 60, ...caps } });
-  store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
-}
-
-const systemctlCalls = (h: Harness) => h.calls.filter((c) => c[0] === "systemctl");
-const rules = (r: { refusals: { rule: string }[] }) => r.refusals.map((x) => x.rule);
-
-async function refusedWith(h: Harness, repo: string, rule: string) {
-  const r = await startMission(repo, "m", h.deps);
-  expect(r.code).toBe(1);
-  expect(rules(r)).toContain(rule);
-  expect(systemctlCalls(h)).toEqual([]);
-  expect(fs.existsSync(h.deps.paths.unitDir)).toBe(false);
-  return r;
-}
 
 describe("start pre-flight refuses", () => {
   test(
@@ -176,9 +110,9 @@ describe("start pre-flight refuses", () => {
         expect(hcProbe).toContain("--user");
         expect(hcProbe).toContain(`PATH=${h.bin}:/usr/bin:/bin`);
         expect(hcProbe).toContain(`EnvironmentFile=-${h.deps.paths.envFile}`);
-        expect(hcProbe?.some((a) => a.startsWith(`--working-directory=${h.deps.paths.releasesRoot}/`))).toBe(
-          true,
-        );
+        // The release is written only after confirmation, so probes run from an empty temp folder.
+        const probeDir = path.join(os.tmpdir(), "captain-probe-");
+        expect(hcProbe?.some((a) => a.startsWith(`--working-directory=${probeDir}`))).toBe(true);
       } finally {
         h.cleanup();
       }
@@ -355,10 +289,13 @@ describe("the generated unit", () => {
       const h = harness([...REQUIRED_TOOLS]);
       try {
         await refusedWith(h, repo, "tool-missing");
-        fs.writeFileSync(path.join(h.bin, "bend"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        // The fake bend exits 1 on --version, like Bend 2.0.41; lean joins whenever bend does.
+        for (const t of ["bend", "lean"]) fs.writeFileSync(path.join(h.bin, t), fakeTool(t), { mode: 0o755 });
         const r = await startMission(repo, "m", h.deps);
         expect(r.code).toBe(0);
-        expect(h.calls.some((c) => c[0] === "systemd-run" && c.includes(path.join(h.bin, "bend")))).toBe(
+        const bendProbe = h.calls.find((c) => c[0] === "systemd-run" && c.includes(path.join(h.bin, "bend")));
+        expect(bendProbe?.slice(-2)).toEqual([path.join(h.bin, "bend"), "--help"]);
+        expect(h.calls.some((c) => c[0] === "systemd-run" && c.includes(path.join(h.bin, "lean")))).toBe(
           true,
         );
       } finally {

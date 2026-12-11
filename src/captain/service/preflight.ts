@@ -100,6 +100,11 @@ export function checkDrivePaths(mission: MissionRecord, slices: readonly SliceRe
     reason: `${what} ${p} is not under ${drive}`,
   });
   const out: Refusal[] = [];
+  if (!isBelow(drive, mission.repoRoot))
+    out.push({
+      rule: "path-outside-drive",
+      reason: `${drive} resolves to ${realish(drive)}, outside the repo ${mission.repoRoot} (a symlinked .pi?)`,
+    });
   if (realish(mission.driveDir) !== realish(drive)) out.push(outside("driveDir", mission.driveDir));
   if (!isBelow(mission.integrationDir, drive)) out.push(outside("integrationDir", mission.integrationDir));
   for (const s of slices) {

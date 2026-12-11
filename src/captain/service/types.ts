@@ -12,7 +12,12 @@ export type PreflightRule =
   | "path-outside-drive"
   | "broken-worktree"
   | "unit-invalid"
-  | "not-confirmed";
+  | "not-confirmed"
+  | "mission-finished"
+  | "repo-mismatch";
+
+/** What `run` exits with. The unit restarts on any failure except `blocked`, which would only loop. */
+export const RUN_EXIT = { merged: 0, blocked: 1, error: 2 } as const;
 
 export interface Refusal {
   rule: PreflightRule;

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { runCommand } from "./captain/service/exec.js";
 import { defaultServicePaths } from "./captain/service/paths.js";
 import { type StartDeps, startMission } from "./captain/service/start.js";
+import { RUN_EXIT } from "./captain/service/types.js";
 import { HcWorkerHost } from "./captain/step/hc-host.js";
 import { runMission } from "./captain/step/runner.js";
 import type { TokenSource } from "./captain/step/tokens.js";
@@ -24,7 +25,8 @@ export interface CliDeps {
   wait?: (ms: number) => Promise<void>;
   /** Where worker tokens are read. Default: none. */
   tokenSources?: readonly TokenSource[];
-  /** Overrides for `start`; tests point every path at a temp dir and stub systemd. */
+  /** Overrides for `start`; tests point every path at a temp dir and stub systemd. When set, `start`
+   * never asks on the terminal unless it passes its own `confirm`. */
   start?: Partial<StartDeps>;
 }
 
@@ -58,7 +60,7 @@ async function start(
     searchPath: process.env.PATH ?? "",
     packageRoot: path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."),
     yes: rest.includes("--yes"),
-    confirm: interactive ? askTty : undefined,
+    confirm: interactive && !deps.start ? askTty : undefined,
     out,
     err,
     now: Date.now,
@@ -82,7 +84,8 @@ export function formatEffect(step: number, { effect, result }: AppliedEffect): s
 
 /**
  * `run <repo> <slug>`: steps the mission in the foreground until it has nothing left to do.
- * Returns 0 when every slice merged, 1 when any slice ends blocked or unmerged, 2 on a usage or run error.
+ * Returns `RUN_EXIT`: 0 when every slice merged, 1 when any slice ends blocked or unmerged, 2 on a usage
+ * or run error. The unit restarts on 2 and on signals, not on 1.
  */
 export async function main(argv: readonly string[], deps: CliDeps = {}): Promise<number> {
   const out = deps.out ?? ((line: string) => console.log(line));
@@ -93,19 +96,19 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
   const intervalMs = seconds * 1000;
   if (cmd !== "run" || !repo || !slug || !(intervalMs > 0)) {
     err(USAGE);
-    return 2;
+    return RUN_EXIT.error;
   }
   const root = path.resolve(repo);
   if (!fs.existsSync(path.join(root, ".pi", "captains", "captain.sqlite"))) {
     err(`No Captain store in ${root}`);
-    return 2;
+    return RUN_EXIT.error;
   }
   let store: CaptainStore | undefined;
   try {
     store = new CaptainStore(root);
     if (!store.getMission(slug)) {
       err(`No mission ${slug} in ${root}`);
-      return 2;
+      return RUN_EXIT.error;
     }
     const host = deps.host ?? new HcWorkerHost({ client: new CliHerdrClient() });
     await runMission(store, slug, {
@@ -124,17 +127,31 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     out(`mission ${slug}: ${[...counts].map(([status, n]) => `${n} ${status}`).join(", ") || "no slices"}`);
     const unmerged = slices.filter((s) => s.status !== "integrated");
     for (const s of unmerged) out(`${s.status} ${s.id}: ${s.lastError ?? "no reason recorded"}`);
-    return unmerged.length > 0 ? 1 : 0;
+    return unmerged.length > 0 ? RUN_EXIT.blocked : RUN_EXIT.merged;
   } catch (e) {
     err(`run ${slug} failed: ${e instanceof Error ? e.message : String(e)}`);
-    return 2;
+    return RUN_EXIT.error;
   } finally {
     store?.close();
   }
 }
 
+/**
+ * A crash outside `main`'s own catch (an uncaught exception or rejection) would exit 1, the blocked code,
+ * and the unit would not restart. Route it to `RUN_EXIT.error` instead.
+ */
+export function installCrashExit(proc: NodeJS.Process = process): void {
+  const crash = (e: unknown) => {
+    console.error(`pi-fabric-captain crashed: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+    proc.exit(RUN_EXIT.error);
+  };
+  proc.on("uncaughtException", crash);
+  proc.on("unhandledRejection", crash);
+}
+
 const entry = process.argv[1];
 if (entry && fs.realpathSync(entry) === fileURLToPath(import.meta.url)) {
+  installCrashExit();
   void main(process.argv.slice(2)).then((code) => {
     process.exitCode = code;
   });

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { type CommandRunner, firstLine } from "./exec.js";
-import type { UnitEnv } from "./types.js";
+import { RUN_EXIT, type UnitEnv } from "./types.js";
 
 export const UNIT_TEMPLATE = "pi-fabric-captain@.service";
 
@@ -35,14 +35,17 @@ const plain = (value: string): string => noNewline(value).replace(/%/g, "%%");
 const quoted = (value: string): string =>
   `"${noNewline(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%")}"`;
 
+/** One `ExecStart=` word: systemd also expands `$VAR` there, so `$` becomes `$$`. */
+const execWord = (value: string): string => quoted(value).replace(/\$/g, "$$$$");
+
 /**
  * The unit file text. It pins `PATH`, loads the optional env file, and runs the release snapshot,
- * never the repo checkout. `on-abnormal` restarts after a crash or kill, not after `run` exits 1 on a
- * blocked slice, which would loop.
+ * never the repo checkout. It restarts after any failure (a crash exits `RUN_EXIT.error`, a kill is a
+ * signal) but not after `run` exits `RUN_EXIT.blocked` on a blocked slice, which would only loop.
  */
 export function renderUnit(spec: UnitSpec): string {
   const cli = path.join(spec.releaseDir, "dist", "cli.js");
-  const exec = [spec.node, cli, "run", spec.repoRoot, spec.slug].map(quoted).join(" ");
+  const exec = [spec.node, cli, "run", spec.repoRoot, spec.slug].map(execWord).join(" ");
   return [
     "# Written by pi-fabric-captain start; the next start overwrites edits.",
     "[Unit]",
@@ -54,7 +57,8 @@ export function renderUnit(spec: UnitSpec): string {
     `Environment=${quoted(`PATH=${spec.env.pathEnv}`)}`,
     `EnvironmentFile=-${plain(spec.env.envFile)}`,
     `ExecStart=${exec}`,
-    "Restart=on-abnormal",
+    "Restart=on-failure",
+    `RestartPreventExitStatus=${RUN_EXIT.blocked}`,
     "RestartSec=30",
     "",
     "[Install]",

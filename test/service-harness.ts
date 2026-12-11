@@ -1,0 +1,109 @@
+import { expect } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { type CommandResult, type CommandRunner, runCommand } from "../src/captain/service/exec.js";
+import { type StartDeps, type StartResult, startMission } from "../src/captain/service/start.js";
+import { REQUIRED_TOOLS, resolveTools } from "../src/captain/service/tools.js";
+import type { CaptainStore } from "../src/captain/store.js";
+
+export const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
+const REAL_GIT = resolveTools(["git"], process.env.PATH ?? "").pins[0]?.path ?? "/usr/bin/git";
+
+/**
+ * A fake tool script. `git` answers `--version` itself and hands everything else to the real git;
+ * `bend` fails on `--version` like Bend 2.0.41 does.
+ */
+export function fakeTool(name: string): string {
+  if (name === "git")
+    return `#!/bin/sh\nif [ "$1" = --version ]; then echo 'git version 2.47.1'; exit 0; fi\nexec '${REAL_GIT}' "$@"\n`;
+  if (name === "bend")
+    return '#!/bin/sh\nif [ "$1" = --version ]; then echo "bend: unknown option --version" >&2; exit 1; fi\necho "Bend 2.0.41"\n';
+  return `#!/bin/sh\necho '${name} 1.0'\n`;
+}
+
+export function writeTools(dir: string, tools: readonly string[]): void {
+  fs.mkdirSync(dir, { recursive: true });
+  for (const t of tools) fs.writeFileSync(path.join(dir, t), fakeTool(t), { mode: 0o755 });
+}
+
+export interface Harness {
+  deps: StartDeps;
+  calls: string[][];
+  lines: string[];
+  bin: string;
+  tmp: string;
+  /** Per-tool canned answer of `systemd-run <tool> ...`; a tool without one runs its fake directly. */
+  probe: Map<string, CommandResult>;
+  /** What the stubbed `systemctl --user is-active` says. */
+  state: { active: boolean };
+  cleanup: () => void;
+}
+
+/** Temp unit dir, env file, releases and home; fake tools on a temp PATH; `systemd-run` and `systemctl` stubbed. */
+export function harness(tools: readonly string[] = REQUIRED_TOOLS): Harness {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-service-"));
+  const bin = path.join(tmp, "bin");
+  writeTools(bin, tools);
+  const calls: string[][] = [];
+  const lines: string[] = [];
+  const probe = new Map<string, CommandResult>();
+  const state = { active: false };
+  const run: CommandRunner = (file, args, opts) => {
+    calls.push([file, ...args]);
+    if (file === "systemd-run") {
+      const command = args.slice(args.indexOf("--") + 1);
+      const canned = probe.get(path.basename(command[0] ?? ""));
+      return canned ?? runCommand(command[0] ?? "", command.slice(1), opts);
+    }
+    if (file === "systemctl") {
+      if (args.includes("is-active")) return { status: state.active ? 0 : 3, stdout: "", stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    }
+    return runCommand(file, args, opts);
+  };
+  const deps: StartDeps = {
+    paths: {
+      unitDir: path.join(tmp, "systemd", "user"),
+      envFile: path.join(tmp, "config", "env"),
+      releasesRoot: path.join(tmp, "releases"),
+    },
+    run,
+    platform: "linux",
+    searchPath: bin,
+    home: path.join(tmp, "home"),
+    packageRoot: PACKAGE_ROOT,
+    yes: true,
+    out: (l) => lines.push(l),
+    err: (l) => lines.push(l),
+    now: () => 1000,
+  };
+  return {
+    deps,
+    calls,
+    lines,
+    bin,
+    tmp,
+    probe,
+    state,
+    cleanup: () => fs.rmSync(tmp, { recursive: true, force: true }),
+  };
+}
+
+export function plan(store: CaptainStore, caps: { tokens?: number | null; minutes?: number | null } = {}) {
+  store.initMission({ slug: "m", goal: "g", caps: { tokens: 1000, minutes: 60, ...caps } });
+  store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+}
+
+export const systemctlCalls = (h: Harness) => h.calls.filter((c) => c[0] === "systemctl");
+export const rules = (r: { refusals: { rule: string }[] }) => r.refusals.map((x) => x.rule);
+
+export async function refusedWith(h: Harness, repo: string, rule: string): Promise<StartResult> {
+  const r = await startMission(repo, "m", h.deps);
+  expect(r.code).toBe(1);
+  expect(rules(r)).toContain(rule);
+  expect(systemctlCalls(h)).toEqual([]);
+  expect(fs.existsSync(h.deps.paths.unitDir)).toBe(false);
+  expect(fs.existsSync(h.deps.paths.releasesRoot)).toBe(false);
+  return r;
+}

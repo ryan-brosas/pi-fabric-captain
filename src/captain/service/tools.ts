@@ -3,17 +3,31 @@ import path from "node:path";
 import { type CommandRunner, firstLine } from "./exec.js";
 import type { Refusal, ToolPin, UnitEnv } from "./types.js";
 
-/** Every tool the unit pins. `bend` joins only when the repo has a `PROOF.bend`. */
+/** Every tool the unit pins. */
 export const REQUIRED_TOOLS = ["git", "node", "bun", "hc", "pi", "pi-fabric", "agy"] as const;
 
-export function toolNames(needsBend: boolean): string[] {
-  return needsBend ? [...REQUIRED_TOOLS, "bend"] : [...REQUIRED_TOOLS];
+/** Pinned only when the repo has a `PROOF.bend`: `bend --verdict` needs Lean. */
+export const PROOF_TOOLS = ["bend", "lean"] as const;
+
+/** The argv each tool is probed with. Bend 2.0.41 has no `--version` (it exits 1), so it gets `--help`. */
+export const PROBE_ARGS: Readonly<Record<string, readonly string[]>> = { bend: ["--help"] };
+
+export const probeArgs = (name: string): readonly string[] => PROBE_ARGS[name] ?? ["--version"];
+
+/** Where the proof tools install themselves, searched after `PATH`. */
+export function toolHomeDirs(home: string): Record<string, string[]> {
+  return { bend: [path.join(home, ".bend", "bin")], lean: [path.join(home, ".elan", "bin")] };
 }
 
-/** True when the repo tracks a `PROOF.bend` anywhere. */
-export function repoHasProofBend(repoRoot: string, run: CommandRunner): boolean {
-  const r = run("git", ["-C", repoRoot, "ls-files", "--", "PROOF.bend", "*/PROOF.bend"]);
-  return r.status === 0 && r.stdout.trim() !== "";
+export function toolNames(needsBend: boolean): string[] {
+  return needsBend ? [...REQUIRED_TOOLS, ...PROOF_TOOLS] : [...REQUIRED_TOOLS];
+}
+
+/** True when the repo tracks a `PROOF.bend` anywhere. Throws when git fails, so the check fails closed. */
+export function repoHasProofBend(repoRoot: string, run: CommandRunner, git = "git"): boolean {
+  const r = run(git, ["-C", repoRoot, "ls-files", "--", "PROOF.bend", "*/PROOF.bend"]);
+  if (r.status !== 0) throw new Error(`git ls-files in ${repoRoot} failed: ${firstLine(r)}`);
+  return r.stdout.trim() !== "";
 }
 
 function executable(p: string): boolean {
@@ -25,16 +39,17 @@ function executable(p: string): boolean {
   }
 }
 
-/** Pins each tool to the first executable on `searchPath` (absolute folders only). */
+/** Pins each tool to the first executable on `searchPath` (absolute folders only), then in `extraDirs`. */
 export function resolveTools(
   names: readonly string[],
   searchPath: string,
+  extraDirs: Readonly<Record<string, readonly string[]>> = {},
 ): { pins: ToolPin[]; missing: string[] } {
   const dirs = searchPath.split(path.delimiter).filter((d) => path.isAbsolute(d));
   const pins: ToolPin[] = [];
   const missing: string[] = [];
   for (const name of names) {
-    const found = dirs.map((d) => path.join(d, name)).find(executable);
+    const found = [...dirs, ...(extraDirs[name] ?? [])].map((d) => path.join(d, name)).find(executable);
     if (found) pins.push({ name, path: found });
     else missing.push(name);
   }
@@ -67,7 +82,7 @@ export function unitEnvArgs(env: UnitEnv, command: readonly string[]): string[] 
 }
 
 /**
- * Runs `<tool> --version` for every pin inside the unit's environment.
+ * Runs each pin's probe argv (`probeArgs`) inside the unit's environment.
  * Returns a refusal per tool that fails, and each passing tool's output (git's feeds the version check).
  */
 export function probeTools(
@@ -78,12 +93,13 @@ export function probeTools(
   const refusals: Refusal[] = [];
   const versions = new Map<string, string>();
   for (const pin of pins) {
-    const r = run("systemd-run", unitEnvArgs(env, [pin.path, "--version"]), { timeoutMs: 60_000 });
+    const argv = [pin.path, ...probeArgs(pin.name)];
+    const r = run("systemd-run", unitEnvArgs(env, argv), { timeoutMs: 60_000 });
     if (r.status === 0) versions.set(pin.name, r.stdout);
     else
       refusals.push({
         rule: "tool-fails",
-        reason: `${pin.name} (${pin.path} --version) failed in the unit environment: ${firstLine(r)}`,
+        reason: `${pin.name} (${argv.join(" ")}) failed in the unit environment: ${firstLine(r)}`,
       });
   }
   return { refusals, versions };
