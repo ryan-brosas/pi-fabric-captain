@@ -193,6 +193,7 @@ describe("Captain rebase path fixes (4.4a review)", () => {
       rebasing: true,
       rebuilds: 1,
       conflictFiles: [],
+      conflictOnto: null,
       updatedAt: 1,
     };
     expect(decide({ ...s, rebases: [mark] })).toEqual([{ kind: "recover", sliceId: "a" }]);
@@ -269,6 +270,7 @@ describe("Captain rebase path fixes (4.4a review)", () => {
         rebasing: false,
         rebuilds: 1,
         conflictFiles: [evil, ...many],
+        conflictOnto: null,
         updatedAt: 1,
       },
     );

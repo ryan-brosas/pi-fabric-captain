@@ -93,6 +93,12 @@ export function recoverRebase(worktree: string, branch: string): boolean {
   return true;
 }
 
+/** The integration branch's head commit, or null when it can't be read. Reads only. */
+export function integrationHead(mission: MissionRecord): string | null {
+  const res = run(mission.repoRoot, ["rev-parse", "--verify", `refs/heads/${mission.integrationBranch}^{commit}`]);
+  return res.ok ? res.stdout.trim() : null;
+}
+
 /**
  * The slice worktree's real path, which must sit under the mission's `worktrees` folder: a symlink or an
  * edited row that leads anywhere else (the user's checkout) is refused before git runs there.
@@ -170,7 +176,9 @@ export function rebaseSlice(store: CaptainStore, slug: string, sliceId: string):
   store.endRebase(
     slug,
     sliceId,
-    outcome.clean ? { kind: "clean" } : { kind: "conflict", files: outcome.conflictFiles },
+    outcome.clean
+      ? { kind: "clean" }
+      : { kind: "conflict", files: outcome.conflictFiles, onto: outcome.onto },
   );
   return outcome;
 }

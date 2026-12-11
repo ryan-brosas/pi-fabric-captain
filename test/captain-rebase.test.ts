@@ -118,6 +118,7 @@ describe("Captain rebase path: decide and follow-ups", () => {
       rebasing: true,
       rebuilds: 0,
       conflictFiles: [],
+      conflictOnto: null,
       updatedAt: 1,
     };
     expect(decide({ ...s, rebases: [mark] })).toEqual([{ kind: "rebase", sliceId: "a" }]);

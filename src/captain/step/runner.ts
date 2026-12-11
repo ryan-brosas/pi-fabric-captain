@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { buildHerdrTaskPrompt } from "../../herdr/settlement.js";
+import { integrationHead } from "../git-rebase.js";
 import { integrateSlice, prepareSliceWorktree, verifySlice } from "../git-refinery.js";
 import { LENS_TEMPLATES } from "../risk.js";
 import type { CaptainStore } from "../store.js";
@@ -334,6 +335,7 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
   store.meter.tokenErrors(slug, tokens.errors, now());
   const charged = store.meter.charged(slug);
   const rebases = store.listRebases(slug);
+  const head = rebases.some((r) => r.conflictOnto !== null) ? integrationHead(mission) : null;
   const snapshot: Snapshot = {
     mission,
     slices,
@@ -341,6 +343,7 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     settled,
     observations,
     rebases,
+    integrationHead: head,
     now: now(),
     charged,
     usage: tokens.usage,

@@ -1,5 +1,5 @@
 import { afterConflict } from "../kernel.js";
-import type { MissionRecord, RebaseRecord } from "../types.js";
+import type { MissionRecord, RebaseRecord, SliceRecord } from "../types.js";
 import type { Effect, EffectResult, Snapshot } from "./types.js";
 
 /** How many builders one slice may get to resolve a conflicted rebase (spec Q25: one retry). */
@@ -35,6 +35,27 @@ export function fileList(files: readonly string[]): string {
 /** Slices whose rebase mark is still set: Captain's rebase of them did not end. */
 export const rebaseMarked = (s: Snapshot): Set<string> =>
   new Set((s.rebases ?? []).filter((r) => r.rebasing).map((r) => r.sliceId));
+
+/**
+ * Completed slices whose last rebase conflicted on the integration head as it still is, with a rebuild left:
+ * the next merge would conflict the same way and send them to a builder. Until then they hold their scope
+ * against pending slices, and while an overlapping slice is in progress they wait instead of merging and
+ * rebasing again every step. A new integration head ends the wait: it may rebase clean.
+ */
+export function awaitingRebuild(s: Snapshot): SliceRecord[] {
+  const byId = new Map((s.rebases ?? []).map((r) => [r.sliceId, r]));
+  return s.slices.filter((slice) => {
+    const r = byId.get(slice.id);
+    return (
+      slice.status === "completed" &&
+      r !== undefined &&
+      !r.rebasing &&
+      r.rebuilds < MAX_REBUILDS &&
+      r.conflictOnto !== null &&
+      r.conflictOnto === (s.integrationHead ?? null)
+    );
+  });
+}
 
 /** The reason a clean rebase that dropped every commit blocks: the change is already upstream. */
 export const ALREADY_UPSTREAM =

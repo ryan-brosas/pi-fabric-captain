@@ -10,7 +10,7 @@ import type {
   WorkerVerdict,
 } from "../types.js";
 import { meterPhase } from "./meter.js";
-import { rebaseFollowUp, rebaseMarked, rebasePhase } from "./rebase.js";
+import { awaitingRebuild, rebaseFollowUp, rebaseMarked, rebasePhase } from "./rebase.js";
 import type { Effect, EffectResult, Snapshot } from "./types.js";
 
 type ReviewFact = Pick<ReviewVerdict, "lens" | "passed" | "patchId" | "findings">;
@@ -139,12 +139,15 @@ function outcomePhase(st: Step): void {
   }
 }
 
-/** Claims every ready pending slice: dependencies integrated, no scope overlap with an active slice. */
-function claimPhase(st: Step): Set<string> {
+/**
+ * Claims every ready pending slice: dependencies integrated, no scope overlap with an active slice or with
+ * a slice awaiting its rebuild, which takes the lease first.
+ */
+function claimPhase(st: Step, awaiting: readonly SliceRecord[]): Set<string> {
   const claimed = new Set<string>();
   if (!st.canStart) return claimed;
   const integrated = new Set(st.s.slices.filter((x) => x.status === "integrated").map((x) => x.id));
-  const active: SliceRecord[] = st.s.slices.filter((x) => x.status === "in_progress");
+  const active: SliceRecord[] = [...st.s.slices.filter((x) => x.status === "in_progress"), ...awaiting];
   for (const slice of st.s.slices) {
     if (slice.status !== "pending") continue;
     if (!slice.dependsOn.every((d) => integrated.has(d))) continue;
@@ -220,8 +223,18 @@ function reviewPhase(st: Step): string[] {
   return ready;
 }
 
-function mergePhase(st: Step, ready: string[]): void {
-  for (const sliceId of ready) st.effects.push({ kind: "merge", sliceId });
+/**
+ * Merges each ready slice, except one awaiting its rebuild while an overlapping slice holds the scope lease:
+ * it waits, so the step stays idle instead of merging, rebasing and being refused again.
+ */
+function mergePhase(st: Step, ready: string[], awaiting: readonly SliceRecord[]): void {
+  const leased = st.s.slices.filter((x) => st.status.get(x.id) === "in_progress");
+  const waiting = new Set(
+    awaiting
+      .filter((a) => findScopeConflicts(a.scopeGlobs, leased.filter((x) => x.id !== a.id)).length > 0)
+      .map((a) => a.id),
+  );
+  for (const sliceId of ready) if (!waiting.has(sliceId)) st.effects.push({ kind: "merge", sliceId });
 }
 
 function toOutcome(worker: WorkerRecord): Outcome[] {
@@ -254,10 +267,11 @@ export function decide(s: Snapshot): Effect[] {
   st.effects.push(...gate.effects);
   st.canStart = gate.canStart;
   st.live = gate.live;
-  const claimed = claimPhase(st);
+  const awaiting = awaitingRebuild(s);
+  const claimed = claimPhase(st, awaiting);
   buildPhase(st, claimed);
   st.rebasing = rebasePhase(s, st.effects);
-  mergePhase(st, reviewPhase(st));
+  mergePhase(st, reviewPhase(st), awaiting);
   return st.effects;
 }
 

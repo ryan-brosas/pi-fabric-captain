@@ -1,0 +1,263 @@
+import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  rebaseInProgress,
+  rebaseSlice,
+  rebasingBranch,
+  recoverSliceRebase,
+  sliceWorktree,
+} from "../src/captain/git-rebase.js";
+import { mergeConflicts, prepareSliceWorktree, verifySlice } from "../src/captain/git-refinery.js";
+import { decide } from "../src/captain/step/decide.js";
+import { fileList } from "../src/captain/step/rebase.js";
+import { runMission } from "../src/captain/step/runner.js";
+import type { Snapshot } from "../src/captain/step/types.js";
+import type { CaptainStore } from "../src/captain/store.js";
+import type { MissionRecord, RebaseRecord } from "../src/captain/types.js";
+import { commitFile, FakeHost, fast, git, missionFixture, receipt, slice, withRepo } from "./step-fixtures.js";
+
+/** One completed, verified slice `a` that adds `a/file.txt`, with a passing review per required lens. */
+function completedSlice(store: CaptainStore, slug: string): { mission: MissionRecord; wt: string } {
+  const mission = store.initMission({ slug, goal: slug });
+  store.addSlice({ missionSlug: slug, id: "a", title: "A", scopeGlobs: ["a/**"] });
+  store.claimSlice(slug, "a");
+  const wt = prepareSliceWorktree(store, slug, "a").worktreePath;
+  commitFile(wt, "a/file.txt", "slice\n");
+  store.markSliceCompleted(slug, "a");
+  const rc = verifySlice(store, slug, "a", { commands: ["true"] });
+  for (const lens of rc.risk.lenses) {
+    store.recordReview(slug, "a", {
+      lens,
+      runner: "fake",
+      passed: true,
+      patchId: rc.patchId,
+      findings: "ok",
+      recordedAt: 1,
+    });
+  }
+  return { mission, wt };
+}
+
+const eventCount = (store: CaptainStore): number =>
+  Number(
+    (
+      (store as unknown as { db: { prepare(sql: string): { get(): unknown } } }).db
+        .prepare("SELECT COUNT(*) AS n FROM events")
+        .get() as { n: number }
+    ).n,
+  );
+
+const setBranch = (store: CaptainStore, slug: string, id: string, branch: string): void => {
+  (store as unknown as { db: { prepare(sql: string): { run(...a: unknown[]): unknown } } }).db
+    .prepare("UPDATE slices SET branch_name = ? WHERE mission_slug = ? AND id = ?")
+    .run(branch, slug, id);
+};
+
+/** A completed slice `a` whose last rebase conflicted on head `h`, with no rebuild yet. */
+function awaitingSnapshot(extra: Snapshot["slices"], head = "h"): Snapshot {
+  const record: RebaseRecord = {
+    missionSlug: "p",
+    sliceId: "a",
+    rebasing: false,
+    rebuilds: 0,
+    conflictFiles: ["a/file.txt"],
+    conflictOnto: "h",
+    updatedAt: 1,
+  };
+  const a = slice("a", "completed", { verifyReceipt: receipt(["a/file.txt"]), worktreePath: "/wt/a" });
+  const reviews = receipt(["a/file.txt"]).risk.lenses.map((lens) => ({
+    lens,
+    runner: "fake",
+    passed: true,
+    patchId: "p1",
+    findings: "ok",
+    recordedAt: 1,
+  }));
+  return {
+    mission: missionFixture("p"),
+    slices: [{ ...a, reviews }, ...extra],
+    workers: [],
+    settled: [],
+    observations: [],
+    rebases: [record],
+    integrationHead: head,
+    now: 1,
+  };
+}
+
+describe("Captain rebase path: a rebuild waiting on the scope lease (4.4a fix review)", () => {
+  test(
+    "a rebuild waiting on the scope lease waits intervalMs between steps with no new events, and starts once the overlapping slice ends",
+    withRepo(async (_repo, store) => {
+      const { mission } = completedSlice(store, "r");
+      store.addSlice({ missionSlug: "r", id: "b", title: "B", scopeGlobs: ["a/sub/**"] });
+      commitFile(mission.integrationDir, "a/file.txt", "other\n");
+      const host = new FakeHost({ a: { hang: true }, b: { hang: true } });
+      const before = git(mission.repoRoot, ["rev-parse", "captain/r/slice/a"]);
+      const perWait: number[] = [];
+      let waits = 0;
+      let steps = 0;
+      const done = new Error("rebuild started");
+      const wait = async (ms: number): Promise<void> => {
+        expect(ms).toBe(7);
+        waits += 1;
+        perWait.push(eventCount(store));
+        if (host.started.some((w) => w.sliceId === "a" && w.role === "builder")) throw done;
+        if (waits === 6) store.releaseSlice("r", "b", "done elsewhere", "blocked");
+      };
+      const run = runMission(store, "r", {
+        host,
+        ...fast,
+        maxSteps: 40,
+        intervalMs: 7,
+        wait,
+        onStep: () => {
+          steps += 1;
+        },
+      });
+      await expect(run).rejects.toBe(done);
+
+      // While b held its lease: one wait per idle step, and nothing written between them.
+      const held = perWait.slice(1, 6);
+      expect(new Set(held).size).toBe(1);
+      expect(steps).toBeLessThan(20);
+      expect(git(mission.repoRoot, ["rev-parse", "captain/r/slice/a"])).toBe(before);
+      // Then the rebuild went through: a is back in progress with one rebuild and its own builder.
+      expect(store.getSlice("r", "a")?.status).toBe("in_progress");
+      expect(store.getRebase("r", "a")?.rebuilds).toBe(1);
+      expect(host.started.filter((w) => w.sliceId === "a" && w.role === "builder")).toHaveLength(1);
+    }),
+  );
+
+  test("decide holds a slice awaiting its rebuild while an overlapping slice is in progress, and retries it once the integration head moves", () => {
+    const b = slice("b", "in_progress", { scopeGlobs: ["a/sub/**"], worktreePath: "/wt/b" });
+    const held = awaitingSnapshot([b]);
+    expect(decide(held).filter((e) => e.sliceId === "a")).toEqual([]);
+    expect(decide(awaitingSnapshot([b], "moved"))).toContainEqual({ kind: "merge", sliceId: "a" });
+    expect(decide(awaitingSnapshot([{ ...b, status: "blocked" }]))).toContainEqual({
+      kind: "merge",
+      sliceId: "a",
+    });
+  });
+
+  test("a slice waiting for a rebuild gets the scope lease before an overlapping pending slice", () => {
+    const c = slice("c", "pending", { scopeGlobs: ["a/**"] });
+    const d = slice("d", "pending", { scopeGlobs: ["d/**"] });
+    const effects = decide(awaitingSnapshot([c, d]));
+    expect(effects).not.toContainEqual({ kind: "claim", sliceId: "c" });
+    expect(effects).toContainEqual({ kind: "claim", sliceId: "d" });
+    expect(effects).toContainEqual({ kind: "merge", sliceId: "a" });
+    // Once the head moves, a may rebase clean, so it no longer holds c back.
+    expect(decide(awaitingSnapshot([c, d], "moved"))).toContainEqual({ kind: "claim", sliceId: "c" });
+  });
+});
+
+describe("Captain rebase path: guards pinned by tests (4.4a fix review)", () => {
+  test(
+    "sliceWorktree refuses a sibling of the worktrees root that shares its prefix (worktrees-evil)",
+    withRepo(async (_repo, store) => {
+      const { mission, wt } = completedSlice(store, "r");
+      expect(sliceWorktree(mission, wt, "a")).toBe(fs.realpathSync(wt));
+      const sibling = path.join(mission.driveDir, "worktrees-evil");
+      fs.mkdirSync(sibling);
+      fs.writeFileSync(path.join(sibling, ".git"), "gitdir: /nowhere\n");
+      expect(() => sliceWorktree(mission, sibling, "a")).toThrow(/is not under/);
+    }),
+  );
+
+  test(
+    "recoverSliceRebase refuses a branch that is not a captain slice branch, and leaves its rebase alone",
+    withRepo(async (_repo, store) => {
+      const { mission, wt } = completedSlice(store, "r");
+      commitFile(mission.integrationDir, "a/file.txt", "other\n");
+      git(wt, ["checkout", "-q", "-b", "feature"]);
+      expect(spawnSync("git", ["rebase", mission.integrationBranch], { cwd: wt }).status).not.toBe(0);
+      setBranch(store, "r", "a", "feature");
+      store.beginRebase("r", "a");
+      expect(() => recoverSliceRebase(store, "r", "a")).toThrow(/may not write feature/);
+      expect(rebaseInProgress(wt)).toBe(true);
+      expect(store.getRebase("r", "a")?.rebasing).toBe(true);
+    }),
+  );
+
+  test(
+    "rebase --abort runs with hooks off: a hook that writes a file does not run",
+    withRepo(async (_repo, store) => {
+      const { mission, wt } = completedSlice(store, "r");
+      commitFile(mission.integrationDir, "a/file.txt", "other\n");
+      expect(spawnSync("git", ["rebase", mission.integrationBranch], { cwd: wt }).status).not.toBe(0);
+      store.beginRebase("r", "a");
+      const marker = path.join(os.tmpdir(), `captain-hook-ran-${process.pid}-${Date.now()}`);
+      const hooks = path.resolve(wt, git(wt, ["rev-parse", "--git-common-dir"]), "hooks");
+      fs.mkdirSync(hooks, { recursive: true });
+      for (const name of ["post-checkout", "reference-transaction", "post-rewrite"]) {
+        fs.writeFileSync(path.join(hooks, name), `#!/bin/sh\necho ${name} >> ${marker}\n`, { mode: 0o755 });
+      }
+      try {
+        recoverSliceRebase(store, "r", "a");
+        expect(rebaseInProgress(wt)).toBe(false);
+        expect(fs.existsSync(marker)).toBe(false);
+      } finally {
+        fs.rmSync(marker, { force: true });
+      }
+    }),
+  );
+
+  test(
+    "rebasingBranch reads head-name from rebase-apply too (git rebase --apply)",
+    withRepo(async (_repo, store) => {
+      const { mission, wt } = completedSlice(store, "r");
+      commitFile(mission.integrationDir, "a/file.txt", "other\n");
+      const res = spawnSync("git", ["rebase", "--apply", mission.integrationBranch], { cwd: wt });
+      expect(res.status).not.toBe(0);
+      const applyDir = path.resolve(wt, git(wt, ["rev-parse", "--git-path", "rebase-apply"]));
+      expect(fs.existsSync(applyDir)).toBe(true);
+      expect(rebasingBranch(wt)).toBe("refs/heads/captain/r/slice/a");
+    }),
+  );
+
+  test("conflict file names are stripped of format characters such as U+202E", () => {
+    expect(fileList(["a/\u202Egnp.exe\u200B\uFEFF"])).toBe("a/gnp.exe");
+  });
+
+  test(
+    "Captain's rebase passes --no-rebase-merges: rebase.rebaseMerges in repo config does not replay merges",
+    withRepo(async (_repo, store) => {
+      const { mission, wt } = completedSlice(store, "r");
+      git(wt, ["checkout", "-q", "-b", "side"]);
+      commitFile(wt, "a/side.txt", "side\n");
+      git(wt, ["checkout", "-q", "captain/r/slice/a"]);
+      git(wt, ["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+      commitFile(mission.integrationDir, "other.txt", "o\n");
+      git(mission.repoRoot, ["config", "rebase.rebaseMerges", "true"]);
+      store.markSliceCompleted("r", "a");
+      const out = rebaseSlice(store, "r", "a");
+      expect(out.clean).toBe(true);
+      expect(git(wt, ["rev-list", "--merges", `${out.onto}..HEAD`])).toBe("");
+    }),
+  );
+
+  test(
+    "mergeConflicts never runs a core.fsmonitor hook from repo config",
+    withRepo(async (_repo, store) => {
+      const { mission } = completedSlice(store, "r");
+      commitFile(mission.integrationDir, "a/file.txt", "other\n");
+      const marker = path.join(os.tmpdir(), `captain-fsmonitor-ran-${process.pid}-${Date.now()}`);
+      const hook = path.join(mission.driveDir, "fsmonitor.sh");
+      fs.writeFileSync(hook, `#!/bin/sh\necho ran >> ${marker}\nexit 1\n`, { mode: 0o755 });
+      git(mission.repoRoot, ["config", "core.fsmonitor", hook]);
+      try {
+        const head = git(mission.integrationDir, ["rev-parse", "HEAD"]);
+        expect(mergeConflicts(mission.integrationDir, "captain/r/slice/a", head).files).toEqual([
+          "a/file.txt",
+        ]);
+        expect(fs.existsSync(marker)).toBe(false);
+      } finally {
+        fs.rmSync(marker, { force: true });
+      }
+    }),
+  );
+});

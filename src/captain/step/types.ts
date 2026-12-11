@@ -67,6 +67,8 @@ export interface Snapshot {
   observations: Observation[];
   /** Rebase state of slices that have had a conflict. Missing means none. */
   rebases?: RebaseRecord[];
+  /** The integration branch's head, read only when a rebase record has a conflict. */
+  integrationHead?: string | null;
   now: number;
   /** What each worker has been charged so far, by worker id (4.3). Absent: nothing yet. */
   charged?: Record<string, Charged>;

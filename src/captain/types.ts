@@ -138,6 +138,8 @@ export interface RebaseRecord {
   rebuilds: number;
   /** The files of the last conflicted rebase. */
   conflictFiles: string[];
+  /** The integration head the last rebase conflicted on; null when the last rebase did not end in conflict. */
+  conflictOnto: string | null;
   updatedAt: number;
 }
 

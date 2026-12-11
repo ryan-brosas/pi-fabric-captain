@@ -182,6 +182,7 @@ function createSchema(db: DatabaseSync): void {
       rebasing INTEGER NOT NULL DEFAULT 0 CHECK (rebasing IN (0, 1)),
       rebuilds INTEGER NOT NULL DEFAULT 0,
       conflict_files TEXT NOT NULL DEFAULT '[]',
+      conflict_onto TEXT,
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (mission_slug, slice_id),
       FOREIGN KEY (mission_slug, slice_id) REFERENCES slices (mission_slug, id) ON DELETE CASCADE

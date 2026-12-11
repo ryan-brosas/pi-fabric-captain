@@ -6,7 +6,7 @@ export type RebaseEnd =
   /** The branch now sits on the integration head; its verify receipt no longer holds. */
   | { kind: "clean" }
   /** git stopped on a conflict and the rebase was aborted: the branch is where it was. */
-  | { kind: "conflict"; files: string[] }
+  | { kind: "conflict"; files: string[]; onto: string }
   /** It never ran, or failed before changing the branch. */
   | { kind: "failed" }
   /** A rebase left in a reopened slice's worktree was aborted, or none was left: the branch is where it was. */
@@ -27,6 +27,7 @@ function rowToRebase(row: Record<string, unknown>): RebaseRecord {
     rebasing: Number(row.rebasing) === 1,
     rebuilds: Number(row.rebuilds),
     conflictFiles: files,
+    conflictOnto: row.conflict_onto === null || row.conflict_onto === undefined ? null : String(row.conflict_onto),
     updatedAt: Number(row.updated_at),
   };
 }
@@ -64,15 +65,24 @@ export class RebaseTable {
     return this.must(missionSlug, sliceId);
   }
 
-  /** Clears the mark. A clean rebase moved the branch, so it also drops the verify receipt: verify runs again. */
+  /**
+   * Clears the mark. A clean rebase moved the branch, so it also drops the verify receipt: verify runs again.
+   * Records the integration head a conflicted rebase stopped on, and clears it after any other end.
+   */
   end(missionSlug: string, sliceId: string, end: RebaseEnd, at: number): RebaseRecord {
     const files = end.kind === "conflict" ? JSON.stringify(end.files) : null;
     this.db
       .prepare(
-        `UPDATE rebases SET rebasing = 0, conflict_files = COALESCE(?, conflict_files), updated_at = ?
-         WHERE mission_slug = ? AND slice_id = ?`,
+        `UPDATE rebases SET rebasing = 0, conflict_files = COALESCE(?, conflict_files), conflict_onto = ?,
+         updated_at = ? WHERE mission_slug = ? AND slice_id = ?`,
       )
-      .run(end.kind === "clean" ? "[]" : files, at, missionSlug, sliceId);
+      .run(
+        end.kind === "clean" ? "[]" : files,
+        end.kind === "conflict" ? end.onto : null,
+        at,
+        missionSlug,
+        sliceId,
+      );
     if (end.kind === "clean") {
       this.db
         .prepare("UPDATE slices SET verify_receipt = NULL, updated_at = ? WHERE mission_slug = ? AND id = ?")
