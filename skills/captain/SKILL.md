@@ -29,7 +29,7 @@ Before `start` (and `captain.start`) writes anything, it checks the repo's proof
 - `law-unread` (a law in a Go test file or a nested Rust module: move the law)
 - `law-bom` (a Python or Go law file with a byte order mark: save it without the BOM)
 
-Fix each one and run start again. A repo with no `PROOF.bend` and no law skips this check. The toolchains start pins are the ones for the law languages at the base; a slice that adds a law in a new language needs its toolchain at verify, so run `start` again to pin it.
+Fix each one and run start again. There is no override: a mission can't be started to fix a law that already fails; fix it by hand on the branch the refusal names first (the base branch, or the integration branch once it exists, since a fix on the base doesn't reach it), then start. The check runs in the service's environment (the systemd user manager's, then `~/.config/pi-fabric-captain/env`, then the unit's `PATH`), not your shell's, so put variables a law toolchain needs (`GOPROXY`, `JAVA_HOME`, ...) in that env file. `captain.resume` and `/captain resume` re-run the quick tool part (find each tool on the unit's `PATH` and probe it, no proof check) and print `resume <slug> refused:` with the same lines when one is missing or fails; then nothing changes, and a missing tool says to run start again. Card answers don't re-check. A repo with no `PROOF.bend` and no law skips this check. The toolchains start pins are the ones for the law languages at the base; a slice that adds a law in a new language needs its toolchain at verify, so run `start` again to pin it.
 
 ## Rules
 

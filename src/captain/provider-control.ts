@@ -54,7 +54,7 @@ export const CONTROL_DESCRIPTORS: FabricActionDescriptor[] = [
   {
     name: "resume",
     description:
-      "Resume a paused mission and start its Captain service again if it exited while paused. A cap still reached pauses it again at the next step.",
+      "Resume a paused mission and start its Captain service again if it exited while paused. First it checks that every tool the repo's laws need is still on the unit's PATH and runs; if not, it refuses and changes nothing (run start again). A cap still reached pauses it again at the next step.",
     risk: "write",
     inputSchema: {
       type: "object",
