@@ -16,6 +16,7 @@ import { applyRebase } from "./rebase-apply.js";
 import { newWorkerToken } from "./report.js";
 import { readTokens, type TokenReadError, type TokenSource } from "./tokens.js";
 import type { AppliedEffect, Effect, EffectResult, Snapshot, WorkerHost } from "./types.js";
+import type { Wake } from "./wake.js";
 
 export interface StepOptions {
   host: WorkerHost;
@@ -60,6 +61,11 @@ export interface MissionRunOptions extends StepOptions {
   wait?: (ms: number) => Promise<void>;
   /** Wait between steps while workers run. Default 60 s. */
   intervalMs?: number;
+  /**
+   * Ends that wait early when a worker finishes (`HcEventWake`); `intervalMs` stays the backup timer.
+   * When set, `wait` is not used.
+   */
+  wake?: Wake;
   /** Throws past this many steps. Default: no limit. */
   maxSteps?: number;
   /** Called after each step, before any wait. */
@@ -466,7 +472,8 @@ export async function runMission(
     options.onStep?.(r);
     if (r.progressed) continue;
     if (r.live === 0 && !awaitingTokens(store, slug, options)) return results;
-    await wait(intervalMs);
+    if (options.wake) await options.wake.next(intervalMs);
+    else await wait(intervalMs);
   }
   throw new Error(`Mission ${slug} still had work after ${maxSteps} steps`);
 }

@@ -15,6 +15,7 @@ import { type JudgeHost, PiFabricJudgeHost } from "./captain/step/judge.js";
 import { runMission } from "./captain/step/runner.js";
 import type { TokenSource } from "./captain/step/tokens.js";
 import type { AppliedEffect, WorkerHost } from "./captain/step/types.js";
+import { HcEventWake, type Wake } from "./captain/step/wake.js";
 import { CaptainStore } from "./captain/store.js";
 import { CliHerdrClient } from "./herdr/hc-client.js";
 
@@ -36,6 +37,11 @@ export interface CliDeps {
   start?: Partial<StartDeps>;
   /** The env file `run` re-checks at boot when no `--env-file` is given. Default: `defaultServicePaths().envFile`. */
   envFile?: string;
+  /**
+   * Wakes the step when a worker finishes. Default: `HcEventWake` (`hc events` on the mission's label),
+   * but only with the default host; a caller's own host brings its own, or none (the timer alone).
+   */
+  wake?: Wake;
   /** Runs `systemctl` for `run --unit`. Default: `runCommand`; tests stub it. */
   run?: CommandRunner;
 }
@@ -182,6 +188,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     return RUN_EXIT.error;
   }
   let store: CaptainStore | undefined;
+  let wake: Wake | undefined;
   try {
     store = new CaptainStore(root);
     if (!store.getMission(slug)) {
@@ -189,11 +196,13 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
       return RUN_EXIT.error;
     }
     const host = deps.host ?? new HcWorkerHost({ client: new CliHerdrClient() });
+    wake = deps.wake ?? (deps.host ? undefined : new HcEventWake({ labels: { mission: slug } }));
     await runMission(store, slug, {
       host,
       judge: judgeFor(deps),
       intervalMs,
       wait: deps.wait,
+      wake,
       tokenSources: deps.tokenSources,
       onStep: (r) => {
         for (const e of r.tokenErrors) out(`step ${r.step} tokens - ${e.source} refused: ${e.error}`);
@@ -222,6 +231,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     err(`run ${slug} failed: ${e instanceof Error ? e.message : String(e)}`);
     return RUN_EXIT.error;
   } finally {
+    wake?.close();
     store?.close();
   }
 }
