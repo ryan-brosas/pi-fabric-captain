@@ -4,15 +4,23 @@ import type { Spend, WorkerRecord } from "../types.js";
 import type { Effect, Snapshot } from "./types.js";
 
 /**
- * Failed token reads in a row after a worker settles before the mission pauses: its tokens can't be
- * charged, so the token cap can't be enforced. Captain then stops reading it until the mission is resumed.
+ * Failed token reads in a row of one worker, running or settled, before the mission pauses: its tokens
+ * can't be charged, so the token cap can't be enforced. A good read resets the count. Captain then stops
+ * reading a settled worker past the limit until the mission is resumed. The same limit bounds a source
+ * that stays down while workers run: with a token cap no worker starts on a failed read (`canStart`), so
+ * the mission idles until the 5th failed step pauses it, about 5 `intervalMs` under `runMission`.
  */
 export const TOKEN_READ_FAILURE_LIMIT = 5;
+
+/** How a skipped token read's error starts: the source's last read for this mission still runs. */
+export const TOKEN_READ_SKIPPED = "skipped:";
 
 /** What the meter phase decides: its effects, whether a worker may start, and who still runs. */
 export interface CapsGate {
   effects: Effect[];
   canStart: boolean;
+  /** Why no worker may start, when `canStart` is false for an active mission. */
+  startRefusal: string | null;
   /** The live workers left once the phase's stops apply. */
   live: WorkerRecord[];
 }
@@ -35,8 +43,9 @@ export const secondsRun = (w: Pick<WorkerRecord, "startedAt">, now: number): num
  * (`kernel.mayStart`); at a cap an active mission pauses with `startRefusal`'s reason; at cap plus
  * grace (`kernel.mustStop`) every live worker with a terminal stops. Spend is seen only after it
  * happens, so it may pass cap plus grace by at most one observation: what live workers spend
- * between two steps. A settled worker whose reads fail `TOKEN_READ_FAILURE_LIMIT` times in a row pauses
- * an active mission the same way (fail closed: its tokens are unknown).
+ * between two steps. A worker whose reads fail `TOKEN_READ_FAILURE_LIMIT` times in a row pauses an
+ * active mission the same way, and with a token cap any failed read this step blocks starts (fail
+ * closed: tokens are unknown).
  */
 export function meterPhase(s: Snapshot, live: readonly WorkerRecord[]): CapsGate {
   const effects: Effect[] = [];
@@ -45,34 +54,44 @@ export function meterPhase(s: Snapshot, live: readonly WorkerRecord[]): CapsGate
   const settledNow = new Set(s.observations.flatMap((o) => (o.state === "settled" ? [o.workerId] : [])));
   const readFailed = (s.tokenErrors?.length ?? 0) > 0;
   let blind: { id: string; n: number } | null = null;
-  const charge = (w: WorkerRecord, ran: boolean, final: boolean, settled: boolean) => {
+  const charge = (w: WorkerRecord, ran: boolean, final: boolean) => {
     const before = s.charged?.[w.id] ?? { seconds: 0, tokens: 0 };
     const seconds = ran ? Math.max(before.seconds, secondsRun(w, s.now)) : before.seconds;
     const tokens = Math.max(before.tokens, s.usage?.[w.id] ?? 0);
-    const failedReads = settled && readFailed ? (s.tokenFailures?.[w.id] ?? 0) + 1 : 0;
+    const failedBefore = s.tokenFailures?.[w.id] ?? 0;
+    const failedReads = readFailed ? failedBefore + 1 : 0;
     if (failedReads >= TOKEN_READ_FAILURE_LIMIT && !blind) blind = { id: w.id, n: failedReads };
-    if (seconds === before.seconds && tokens === before.tokens && !final && !failedReads) return;
+    const same = seconds === before.seconds && tokens === before.tokens;
+    if (same && !final && failedReads === failedBefore) return;
     const meter = { kind: "meter" as const, sliceId: w.sliceId, workerId: w.id, seconds, tokens };
     effects.push({ ...meter, ...(final ? { final } : {}), ...(failedReads ? { failedReads } : {}) });
     spend.workerSeconds += seconds - before.seconds;
     spend.tokens += tokens - before.tokens;
   };
-  for (const w of s.workers) charge(w, true, readOk && settledNow.has(w.id), settledNow.has(w.id));
-  for (const w of s.pending ?? []) charge(w, false, readOk, true);
+  for (const w of s.workers) charge(w, true, readOk && settledNow.has(w.id));
+  for (const w of s.pending ?? []) charge(w, false, readOk);
   const m = meters({ caps: s.mission.caps, spend });
   const underCaps = mayStart(m.tokens, m.minutes, m.dollars);
   const active = s.mission.status === "active";
   const failing = blind as { id: string; n: number } | null;
+  const errors = s.tokenErrors ?? [];
+  const names = [...new Set(errors.map((e) => e.source))].join(", ");
+  const skipped = errors.some((e) => e.error?.startsWith(TOKEN_READ_SKIPPED))
+    ? " (its last read is still running)"
+    : "";
+  let refusal: string | null = null;
   if (active && !underCaps) {
-    const reason = startRefusal({ caps: s.mission.caps, spend }) ?? "Cap reached";
-    effects.push({ kind: "pause", cause: "caps", reason });
+    refusal = startRefusal({ caps: s.mission.caps, spend }) ?? "Cap reached";
+    effects.push({ kind: "pause", cause: "caps", reason: refusal });
   } else if (active && failing) {
-    const names = [...new Set((s.tokenErrors ?? []).map((e) => e.source))].join(", ");
-    const reason = `token source ${names} failed ${failing.n} times for worker ${failing.id}; caps can't be enforced`;
-    effects.push({ kind: "pause", cause: "caps", reason });
+    refusal = `token source ${names} failed ${failing.n} times for worker ${failing.id}${skipped}; caps can't be enforced`;
+    effects.push({ kind: "pause", cause: "caps", reason: refusal });
+  } else if (active && readFailed && s.mission.caps.tokens !== null) {
+    refusal = `token source ${names} failed this step${skipped}; tokens are unknown, so no worker starts`;
   }
-  const canStart = active && underCaps && !failing;
-  if (!mustStop(m.tokens, m.minutes, m.dollars)) return { effects, canStart, live: [...live] };
+  const canStart = active && underCaps && refusal === null;
+  if (!mustStop(m.tokens, m.minutes, m.dollars))
+    return { effects, canStart, startRefusal: refusal, live: [...live] };
 
   const found = new Map(
     s.observations.flatMap((o) => (o.state === "running" && o.terminal ? [[o.workerId, o.terminal]] : [])),
@@ -87,5 +106,5 @@ export function meterPhase(s: Snapshot, live: readonly WorkerRecord[]): CapsGate
     const reason = "cap plus grace reached";
     effects.push({ kind: "stopWorker", sliceId: w.sliceId, workerId: w.id, terminal, reason });
   }
-  return { effects, canStart, live: still };
+  return { effects, canStart, startRefusal: refusal, live: still };
 }

@@ -131,14 +131,15 @@ describe("Captain caps metering (4.3a)", () => {
     const ended = worker("wz", "z", "builder", null, { startedAt: 0, endedAt: 1 });
     const base = { now: 0, pending: [ended], tokenErrors: [{ source: "ledger" }] };
     const fifth = decide(snap(capped({}), { ...base, tokenFailures: { wz: 4 } }));
-    expect(fifth.map((e) => e.kind)).toEqual(["meter", "pause"]);
-    expect(fifth[1]).toEqual({
+    expect(fifth.map((e) => e.kind)).toEqual(["meter", "meter", "pause"]);
+    expect(fifth[0]).toMatchObject({ kind: "meter", workerId: "wa", failedReads: 1 });
+    expect(fifth[2]).toEqual({
       kind: "pause",
       cause: "caps",
       reason: "token source ledger failed 5 times for worker wz; caps can't be enforced",
     });
     const fourth = decide(snap(capped({}), { ...base, tokenFailures: { wz: 3 } }));
-    expect(fourth.map((e) => e.kind)).toEqual(["meter", "claim", "prepare", "startWorker"]);
+    expect(fourth.map((e) => e.kind)).toEqual(["meter", "meter", "claim", "prepare", "startWorker"]);
   });
 
   test("at cap plus grace every live worker stops (kernel.mustStop), including one found by label", () => {

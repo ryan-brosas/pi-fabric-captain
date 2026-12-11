@@ -303,7 +303,12 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
   );
   const observeAt = performance.now();
   const observations = await options.host.observe(workers);
-  const tokens = await readTokens(sources, [...workers, ...pending], options.tokenReadTimeoutMs);
+  const tokens = await readTokens(
+    sources,
+    [...workers, ...pending],
+    options.tokenReadTimeoutMs,
+    mission.driveDir,
+  );
   let elsewhereMs = performance.now() - observeAt;
   store.meter.tokenErrors(slug, tokens.errors, now());
   const charged = store.meter.charged(slug);
@@ -370,8 +375,10 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
 
 /**
  * Runs steps until one makes no progress and no worker is live. Steps again at once after a step that
- * changed something; waits `intervalMs` after an idle step while workers run. A step whose effects all
- * failed is idle, so a stuck effect waits instead of spinning.
+ * changed something; waits `intervalMs` after an idle step while workers run, or while an active
+ * mission has settled workers whose tokens are still pending a read: until a read succeeds or
+ * `TOKEN_READ_FAILURE_LIMIT` failures pause it. A step whose effects all failed is idle, so a stuck
+ * effect waits instead of spinning.
  */
 export async function runMission(
   store: CaptainStore,
@@ -387,8 +394,15 @@ export async function runMission(
     results.push(r);
     options.onStep?.(r);
     if (r.progressed) continue;
-    if (r.live === 0) return results;
+    if (r.live === 0 && !awaitingTokens(store, slug, options)) return results;
     await wait(intervalMs);
   }
   throw new Error(`Mission ${slug} still had work after ${maxSteps} steps`);
+}
+
+/** An active mission with a token source still has settled workers whose tokens no read has charged. */
+function awaitingTokens(store: CaptainStore, slug: string, options: StepOptions): boolean {
+  if ((options.tokenSources ?? []).length === 0) return false;
+  if (store.getMission(slug)?.status !== "active") return false;
+  return store.meter.tokensPending(slug).length > 0;
 }

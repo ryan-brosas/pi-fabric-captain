@@ -77,8 +77,8 @@ export interface Snapshot {
    */
   tokensReadOk?: boolean;
   /** Sources whose read failed this step (4.3). */
-  tokenErrors?: readonly { source: string }[];
-  /** Failed token reads in a row since each settled worker settled, by worker id (4.3). */
+  tokenErrors?: readonly { source: string; error?: string }[];
+  /** Failed token reads in a row of each worker, running or settled, by worker id (4.3). */
   tokenFailures?: Record<string, number>;
 }
 

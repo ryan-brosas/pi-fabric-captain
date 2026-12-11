@@ -6,7 +6,7 @@ import type { Spend, WorkerRecord } from "./types.js";
  * Tables for 4.3 metering. `createSchema` runs this on a new database only, so any change here bumps
  * `SCHEMA_VERSION` (nothing migrates while v0.2 is a pre-release). `tokens_final`: a token read
  * succeeded after the worker settled, so its tokens are fully charged. `token_failures`: token reads in a
- * row that failed since the worker settled (see `TOKEN_READ_FAILURE_LIMIT`).
+ * row that failed for the worker, running or settled (see `TOKEN_READ_FAILURE_LIMIT`).
  */
 export const METER_SCHEMA = `
     CREATE TABLE worker_meter (
@@ -77,7 +77,7 @@ export class MeterTable {
     );
   }
 
-  /** Failed token reads in a row since each settled worker settled, by worker id. Absent: none. */
+  /** Failed token reads in a row of each worker, running or settled, by worker id. Absent: none. */
   tokenFailures(missionSlug: string): Record<string, number> {
     const rows = this.db
       .prepare(
@@ -106,7 +106,8 @@ export class MeterTable {
    * Raises a worker's charged totals to `totals`, adds the difference to the mission's spend in the
    * same transaction, and returns what that adds. A total below what is already charged adds nothing,
    * so charging the same totals twice adds them once. `final`: the tokens read was after the worker
-   * settled, so it leaves `tokensPending`. `failedReads`: the worker's failed reads in a row since it settled.
+   * settled, so it leaves `tokensPending`. `failedReads`: the worker's failed reads in a row; it replaces the
+   * stored count, so 0 after a good read resets it.
    */
   charge(
     missionSlug: string,
@@ -151,7 +152,7 @@ export class MeterTable {
            seconds = max(seconds, excluded.seconds),
            tokens = max(tokens, excluded.tokens),
            tokens_final = max(tokens_final, excluded.tokens_final),
-           token_failures = max(token_failures, excluded.token_failures),
+           token_failures = excluded.token_failures,
            metered_at = excluded.metered_at`,
       )
       .run(
