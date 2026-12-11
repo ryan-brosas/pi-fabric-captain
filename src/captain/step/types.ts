@@ -43,6 +43,7 @@ export type Observation =
 
 /** Runs builders and reviewers. `hc` in production (4.1b), a fake in tests. */
 export interface WorkerHost {
+  /** Starts a worker. A throw fails only this start: the next observe finds it by label or settles it failed. */
   start(request: WorkerStartRequest): Promise<{ terminal: string }>;
   /**
    * Reports each worker's state. A worker with a null terminal was recorded but may not have started:

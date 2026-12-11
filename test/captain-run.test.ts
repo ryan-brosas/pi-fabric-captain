@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { runStep } from "../src/captain/step/runner.js";
 import { main } from "../src/cli.js";
 import { FakeHost, fast, git, withRepo } from "./step-fixtures.js";
@@ -49,6 +52,23 @@ describe("pi-fabric-captain run", () => {
     }),
   );
 
+  test(
+    "exits 1 and names the slice when a slice is left unmerged, not only blocked",
+    withRepo(async (repo, store) => {
+      store.initMission({ slug: "m", goal: "Waits on a bad slice" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      store.addSlice({ missionSlug: "m", id: "b", title: "B", scopeGlobs: ["b/**"], dependsOn: ["a"] });
+      const lines: string[] = [];
+      const code = await main(["run", repo, "m"], {
+        host: new FakeHost({ a: { builder: "failed" } }),
+        out: (l) => lines.push(l),
+        wait: async () => {},
+      });
+      expect(code).toBe(1);
+      expect(lines).toContain("pending b: no reason recorded");
+    }),
+  );
+
   test("usage and unknown repos exit 2 without creating a store", async () => {
     const errs: string[] = [];
     const err = (l: string) => errs.push(l);
@@ -56,6 +76,13 @@ describe("pi-fabric-captain run", () => {
     expect(await main(["run", "/tmp", "m", "--interval", "0"], { err })).toBe(2);
     expect(await main(["run", "/nonexistent-captain-repo", "m"], { err })).toBe(2);
     expect(errs.at(-1)).toBe("No Captain store in /nonexistent-captain-repo");
+    const empty = fs.mkdtempSync(path.join(os.tmpdir(), "captain-no-store-"));
+    try {
+      expect(await main(["run", empty, "m"], { err })).toBe(2);
+      expect(fs.readdirSync(empty)).toEqual([]);
+    } finally {
+      fs.rmSync(empty, { recursive: true, force: true });
+    }
   });
 });
 

@@ -173,7 +173,11 @@ describe("Captain step: workers are tracked before they start", () => {
       oneSlice(store);
       const host = new FakeHost();
       host.dieAfterStart = true;
-      await expect(runStep(store, "m", { host, ...fast })).rejects.toThrow("runner died after host.start");
+      const first = await runStep(store, "m", { host, ...fast });
+      expect(first.applied.find((a) => a.effect.kind === "startWorker")?.result).toMatchObject({
+        ok: false,
+        reason: "Start failed: runner died after host.start",
+      });
       const w = only(store.listUnsettledWorkers("m"));
       expect(w.terminal).toBeNull();
 
@@ -194,7 +198,11 @@ describe("Captain step: workers are tracked before they start", () => {
       oneSlice(store);
       const host = new FakeHost();
       host.refuseStart = true;
-      await expect(runStep(store, "m", { host, ...fast })).rejects.toThrow("host refused to start");
+      const first = await runStep(store, "m", { host, ...fast });
+      expect(first.applied.find((a) => a.effect.kind === "startWorker")?.result).toMatchObject({
+        ok: false,
+        reason: "Start failed: host refused to start",
+      });
       expect(kinds(await runStep(store, "m", { host, ...fast }))).toEqual(["settle", "block"]);
       expect(store.getSlice("m", "a")?.lastError).toBe("Builder failed: never started");
       expect(host.started).toEqual([]);

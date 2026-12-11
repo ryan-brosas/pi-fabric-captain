@@ -115,17 +115,27 @@ async function startWorker(
     patchId,
     startedAt: ctx.now(),
   });
-  const { terminal } = await ctx.options.host.start({
-    missionSlug: mission.slug,
-    sliceId: slice.id,
-    role,
-    template: role === "builder" ? "builder" : LENS_TEMPLATES[role].template,
-    cwd: slice.worktreePath,
-    prompt: workerPrompt(mission, slice, role, patchId, reportPath),
-    reportPath,
-    labels: { mission: mission.slug, slice: slice.id, role, worker: id },
-    readOnly: role !== "builder",
-  });
+  let terminal: string;
+  try {
+    ({ terminal } = await ctx.options.host.start({
+      missionSlug: mission.slug,
+      sliceId: slice.id,
+      role,
+      template: role === "builder" ? "builder" : LENS_TEMPLATES[role].template,
+      cwd: slice.worktreePath,
+      prompt: workerPrompt(mission, slice, role, patchId, reportPath),
+      reportPath,
+      labels: { mission: mission.slug, slice: slice.id, role, worker: id },
+      readOnly: role !== "builder",
+    }));
+  } catch (err) {
+    // The worker stays recorded with no terminal; the next observe attaches it by label or settles it failed.
+    return {
+      ok: false,
+      reason: `Start failed: ${err instanceof Error ? err.message : String(err)}`,
+      workerId: id,
+    };
+  }
   store.setWorkerTerminal(id, terminal);
   return { ok: true, workerId: id, terminal };
 }

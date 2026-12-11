@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { evaluateSettlement, readHerdrReport } from "../../herdr/settlement.js";
 import type { HerdrClient, HerdrReportPayload, HerdrTerminalInfo } from "../../herdr/types.js";
 import type { WorkerOutcome, WorkerRecord } from "../types.js";
@@ -13,6 +14,16 @@ export interface HcWorkerHostOptions {
 function terminalName(req: WorkerStartRequest): string {
   const clean = (s: string) => s.toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
   return `cap-${clean(req.sliceId).slice(0, 14)}-${clean(req.labels.worker).slice(-12)}`.slice(0, 32);
+}
+
+/** The `status` the worker wrote. `readHerdrReport` reads a missing or unknown one as completed. */
+function writtenStatus(reportPath: string): unknown {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(reportPath, "utf8")) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as { status?: unknown }).status : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function settled(
@@ -33,6 +44,7 @@ function observeTerminal(
   terminal: HerdrTerminalInfo | null,
   report: HerdrReportPayload | null,
   screenTail: string,
+  saysCompleted: boolean,
 ): Observation {
   const decision = evaluateSettlement({ terminal, report, screenTail });
   const summary = report?.summary ?? report?.output ?? "";
@@ -46,6 +58,8 @@ function observeTerminal(
     case "finish": {
       if (!report) return settled(w.id, "failed", null, `Exited without report.json: ${decision.output}`);
       if (report.status !== "completed") return settled(w.id, report.status, report, summary);
+      if (!saysCompleted)
+        return settled(w.id, "failed", report, 'report.json does not say "status": "completed"');
       const outcome = decision.status === "completed" ? "completed" : "failed";
       return settled(w.id, outcome, report, summary || decision.output);
     }
@@ -86,7 +100,10 @@ export class HcWorkerHost implements WorkerHost {
   }
 
   async observe(workers: readonly WorkerRecord[]): Promise<Observation[]> {
-    return Promise.all(workers.map((w) => this.observeOne(w)));
+    // A failed `hc` call leaves that worker running; the next step looks again.
+    return Promise.all(
+      workers.map((w) => this.observeOne(w).catch((): Observation => ({ workerId: w.id, state: "running" }))),
+    );
   }
 
   private async observeOne(w: WorkerRecord): Promise<Observation> {
@@ -101,7 +118,7 @@ export class HcWorkerHost implements WorkerHost {
       terminal !== null &&
       (terminal.state !== "live" || terminal.status === "blocked" || terminal.status === "error");
     const screenTail = needsScreen ? await this.client.read(w.terminal, 100).catch(() => "") : "";
-    return observeTerminal(w, terminal, report, screenTail);
+    return observeTerminal(w, terminal, report, screenTail, writtenStatus(w.reportPath) === "completed");
   }
 
   /** Kills that terminal only. A terminal that is gone or already ended counts as stopped. */

@@ -163,6 +163,59 @@ describe("hc worker host", () => {
     ]);
   });
 
+  test("a builder settles completed only when report.json says status completed", async () => {
+    const { client, host, report } = setup();
+    client.add("done", { state: "exited", status: null, exitCode: 0 });
+    const raw = (id: string, text: string): string => {
+      const file = report(id);
+      fs.writeFileSync(file, text);
+      return file;
+    };
+    const obs = await host.observe([
+      worker("w1", "a", "builder", null, { terminal: "done", reportPath: report("w1", {}) }),
+      worker("w2", "a", "builder", null, { terminal: "done", reportPath: raw("w2", "I gave up") }),
+      worker("w3", "a", "builder", null, {
+        terminal: "done",
+        reportPath: report("w3", { status: "failure" }),
+      }),
+      worker("w4", "a", "builder", null, {
+        terminal: "done",
+        reportPath: report("w4", { status: "completed" }),
+      }),
+    ]);
+    expect(obs.map((o) => (o.state === "settled" ? o.outcome : o.state))).toEqual([
+      "failed",
+      "failed",
+      "failed",
+      "completed",
+    ]);
+  });
+
+  test("a failed hc call leaves that worker running for the next step", async () => {
+    const { client, host, report } = setup();
+    client.add("ok", { state: "exited", status: null, exitCode: 0 });
+    client.get = async (target: string) => {
+      if (target === "flaky") throw new Error("hc get timed out");
+      return client.terminals.get(target) ?? null;
+    };
+    client.ls = async () => {
+      throw new Error("hc ls timed out");
+    };
+    const obs = await host.observe([
+      worker("w1", "a", "builder", null, { terminal: "flaky", reportPath: report("w1") }),
+      worker("w2", "a", "builder", null, { terminal: null, reportPath: report("w2") }),
+      worker("w3", "a", "builder", null, {
+        terminal: "ok",
+        reportPath: report("w3", { status: "completed" }),
+      }),
+    ]);
+    expect(obs).toEqual([
+      { workerId: "w1", state: "running" },
+      { workerId: "w2", state: "running" },
+      expect.objectContaining({ workerId: "w3", state: "settled", outcome: "completed" }),
+    ]);
+  });
+
   test("a gone terminal settles failed without a report, and by its report with one", async () => {
     const { host, report } = setup();
     const [noReport, withReport] = await host.observe([

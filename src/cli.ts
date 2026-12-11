@@ -33,7 +33,7 @@ export function formatEffect(step: number, { effect, result }: AppliedEffect): s
 
 /**
  * `run <repo> <slug>`: steps the mission in the foreground until it has nothing left to do.
- * Returns 0 when no slice ends blocked, 1 when one does, 2 on a usage or run error.
+ * Returns 0 when every slice merged, 1 when any slice ends blocked or unmerged, 2 on a usage or run error.
  */
 export async function main(argv: readonly string[], deps: CliDeps = {}): Promise<number> {
   const out = deps.out ?? ((line: string) => console.log(line));
@@ -69,9 +69,9 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     const counts = new Map<string, number>();
     for (const s of slices) counts.set(s.status, (counts.get(s.status) ?? 0) + 1);
     out(`mission ${slug}: ${[...counts].map(([status, n]) => `${n} ${status}`).join(", ") || "no slices"}`);
-    const blocked = slices.filter((s) => s.status === "blocked");
-    for (const s of blocked) out(`blocked ${s.id}: ${s.lastError ?? "no reason recorded"}`);
-    return blocked.length > 0 ? 1 : 0;
+    const unmerged = slices.filter((s) => s.status !== "integrated");
+    for (const s of unmerged) out(`${s.status} ${s.id}: ${s.lastError ?? "no reason recorded"}`);
+    return unmerged.length > 0 ? 1 : 0;
   } catch (e) {
     err(`run ${slug} failed: ${e instanceof Error ? e.message : String(e)}`);
     return 2;

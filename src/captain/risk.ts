@@ -6,7 +6,7 @@ const SECURITY_PATH_PATTERN =
 
 /** Code that keeps workers in bounds: the service-only actions, the spawn fence and the runners that honor it. */
 const BOUNDARY_PATH_PATTERN =
-  /(?:^|\/)(?:captain\/provider|herdr\/spawn-fence|herdr\/runner-factory|herdr-runners)\.ts$/;
+  /(?:^|\/)(?:captain\/provider|captain\/step\/hc-host|herdr\/spawn-fence|herdr\/runner-factory|herdr-runners)\.ts$/;
 
 /**
  * Bend and law files, Captain's own gate code (kernel wrapper, compiled kernel, proof gate, lens table,

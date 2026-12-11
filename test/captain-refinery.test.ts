@@ -120,6 +120,7 @@ describe("Captain risk classification and lens table", () => {
       "src/herdr/spawn-fence.ts",
       "src/herdr/runner-factory.ts",
       "src/herdr-runners.ts",
+      "src/captain/step/hc-host.ts",
     ];
     for (const file of boundary) expect(classifyRisk([file], 10).lenses).toContain("security-reviewer");
     expect(classifyRisk(["src/herdr/settlement.ts"], 10).lenses).toEqual(["reviewer"]);
