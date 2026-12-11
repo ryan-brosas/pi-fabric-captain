@@ -24,6 +24,8 @@ export interface WorkerStartRequest {
   labels: { mission: string; slice: string; role: Role; worker: string };
   /** Reviewers may not change the worktree. */
   readOnly: boolean;
+  /** The worker's secret token, already in `prompt`. A host may keep it in memory only, to redact it. */
+  token?: string;
 }
 
 /** One unsettled worker as its host sees it now. */

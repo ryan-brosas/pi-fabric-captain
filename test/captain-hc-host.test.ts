@@ -376,4 +376,70 @@ describe("screen text a worker leaves behind", () => {
     expect(summary).not.toContain("not-hex-secret");
     expect(summary.length).toBeLessThanOrEqual("Ended without report.json: ".length + 1200);
   });
+
+  const HEX_RUN = /[0-9a-fA-F]{6,}/;
+  const ended = async (screen: string, token?: string) => {
+    const { client, host, report } = setup();
+    await host.start({ ...request, token });
+    client.add("ended", { state: "exited", exitCode: 1 });
+    client.screen = screen;
+    const [obs] = await host.observe([
+      worker("w1", "a", "builder", null, { terminal: "ended", reportPath: report("w1") }),
+    ]);
+    return obs?.state === "settled" ? obs.summary : "";
+  };
+
+  test("the worker's exact token is redacted from its screen even when a 20-column wrap splits it into short pieces or a bold ANSI code sits inside it", async () => {
+    const line = `Write: {"token":"${TEST_TOKEN}","status":"completed"}`;
+    const wrapped = (line.match(/.{1,20}/g) ?? []).join("\n");
+    const bold = `bare ${TEST_TOKEN.slice(0, 20)}\x1b[1m${TEST_TOKEN.slice(20)}\x1b[0m done`;
+    const summary = await ended(`${wrapped}\n${bold}\nthe end`, TEST_TOKEN);
+    expect(summary).toEndWith("the end");
+    expect(summary).not.toContain("\x1b");
+    expect(summary.replace(/\s/g, "")).not.toContain(TEST_TOKEN);
+    expect(summary).not.toMatch(HEX_RUN);
+    expect(summary).toContain("bare [redacted] done");
+  });
+
+  test("without the exact token, ANSI is stripped before the hex rule, and a single-quoted 'token' value is redacted", async () => {
+    const screen = [
+      `bold ${TEST_TOKEN.slice(0, 20)}\x1b[1m${TEST_TOKEN.slice(20)}\x1b[0m`,
+      "echo {'token': 'not-hex-secret'}",
+      "the end",
+    ].join("\n");
+    const summary = await ended(screen);
+    expect(summary).not.toMatch(HEX_RUN);
+    expect(summary).toContain("bold [redacted]");
+    expect(summary).toContain("'token':'[redacted]'");
+    expect(summary).not.toContain("not-hex-secret");
+  });
+
+  test("a token right at the 1200-character edge is redacted before the screen is cut, so no piece of it stays", async () => {
+    const screen = `${"x".repeat(3_000)}\n${TEST_TOKEN}${"y".repeat(1200 - 20)}`;
+    const summary = await ended(screen);
+    expect(summary).not.toMatch(HEX_RUN);
+    expect(summary).toContain("[redacted]yyy");
+  });
+
+  test("report.json summary, output and blocked reason are redacted too: a worker that echoes its prompt there leaves no token", async () => {
+    const { client, host, report } = setup();
+    await host.start({ ...request, token: TEST_TOKEN });
+    client.add("t-done", { state: "exited", exitCode: 0 });
+    const wrapped = (TEST_TOKEN.match(/.{1,20}/g) ?? []).join("\n");
+    const failedReport = report("w1", { status: "failed", summary: `echo ${wrapped} {'token': 'sekrit'}` });
+    const outputOnly = report("w2", { status: "failed", output: `out ${TEST_TOKEN}` });
+    const blocked = report("w3", { status: "blocked", blockedReason: `why "token": "${TEST_TOKEN}"` });
+    const obs = await host.observe([
+      worker("w1", "a", "builder", null, { terminal: "t-done", reportPath: failedReport }),
+      worker("w2", "a", "builder", null, { terminal: "t-done", reportPath: outputOnly }),
+      worker("w3", "a", "builder", null, { terminal: "t-done", reportPath: blocked }),
+    ]);
+    const summaries = obs.map((o) => (o.state === "settled" ? o.summary : ""));
+    expect(summaries).toEqual([
+      "echo [redacted] {'token':'[redacted]'}",
+      "out [redacted]",
+      expect.stringContaining('why \\"token\\": \\"[redacted]\\"'),
+    ]);
+    for (const s of summaries) expect(s).not.toMatch(HEX_RUN);
+  });
 });

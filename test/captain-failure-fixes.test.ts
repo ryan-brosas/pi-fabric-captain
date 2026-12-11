@@ -92,6 +92,8 @@ describe("a split slice's outcome", () => {
       if (!hung) throw new Error("a.2 never started");
       commitFile(hung.cwd, "a/y/file.txt", "a.2\n");
       const token = /"token":"([0-9a-f]+)"/.exec(hung.prompt)?.[1];
+      // The host gets the same token, in memory only, so it can redact the exact string.
+      expect(hung.token).toBe(token);
       fs.writeFileSync(hung.reportPath, JSON.stringify({ token, status: "completed", summary: "done" }));
       await runMission(store, "m", { host, judge, ...run });
       expect(store.listSlices("m").map((s) => [s.id, s.status])).toEqual([

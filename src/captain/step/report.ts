@@ -87,17 +87,32 @@ export function readWorkerReport(reportPath: string, tokenHash: string | null): 
 /** The most screen text Captain keeps from a worker's terminal. */
 export const MAX_SCREEN_CHARS = 1200;
 
+/** ANSI escapes: CSI (`ESC [ ... final`), OSC (`ESC ] ... BEL|ST`), and two-byte `ESC x`. */
+const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-Z\\-_]/g;
+
+const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 /**
- * Screen text as Captain may store, trace or prompt with it. A worker's screen can show its own prompt,
- * so any `"token": "..."` value and any run of 32 or more hex digits (a 64-digit token, even one
- * wrapped across lines down to 32 digits) is redacted first; then only the last `MAX_SCREEN_CHARS` stay.
+ * Text a worker wrote (its screen or its report.json) as Captain may store, trace or prompt with it.
+ * A worker's screen can show its own prompt, so: ANSI escapes are stripped; the worker's exact token,
+ * when the host knows it, is redacted even when line breaks or wrap padding split it; any
+ * `"token": "..."` or `'token': '...'` value is redacted; and so is any run of 32 or more hex digits.
  */
-export function cleanScreen(text: string): string {
-  return text
+export function redactSecrets(text: string, token?: string): string {
+  let out = text.replace(ANSI, "");
+  if (token) {
+    const split = new RegExp([...token].map(escapeRegExp).join("\\s*"), "g");
+    out = out.replace(split, "[redacted]");
+  }
+  return out
     .replace(/"token"\s*:\s*"[^"\n]*"?/g, '"token":"[redacted]"')
-    .replace(/[0-9a-fA-F]{32,}/g, "[redacted]")
-    .trim()
-    .slice(-MAX_SCREEN_CHARS);
+    .replace(/'token'\s*:\s*'[^'\n]*'?/g, "'token':'[redacted]'")
+    .replace(/[0-9a-fA-F]{32,}/g, "[redacted]");
+}
+
+/** Screen text, redacted (`redactSecrets`) first; then only the last `MAX_SCREEN_CHARS` stay. */
+export function cleanScreen(text: string, token?: string): string {
+  return redactSecrets(text, token).trim().slice(-MAX_SCREEN_CHARS);
 }
 
 /** The report a host settles on: this worker's, none, or a failed one that says why it doesn't count. */

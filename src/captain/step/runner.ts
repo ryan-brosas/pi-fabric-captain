@@ -143,6 +143,7 @@ async function startWorker(
       reportPath,
       labels: { mission: mission.slug, slice: slice.id, role, worker: id },
       readOnly: role !== "builder",
+      token,
     }));
   } catch (err) {
     // The worker stays recorded with no terminal; the next observe attaches it by label or settles it failed.

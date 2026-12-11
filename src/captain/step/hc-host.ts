@@ -1,7 +1,7 @@
 import { evaluateSettlement } from "../../herdr/settlement.js";
 import type { HerdrClient, HerdrReportPayload, HerdrTerminalInfo } from "../../herdr/types.js";
 import type { WorkerOutcome, WorkerRecord } from "../types.js";
-import { cleanScreen, readWorkerReport, settlingReport } from "./report.js";
+import { cleanScreen, readWorkerReport, redactSecrets, settlingReport } from "./report.js";
 import type { Observation, WorkerHost, WorkerStartRequest } from "./types.js";
 
 /** A failed `hc` call. `observe` treats only these as an outage; any other error is a bug and throws. */
@@ -68,6 +68,17 @@ function observeTerminal(
   }
 }
 
+/** report.json text becomes the summary too: a worker that echoes its prompt there must not store its token. */
+function cleanReport(report: HerdrReportPayload | null, token: string | undefined): HerdrReportPayload | null {
+  if (!report) return null;
+  const clean = { ...report };
+  for (const key of ["summary", "output", "blockedReason"] as const) {
+    const value = clean[key];
+    if (typeof value === "string") clean[key] = redactSecrets(value, token);
+  }
+  return clean;
+}
+
 /** Runs builders and reviewers as `hc` template terminals, driving `HerdrClient` directly. */
 export class HcWorkerHost implements WorkerHost {
   private readonly client: HerdrClient;
@@ -76,6 +87,8 @@ export class HcWorkerHost implements WorkerHost {
   private readonly now: () => number;
   /** When each live worker was first seen at `done` without report.json. A restart starts the grace again. */
   private readonly doneSince = new Map<string, number>();
+  /** Each live worker's token, in memory only, to redact its exact string. A restart forgets them. */
+  private readonly tokens = new Map<string, string>();
 
   constructor(options: HcWorkerHostOptions) {
     this.client = options.client;
@@ -101,6 +114,7 @@ export class HcWorkerHost implements WorkerHost {
 
   /** Starts the template in the background, kept, with the request's labels. */
   async start(req: WorkerStartRequest): Promise<{ terminal: string }> {
+    if (req.token) this.tokens.set(req.labels.worker, req.token);
     const run = await this.client.run({
       argv: [req.template, req.prompt],
       name: terminalName(req),
@@ -142,7 +156,8 @@ export class HcWorkerHost implements WorkerHost {
     }
     const terminal = await hc(this.client.get(w.terminal));
     const read = readWorkerReport(w.reportPath, w.tokenHash);
-    const report = settlingReport(read);
+    const token = this.tokens.get(w.id);
+    const report = cleanReport(settlingReport(read), token);
     const graceElapsed = this.doneGraceElapsed(w.id, terminal, report);
     const needsScreen =
       terminal !== null &&
@@ -152,7 +167,7 @@ export class HcWorkerHost implements WorkerHost {
         graceElapsed);
     const screen = needsScreen ? await this.client.read(w.terminal, 100).catch(() => "") : "";
     // Screen text becomes the summary that is stored, traced and put in a judge prompt.
-    const screenTail = cleanScreen(screen);
+    const screenTail = cleanScreen(screen, token);
     const saysCompleted = read.kind === "ok" && read.saysCompleted;
     const obs = observeTerminal(w, terminal, report, screenTail, saysCompleted, graceElapsed);
     if (obs.state !== "settled") return obs;
@@ -162,6 +177,7 @@ export class HcWorkerHost implements WorkerHost {
       await this.stop(w.terminal);
     }
     this.doneSince.delete(w.id);
+    this.tokens.delete(w.id);
     return obs;
   }
 
