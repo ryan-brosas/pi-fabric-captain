@@ -38,6 +38,8 @@ export interface GroupRun {
   output: string;
   /** Why Captain stopped it or it never ran: a timeout, too much output, or a failed start. */
   stopped: string | null;
+  /** Set when Captain stopped it at a limit: its result says nothing about what it checked. */
+  cut?: "timeout" | "output";
 }
 
 /**
@@ -51,6 +53,7 @@ export function runInGroup(cmd: GroupCommand, o: GroupLimits): Promise<GroupRun>
     const chunks: Buffer[] = [];
     let size = 0;
     let stopped: string | null = null;
+    let cut: GroupRun["cut"];
     let done = false;
     const [file = "", ...args] = cmd.argv;
     const child = spawn(file, args, {
@@ -63,11 +66,18 @@ export function runInGroup(cmd: GroupCommand, o: GroupLimits): Promise<GroupRun>
       if (done) return;
       done = true;
       clearTimeout(timer);
-      resolve({ exitCode, signal, output: Buffer.concat(chunks).toString("utf8"), stopped });
+      resolve({
+        exitCode,
+        signal,
+        output: Buffer.concat(chunks).toString("utf8"),
+        stopped,
+        ...(cut ? { cut } : {}),
+      });
     };
-    const stop = (why: string): void => {
+    const stop = (why: string, at: "timeout" | "output"): void => {
       if (stopped) return;
       stopped = why;
+      cut = at;
       signalGroup(child.pid, "SIGTERM");
       // Ref'd: the caller awaits this result, and once the group has died nothing else may hold the loop.
       setTimeout(() => {
@@ -75,14 +85,14 @@ export function runInGroup(cmd: GroupCommand, o: GroupLimits): Promise<GroupRun>
         finish(null);
       }, o.killGraceMs);
     };
-    const timer = setTimeout(() => stop(`timed out after ${o.timeoutMs} ms`), o.timeoutMs);
+    const timer = setTimeout(() => stop(`timed out after ${o.timeoutMs} ms`, "timeout"), o.timeoutMs);
     const take = (chunk: Buffer): void => {
       if (stopped) return;
       const room = o.maxOutputBytes - size;
       if (chunk.length > room) {
         chunks.push(chunk.subarray(0, Math.max(0, room)));
         size = o.maxOutputBytes;
-        stop(`gave too much output (over ${o.maxOutputBytes} bytes)`);
+        stop(`gave too much output (over ${o.maxOutputBytes} bytes)`, "output");
         return;
       }
       size += chunk.length;

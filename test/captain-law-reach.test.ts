@@ -218,6 +218,21 @@ describe("a change to a file gdp-wired reads but takes as no target checks every
     const targets = new Set(LAW_FILES.map((f) => f.slice(2)));
     expect(LAW_READ_EXTS.filter((e) => targets.has(e))).toEqual([]);
     for (const n of LAW_READ_NAMES) expect(lawSource(`deep/dir/${n}`)).toBe(true);
+    // The whole list (N2), also the names gdp-wired's source never names: cargo reads Cargo.lock, go reads
+    // go.sum and go.work*, Bundler reads Gemfile.lock, in the builds gdp-wired's Rust, Go and Ruby readers run.
+    expect(LAW_READ_NAMES).toEqual([
+      ...["gdp.toml", "pyproject.toml", "package.json", "setup.cfg", "foundry.toml", "compile_commands.json"],
+      ...[
+        "Cargo.toml",
+        "Cargo.lock",
+        "go.mod",
+        "go.sum",
+        "go.work",
+        "go.work.sum",
+        "Gemfile",
+        "Gemfile.lock",
+      ],
+    ]);
     for (const f of ["README.md", "notes.txt", "data.json", "Makefile"]) expect(lawSource(f)).toBe(false);
   });
 });

@@ -5,6 +5,8 @@ import path from "node:path";
 export interface ProofFault {
   key: string;
   text: string;
+  /** It says nothing about the laws (timed out, killed by a signal, past the output cap): never excused (N3). */
+  inconclusive?: true;
 }
 
 /** The fields Captain reads of what gdp-wired 0.66.0's `check --json` prints (`main` in its `cli.js`). */
@@ -13,9 +15,13 @@ export interface GdpReport {
   exit: number;
 }
 
-/** One rule gdp-wired read: `file` is its target (a file, or a Go package's or Rust crate's folder) from its cwd. */
+/**
+ * One rule gdp-wired read: `file` is its target (a file, or a Go package's or Rust crate's folder) from its cwd,
+ * `lang` its `LANG_NAME` (`Go`, `Rust`, ...).
+ */
 interface GdpRule {
   file: string;
+  lang?: string;
   refusals?: { where: string; what: string }[];
   laws?: GdpLaw[];
 }
@@ -45,24 +51,40 @@ export function readGdpReport(output: string): GdpReport | null {
 export const clip = (s: string): string => (s.length > 240 ? `${s.slice(0, 150)} ... ${s.slice(-85)}` : s);
 
 /**
+ * True when gdp-wired 0.66.0 read `file`'s laws under `rule`: `file` is in its target's file list (`targetsOf`'s
+ * `t.files` in `cli.js`, the only files `scoped` reads laws from). That is the target file itself; for Go, a file
+ * directly in the package folder; for Rust, a file directly in `<crate>/src` (a folder holding `Cargo.toml`),
+ * else directly in the folder. Never a file in a sub-package or sub-module, so two law files with one name in
+ * nested folders never share a rule, and a law's `<basename>:<line>` names one file (4.6 MF8).
+ */
+export function readsLaws(rule: GdpRule, file: string, roots: readonly string[]): boolean {
+  return roots.some((r) => {
+    const at = path.resolve(r, rule.file);
+    return roots.some((r2) => {
+      const f = path.join(r2, file);
+      if (f === at) return true;
+      if (rule.lang === "Go") return path.extname(f) === ".go" && path.dirname(f) === at;
+      if (rule.lang !== "Rust" || path.extname(f) !== ".rs") return false;
+      const crate = fs.existsSync(path.join(at, "Cargo.toml"));
+      return path.dirname(f) === (crate ? path.join(at, "src") : at);
+    });
+  });
+}
+
+/**
  * What `report` says is wrong with the law files `files` (relative to `worktree`, gdp-wired's cwd): each law
- * not proven, and each file gdp-wired read fewer laws from than `want` says it holds (a reader that read
- * nothing, a law outside what its target reads), with why when a reader refused it.
+ * not proven, and each file with a law line `want` lists (its line numbers) that gdp-wired did not read (a
+ * reader that read nothing, a law outside what its target reads, a law with no name), naming those lines,
+ * with why when a reader refused it.
  */
 export function gdpFaults(
   report: GdpReport,
   worktree: string,
   files: readonly string[],
-  want: (file: string) => number,
+  want: (file: string) => readonly number[],
 ): ProofFault[] {
   const roots = [...new Set([worktree, realpath(worktree)])];
-  const forms = (f: string) => roots.map((r) => path.join(r, f));
-  // A rule reads a law file when its target is that file, or the folder (package, crate) it is in.
-  const reads = (rule: GdpRule, file: string) =>
-    roots.some((r) => {
-      const at = path.resolve(r, rule.file);
-      return forms(file).some((f) => f === at || f.startsWith(`${at}${path.sep}`));
-    });
+  const reads = (rule: GdpRule, file: string) => readsLaws(rule, file, roots);
   const lines = new Map<string, Set<string>>(files.map((f) => [f, new Set()]));
   const why = new Map<string, string>();
   const faults: ProofFault[] = [];
@@ -85,12 +107,19 @@ export function gdpFaults(
     }
   }
   for (const [file, read] of lines) {
-    const n = want(file);
-    if (read.size >= n) continue;
+    const wanted = want(file);
+    const unread = wanted.filter((n) => !read.has(String(n)));
+    if (unread.length === 0 && (wanted.length > 0 || read.size > 0)) continue;
+    const n = Math.max(1, wanted.length);
+    const at = unread.slice(0, 5).map((l) => `${file}:${l}`);
+    const more = unread.length > 5 ? `, and ${unread.length - 5} more` : "";
+    const named = at.length > 0 ? `, not ${at.join(", ")}${more}` : "";
     const refused = why.get(file);
     faults.push({
       key: `${file}#read`,
-      text: clip(`${file}: gdp-wired read ${read.size} of its ${n} laws${refused ? ` (${refused})` : ""}`),
+      text: clip(
+        `${file}: gdp-wired read ${wanted.length - unread.length} of its ${n} laws${named}${refused ? ` (${refused})` : ""}`,
+      ),
     });
   }
   return faults;

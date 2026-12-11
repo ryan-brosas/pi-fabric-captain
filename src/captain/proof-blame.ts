@@ -25,12 +25,14 @@ const git = (cwd: string, args: string[]) => spawnSync("git", args, { cwd, encod
  * head (`base`), so a card blames the slice only for what it broke (4.6 MF7). The same tool's checks run
  * once on a detached checkout of `base`, planned as at the slice. Only `reason` changes: the slice still
  * fails, and escalates. When the checkout can't be made, the reason says so and nothing else changes.
+ * A fault that proves nothing (`inconclusive`: timed out, killed by a signal, past the output cap) is never
+ * excused, and a run with only those is not run again; a base run cut short excuses nothing and says so (N3).
  */
 export async function blameIntegration(
   runs: readonly ProofRun[],
   ctx: BlameContext,
 ): Promise<ProofReceipt[]> {
-  if (runs.every((r) => r.receipt.passed)) return runs.map((r) => r.receipt);
+  if (!runs.some(conclusive)) return runs.map((r) => r.receipt);
   const sha = ctx.base.slice(0, 12);
   let atBase: ProofRun[];
   try {
@@ -41,10 +43,21 @@ export async function blameIntegration(
       r.receipt.passed ? r.receipt : { ...r.receipt, reason: `${r.receipt.reason}${note}` },
     );
   }
-  const old = new Set(atBase.flatMap((r) => r.faults.map((f) => `${r.receipt.tool} ${f.key}`)));
+  const cutShort = new Map<string, string>();
+  for (const r of atBase) {
+    if (r.faults.some((f) => f.inconclusive)) cutShort.set(r.receipt.tool, r.receipt.reason ?? "");
+  }
+  const old = new Set(
+    atBase
+      .filter((r) => !cutShort.has(r.receipt.tool))
+      .flatMap((r) => r.faults.map((f) => `${r.receipt.tool} ${f.key}`)),
+  );
   return runs.map(({ receipt, faults }) => {
     if (receipt.passed) return receipt;
-    const known = faults.filter((f) => old.has(`${receipt.tool} ${f.key}`));
+    const cut = cutShort.get(receipt.tool);
+    if (cut !== undefined)
+      return { ...receipt, reason: `${receipt.reason}; integration ${sha} not checked: ${cut}` };
+    const known = faults.filter((f) => !f.inconclusive && old.has(`${receipt.tool} ${f.key}`));
     if (known.length === 0) return receipt;
     if (known.length === faults.length) {
       return {
@@ -63,7 +76,7 @@ export async function blameIntegration(
 
 /** The failed runs' tools, planned and checked again on a detached checkout of `base`, then removed. */
 async function checkBase(runs: readonly ProofRun[], ctx: BlameContext): Promise<ProofRun[]> {
-  const tools = new Set(runs.filter((r) => !r.receipt.passed).map((r) => r.receipt.tool));
+  const tools = new Set(runs.filter(conclusive).map((r) => r.receipt.tool));
   fs.mkdirSync(path.dirname(ctx.baseDir), { recursive: true });
   if (fs.lstatSync(path.dirname(ctx.baseDir)).isSymbolicLink()) {
     throw new Error(`${path.dirname(ctx.baseDir)} is a symlink`);
@@ -82,6 +95,9 @@ async function checkBase(runs: readonly ProofRun[], ctx: BlameContext): Promise<
     drop(ctx);
   }
 }
+
+/** A failed run with a fault that says something about the laws: the only kind worth checking at base. */
+const conclusive = (r: ProofRun): boolean => !r.receipt.passed && r.faults.some((f) => !f.inconclusive);
 
 /** Removes the checkout and its registration, if any. */
 function drop(ctx: BlameContext): void {

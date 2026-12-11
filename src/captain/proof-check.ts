@@ -31,8 +31,11 @@ export const JS_UNICODE_SPACES: readonly number[] = [
  * each is a literal alternative; a bracket would read them by byte in a C locale.
  */
 const SP = `([[:space:]]|${JS_UNICODE_SPACES.map((c) => String.fromCodePoint(c)).join("|")})`;
-/** The law tag after a comment opener, then a word end (`gdp: lawful` is no law). */
-const TAG = `${SP}*gdp:${SP}*law([^[:alnum:]_]|$)`;
+/**
+ * The law tag after a comment opener as `FORMS[0]` reads it, `law\s+[^:]` (a bare `gdp: law`, `gdp: law-like` or
+ * `gdp: lawful` is no law), or `law:` with no name, which gdp-wired drops: counted, so the check names it (N1).
+ */
+const TAG = `${SP}*gdp:${SP}*law(${SP}+[^:]|${SP}*:)`;
 /**
  * The `GdpLaw`, `gdp.law` or `gdp_law` annotation with its quoted law (as `FORMS` read it), and a Rust
  * `#[doc = "gdp: law ..."]`.
@@ -196,8 +199,19 @@ export function planProofs(
  * One `git grep` per law rule over the whole tree. Throws when git fails, so a verify can't skip the check.
  */
 export function lawLines(worktree: string, rev: string): Map<string, string[]> {
-  const out = new Map<string, string[]>();
-  for (const argv of lawGrep(rev, ["-z"])) {
+  return new Map([...lawLineAt(worktree, rev)].map(([f, ls]) => [f, ls.map((l) => l.text)]));
+}
+
+/** One law line: its 1-based number and trimmed text. */
+export interface LawLine {
+  line: number;
+  text: string;
+}
+
+/** `lawLines`, with each line's number (`git grep -n`), which gdp-wired's `where` names. */
+export function lawLineAt(worktree: string, rev: string): Map<string, LawLine[]> {
+  const out = new Map<string, LawLine[]>();
+  for (const argv of lawGrep(rev, ["-z", "-n"])) {
     const r = spawnSync("git", argv, { cwd: worktree, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
     if (r.status !== 0 && r.status !== 1)
       throw new Error(`git grep for law lines at ${rev} failed: ${(r.stderr ?? "").trim()}`);
@@ -206,18 +220,20 @@ export function lawLines(worktree: string, rev: string): Map<string, string[]> {
   return out;
 }
 
-/** Adds each `git grep -z` match (`<rev>:<path>\0<line>\n`) to `out`, by path. */
-function addLawLines(out: Map<string, string[]>, text: string, rev: string): void {
+/** Adds each `git grep -z -n` match (`<rev>:<path>\0<n>\0<line>\n`) to `out`, by path. */
+function addLawLines(out: Map<string, LawLine[]>, text: string, rev: string): void {
   // A path may hold a newline, and a line a NUL (`-a` greps every file as text): it runs to the next newline.
   for (let at = 0; at < text.length; ) {
     const nameEnd = text.indexOf("\0", at);
-    if (nameEnd < 0) break;
-    const lineEnd = text.indexOf("\n", nameEnd);
+    const numEnd = nameEnd < 0 ? -1 : text.indexOf("\0", nameEnd + 1);
+    if (numEnd < 0) break;
+    const lineEnd = text.indexOf("\n", numEnd);
     const file = text.slice(at + rev.length + 1, nameEnd);
-    const line = text.slice(nameEnd + 1, lineEnd < 0 ? text.length : lineEnd).trim();
+    const line = Number(text.slice(nameEnd + 1, numEnd));
+    const body = text.slice(numEnd + 1, lineEnd < 0 ? text.length : lineEnd).trim();
     const lines = out.get(file);
-    if (lines) lines.push(line);
-    else out.set(file, [line]);
+    if (lines) lines.push({ line, text: body });
+    else out.set(file, [{ line, text: body }]);
     at = lineEnd < 0 ? text.length : lineEnd + 1;
   }
 }
@@ -316,13 +332,21 @@ interface Verdict {
  * 0 on a file it read no law from (a `working-tree-encoding` its reader can't parse, a law outside what
  * its target reads) (4.6 MF6). Exit 2 is gdp-wired not able to check, with why.
  */
-function verdict(plan: ProofPlan, r: GroupRun, worktree: string, want: (f: string) => number): Verdict {
-  const plain = (reason: string): Verdict => ({
+function verdict(
+  plan: ProofPlan,
+  r: GroupRun,
+  worktree: string,
+  want: (f: string) => readonly number[],
+): Verdict {
+  const plain = (reason: string, inconclusive = false): Verdict => ({
     reason,
-    faults: [{ key: `${plan.tool}:${reason}`, text: reason }],
+    faults: [
+      { key: `${plan.tool}:${reason}`, text: reason, ...(inconclusive ? { inconclusive: true } : {}) },
+    ],
   });
-  if (r.stopped) return plain(r.stopped);
-  if (r.signal) return plain(`killed by ${r.signal}`);
+  // Stopped at a limit or killed by a signal, a check says nothing about the laws (N3).
+  if (r.stopped) return plain(r.stopped, r.cut !== undefined);
+  if (r.signal) return plain(`killed by ${r.signal}`, true);
   if (plan.tool === "bend") {
     if (r.exitCode !== 0) return plain(`exited ${r.exitCode ?? "by a signal"}`);
     return r.output.includes(PROOF_PASS)
@@ -372,12 +396,12 @@ export async function runProofs(plans: readonly ProofPlan[], ctx: ProofContext):
 
 /**
  * `runProofs`, with each check's faults. A gdp-wired check wants each law file's law lines at HEAD
- * (`lawLines`), at least one, read by gdp-wired.
+ * (`lawLineAt`), at least one, read by gdp-wired, each by its line number.
  */
 export async function checkProofs(plans: readonly ProofPlan[], ctx: ProofContext): Promise<ProofRun[]> {
   const o = ctx.options ?? {};
-  const counts = plans.some((p) => p.tool === "gdp-wired") ? lawLines(ctx.worktree, "HEAD") : new Map();
-  const want = (f: string) => Math.max(1, counts.get(f)?.length ?? 0);
+  const at = plans.some((p) => p.tool === "gdp-wired") ? lawLineAt(ctx.worktree, "HEAD") : new Map();
+  const want = (f: string): number[] => (at.get(f) ?? []).map((l: LawLine) => l.line);
   const runs: ProofRun[] = [];
   for (const [i, plan] of plans.entries()) {
     const limits = {

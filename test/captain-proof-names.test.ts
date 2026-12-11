@@ -1,0 +1,132 @@
+import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { type GdpReport, gdpFaults } from "../src/captain/gdp-report.js";
+import { lawLines, planProofs, runProofs } from "../src/captain/proof-check.js";
+import { commitFile, withRepo } from "./step-fixtures.js";
+
+/** This checkout, whose `node_modules/.bin/gdp-wired` (the pinned devDependency) runs the real checks. */
+const HERE = path.resolve(import.meta.dir, "..");
+
+/** The real gdp-wired on every law file, as a change to `z.py` plans it. */
+async function realCheck(repo: string) {
+  const plans = planProofs(repo, ["z.py"], false);
+  const logPrefix = path.join(repo, ".git", "proof-log", "proof");
+  return (await runProofs(plans, { worktree: repo, repoRoot: HERE, logPrefix }))[0];
+}
+
+const goFile = (pkg: string, slack = "") =>
+  [
+    `package ${pkg}\n\ntype Trail struct {\n\tUsed  uint\n\tLimit uint\n}\n\n// gdp: law capped: Used <= Limit\n`,
+    `func (t *Trail) Hit(cost uint) bool {\n\tif t.Used+cost > t.Limit${slack} {\n\t\treturn false\n\t}\n`,
+    "\tt.Used += cost\n\treturn true\n}\n",
+  ].join("");
+const TS_LAW = (limit: number) =>
+  `export class Trail {\n  used = 0;\n\n  // gdp: law capped: used <= 100\n  hit(cost: number): boolean {\n    if (cost < 0 || this.used + cost > ${limit}) return false;\n    this.used += cost;\n    return true;\n  }\n}\n`;
+const PY_LAW = (limit: number, extra = "") =>
+  `class Trail:\n    def __init__(self):\n        self.used = 0\n${extra}\n    # gdp: law capped: used <= 100\n    def hit(self, cost: int) -> bool:\n        if cost < 0 or self.used + cost > ${limit}:\n            return False\n        self.used += cost\n        return True\n`;
+
+describe("a law is credited only to the file gdp-wired read it from (4.6 MF8)", () => {
+  test(
+    "Go: x.go in a package and in its sub-package pass when both laws are proven; weakening either names that file",
+    withRepo(async (repo) => {
+      commitFile(repo, "go.mod", "module trail\n\ngo 1.22\n");
+      commitFile(repo, "pkg/x.go", goFile("pkg"));
+      commitFile(repo, "pkg/sub/x.go", goFile("sub"));
+      expect(await realCheck(repo)).toMatchObject({
+        files: ["pkg/sub/x.go", "pkg/x.go"],
+        passed: true,
+        exitCode: 0,
+      });
+      for (const [file, pkg] of [
+        ["pkg/x.go", "pkg"],
+        ["pkg/sub/x.go", "sub"],
+      ] as const) {
+        commitFile(repo, file, goFile(pkg, "+1"));
+        expect(await realCheck(repo)).toMatchObject({
+          passed: false,
+          exitCode: 1,
+          reason: `exited 1: ${file} capped: broken`,
+        });
+        commitFile(repo, file, goFile(pkg));
+      }
+    }),
+    180_000,
+  );
+
+  test(
+    "TS and Python: two law.ts and two trail.py in different folders; weakening one names that file",
+    withRepo(async (repo) => {
+      for (const d of ["a", "b"]) {
+        commitFile(repo, `${d}/law.ts`, TS_LAW(100));
+        commitFile(repo, `${d}/trail.py`, PY_LAW(100));
+      }
+      expect(await realCheck(repo)).toMatchObject({ passed: true, exitCode: 0 });
+      commitFile(repo, "b/law.ts", TS_LAW(101));
+      commitFile(repo, "a/trail.py", PY_LAW(101));
+      expect(await realCheck(repo)).toMatchObject({
+        passed: false,
+        exitCode: 1,
+        reason: "exited 1: a/trail.py capped: broken; b/law.ts capped: broken",
+      });
+    }),
+    180_000,
+  );
+
+  test("Rust and Go reports: a crate reads only src/*.rs, a package only its own folder", () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "captain-names-"));
+    try {
+      fs.writeFileSync(path.join(repo, "Cargo.toml"), "[package]\n");
+      const law = (where: string, verdict = "proven") => ({ name: "capped", where, verdict });
+      const rust: GdpReport = {
+        rules: [{ file: ".", lang: "Rust", laws: [law("lib.rs:5")] }],
+        exit: 0,
+      } as GdpReport;
+      // gdp-wired's crate target reads src/lib.rs, never src/a/lib.rs: the nested one is the unread file.
+      expect(gdpFaults(rust, repo, ["src/a/lib.rs", "src/lib.rs"], () => [5]).map((f) => f.key)).toEqual([
+        "src/a/lib.rs#read",
+      ]);
+      const go = {
+        rules: [
+          { file: "pkg", lang: "Go", laws: [law("x.go:8")] },
+          { file: "pkg/sub", lang: "Go", laws: [law("x.go:8", "broken")] },
+        ],
+        exit: 1,
+      } as GdpReport;
+      expect(gdpFaults(go, repo, ["pkg/sub/x.go", "pkg/x.go"], () => [8]).map((f) => f.key)).toEqual([
+        "pkg/sub/x.go#capped#broken",
+      ]);
+      // A rule with no lang reads only its own target file.
+      const ts = { rules: [{ file: "pkg", laws: [law("x.go:8")] }], exit: 0 } as GdpReport;
+      expect(gdpFaults(ts, repo, ["pkg/x.go"], () => [8]).map((f) => f.key)).toEqual(["pkg/x.go#read"]);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a law line is what gdp-wired's FORMS read, plus a nameless law it drops (4.6 N1)", () => {
+  const NOTES = "    # gdp: law\n    # gdp: law-like notes live in README\n    # gdp: lawful\n";
+
+  test(
+    "a bare gdp: law, law-like or lawful comment is no law; gdp: law: with no name is",
+    withRepo(async (repo) => {
+      commitFile(repo, "trail.py", PY_LAW(100, NOTES));
+      expect(lawLines(repo, "HEAD").get("trail.py")).toEqual(["# gdp: law capped: used <= 100"]);
+      expect(await realCheck(repo)).toMatchObject({ passed: true, exitCode: 0 });
+      commitFile(repo, "trail.py", PY_LAW(100, "    # gdp: law: used <= 100\n"));
+      expect(lawLines(repo, "HEAD").get("trail.py")).toEqual([
+        "# gdp: law: used <= 100",
+        "# gdp: law capped: used <= 100",
+      ]);
+      // gdp-wired drops the nameless law and exits 0; the check names the line it never read.
+      expect(await realCheck(repo)).toMatchObject({
+        passed: false,
+        exitCode: 0,
+        reason: "exited 0 but trail.py: gdp-wired read 1 of its 2 laws, not trail.py:4",
+      });
+    }),
+    180_000,
+  );
+});

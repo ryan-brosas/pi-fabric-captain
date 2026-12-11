@@ -31,6 +31,7 @@ case "$mode" in
   lie) echo "ALL PROOFS CHECK"; exit 1 ;;
   silent) exit 0 ;;
   selfkill) kill -KILL $$ ;;
+  basehang) case "$*" in */proof-base/*) sleep 300 ;; esac; exit 1 ;;
   hang) sleep 300 & echo $! > "$bin/grandchild.pid"; sleep 300 ;;
   fork) sleep 300 >/dev/null 2>&1 </dev/null & echo $! > "$bin/grandchild.pid"; echo "ALL PROOFS CHECK"; exit 0 ;;
   flood) head -c 200000 /dev/zero | tr '\\0' x; echo "ALL PROOFS CHECK"; exit 0 ;;

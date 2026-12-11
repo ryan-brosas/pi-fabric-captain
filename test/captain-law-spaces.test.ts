@@ -216,7 +216,7 @@ describe("gdp-wired reading fewer laws than planned fails the check (4.6 MF6)", 
       expect(r).toMatchObject({ tool: "gdp-wired", lens: "law-guard", files: ["trail.py"], passed: false });
       expect(r?.exitCode).toBe(0);
       expect(r?.reason).toStartWith(
-        "exited 0 but trail.py: gdp-wired read 0 of its 1 laws (the reader read nothing: ",
+        "exited 0 but trail.py: gdp-wired read 0 of its 1 laws, not trail.py:5 (the reader read nothing: ",
       );
     }),
     120_000,
