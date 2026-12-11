@@ -1,0 +1,4 @@
+# Accept Cards live in Captain's store
+The service opens Accept Cards in its own SQLite `decisions` table, and every answer lands there. pi-fabric 0.149.4 gives a process outside Pi no public way to raise a decision: `pi-fabric decisions` only lists, answers and cancels, and the decision store is not a package export. While a Pi session with Captain is open, it copies each open card into `/fabric decisions` through the `pi-fabric:decisions:request:v1` event and writes the answer back, so `pi-fabric decisions answer` works on a card only while such a session runs. `/captain`, herdr-app and `pi-fabric-captain cards answer` always work.
+- Status: accepted (2026-12-11) | Considered Options: the service imports pi-fabric's internal decision store (ties Captain to code that can change in any release); hold cards until pi-fabric ships a `decisions raise` command.
+- Revisit if: pi-fabric ships a public way to raise a decision from outside Pi.
