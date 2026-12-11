@@ -225,12 +225,15 @@ describe("Q50: a mission run by hand stays yours until start", () => {
       plan(store, { minutes: 1 });
       const host = new FakeHost({ a: { hang: true } });
       expect(await manualRun(repo, host)).toBe(RUN_EXIT.error);
+      // N1: a pending slice with no deps, added after the run (as by slice_add): watch mode must not start it.
+      store.addSlice({ missionSlug: "m", id: "b", title: "B", scopeGlobs: ["b/**"] });
       const [w] = store.listUnsettledWorkers("m");
       if (!w) throw new Error("expected the manual builder");
       const startedBefore = host.started.length;
       let clock = w.startedAt;
       const kinds: string[] = [];
-      const code = await driveRepo(store, {
+      const ofB: string[] = [];
+      const drive = driveRepo(store, {
         ...fast,
         host,
         now: () => clock,
@@ -241,18 +244,26 @@ describe("Q50: a mission run by hand stays yours until start", () => {
         run: quiet,
         out: () => {},
         err: () => {},
-        onStep: (r) => kinds.push(...r.applied.map((a) => a.effect.kind)),
+        onStep: (r) => {
+          kinds.push(...r.applied.map((a) => a.effect.kind));
+          for (const a of r.applied)
+            if ("sliceId" in a.effect && a.effect.sliceId === "b") ofB.push(a.effect.kind);
+        },
       });
+      // Checked before the drive's own result, so a watch step that starts workers fails here, not on a loop.
+      const code = await drive.catch((e: unknown) => e);
+      expect(host.started.length).toBe(startedBefore);
+      expect(ofB).not.toContain("claim");
+      expect(ofB).toEqual([]);
       expect(code).toBe(RUN_EXIT.merged);
       expect(new Set(kinds)).toEqual(new Set(["meter", "pause", "stopWorker"]));
-      expect(host.started.length).toBe(startedBefore);
       expect(host.stopped.length).toBe(1);
       const seconds = store.meter.charged("m")[w.id]?.seconds ?? 0;
       // cap 60 s + 10% grace + one observation (30 s).
       expect(seconds).toBeGreaterThan(60);
       expect(seconds).toBeLessThanOrEqual(66 + 30);
       expect(store.getMission("m")?.status).toBe("paused");
-      expect(statuses(store, "m")).toEqual(["in_progress"]);
+      expect(statuses(store, "m")).toEqual(["in_progress", "pending"]);
       expect(serviceDrive(store, "m")).toBe("manual");
     }),
     60_000,
@@ -339,6 +350,14 @@ describe("Q50: a mission run by hand stays yours until start", () => {
         await until("the unit's end", () => (unit as Child).out().includes("no unfinished missions left"));
         expect(await unit.exit).toEqual({ code: 0, signal: null });
         const text = unit.out();
+        // 4.6: no verify, so no proof check and no proof-base checkout, for a watched mission.
+        const mission = store.getMission("m");
+        if (!mission) throw new Error("no mission m");
+        expect(store.listSlices("m")[0]?.verifyReceipt).toBeNull();
+        expect(fs.existsSync(path.join(mission.driveDir, "proof-base"))).toBe(false);
+        const artifacts = path.join(mission.driveDir, "artifacts");
+        const logs = fs.existsSync(artifacts) ? fs.readdirSync(artifacts) : [];
+        expect(logs.filter((n) => /^a-(verify|proof)/.test(n))).toEqual([]);
         expect(text).toMatch(/\bm step \d+ settle a builder completed /);
         expect(text).not.toMatch(
           /\bm step \d+ (claim|prepare|startWorker|complete|verify|merge|fail|escalate) /,
