@@ -129,6 +129,36 @@ describe("fix7 should-fix 1: an auto-restarting unit (is-active exit 3, activati
   );
 
   test(
+    "fix8 should-fix 2: unchanged unit, activating, a half-made worktree: no question, worktree left, start not restart",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const h = harness();
+      try {
+        const first = await startMission(repo, "m", h.deps);
+        expect(first.code).toBe(0);
+        const dir = halfMade(repo);
+        h.lines.length = 0;
+        const asked: string[] = [];
+        h.deps.yes = false;
+        h.deps.confirm = async (q) => {
+          asked.push(q);
+          return true;
+        };
+        const log = autoRestarting(h, () => false);
+        const r = await startMission(repo, "m", h.deps);
+        expect(r.code).toBe(0);
+        expect(asked).toEqual([]);
+        expect(r.recovered).toEqual([]);
+        expect(fs.readFileSync(path.join(dir, "README.md"), "utf8")).toBe("partial");
+        expect(h.lines.some((l) => l.includes("so half-made worktrees were left alone"))).toBe(true);
+        expect(log).toEqual(["is-active", "daemon-reload", "enable", "reset-failed", "start"]);
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+
+  test(
     "upgrade with no moves: enable fails, so the old unit file is restored and the old unit started",
     withRepo(async (repo, store) => {
       plan(store);
