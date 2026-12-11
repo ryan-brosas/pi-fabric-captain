@@ -110,21 +110,23 @@ describe("live isolated hc 0.1.23 integration", () => {
       fs.writeFileSync(
         script,
         [
-          'role="$1"; report=""; slice=""',
+          'role="$1"; report=""; slice=""; token=""',
           'echo "fake $role ready"',
           "while IFS= read -r line; do",
           "  line=$(printf '%s' \"$line\" | tr -d '\\r')",
           '  case "$line" in',
           "    *'JSON file to '*) report=$(printf '%s' \"$line\" | sed -e 's/.*JSON file to //' -e 's/ with shape.*//') ;;",
           "    *'Assigned slice: '*) slice=$(printf '%s' \"$line\" | sed 's/.*Assigned slice: //') ;;",
+          // Like a real worker, copy the token the prompt's receipt shape hands it (buildHerdrTaskPrompt).
+          '    \'{"token":"\'*) token=$(printf \'%s\' "$line" | sed \'s/^{"token":"\\([0-9a-f]*\\)".*/\\1/\') ;;',
           "  esac",
           "  case \"$line\" in *'end your turn cleanly'*) break ;; esac",
           "done",
           'if [ "$role" = builder ]; then',
           '  mkdir -p "$slice" && echo "$slice" > "$slice/file.txt" && git add "$slice/file.txt" && git commit -q -m "build $slice"',
-          '  printf \'{"status":"completed","summary":"built %s"}\' "$slice" > "$report"',
+          '  printf \'{"token":"%s","status":"completed","summary":"built %s"}\' "$token" "$slice" > "$report"',
           "else",
-          '  printf \'{"status":"completed","verdict":"pass","summary":"looks good"}\' > "$report"',
+          '  printf \'{"token":"%s","status":"completed","verdict":"pass","summary":"looks good"}\' "$token" > "$report"',
           "fi",
         ].join("\n"),
         "utf8",
@@ -164,6 +166,7 @@ describe("live isolated hc 0.1.23 integration", () => {
 
       const cli = path.join(import.meta.dir, "..", "src", "cli.ts");
       const run = spawnSync(process.execPath, [cli, "run", toy, "live", "--interval", "1"], {
+        cwd: toy, // the CLI refuses a fenced cwd; the test's own cwd may be a slice worktree
         env,
         encoding: "utf8",
         timeout: 150_000,

@@ -4,8 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import * as slotsLaw from "../laws/slots.laws.ts";
 import { defaultSlotsPath, SlotPool } from "../src/captain/slots.js";
+import { runMission } from "../src/captain/step/drive.js";
 import { resolveFailure } from "../src/captain/step/failure.js";
-import { runMission, runStep } from "../src/captain/step/runner.js";
+import { runStep } from "../src/captain/step/runner.js";
 import { CaptainStore } from "../src/captain/store.js";
 import { FakeHost, FakeJudge, fast, initGitRepo, withRepo } from "./step-fixtures.js";
 

@@ -5,9 +5,9 @@ import path from "node:path";
 import { prepareSliceWorktree } from "../src/captain/git-refinery.js";
 import { startMission } from "../src/captain/service/start.js";
 import { RUN_EXIT } from "../src/captain/service/types.js";
-import { renderUnit, unitSlug } from "../src/captain/service/unit.js";
-import { runMission } from "../src/captain/step/runner.js";
-import { main } from "../src/cli.js";
+import { renderUnit } from "../src/captain/service/unit.js";
+import { runMission } from "../src/captain/step/drive.js";
+import { main } from "./cli-harness.js";
 import { harness, plan, refusedWith } from "./service-harness.js";
 import { FakeHost, fast, git, kinds, withRepo } from "./step-fixtures.js";
 
@@ -24,14 +24,14 @@ async function withXdgConfig<T>(value: string, fn: () => Promise<T>): Promise<T>
 }
 
 describe("fix8 should-fix 1: the unit passes its env file to run as --env-file", () => {
-  test("ExecStart is run --env-file <path> <repo> <slug>; unitSlug still reads the slug, spaces included", () => {
+  test("ExecStart is run --unit <name> --interval 60 --env-file <path> <repo>, spaces included, no slug", () => {
     const env = { workingDirectory: "/rel", envFile: "/home/u/my config/env", pathEnv: "/usr/bin" };
-    const text = renderUnit({ repoRoot: "/srv/my repo", slug: "m", node: "/n", releaseDir: "/rel", env });
+    const unit = "pi-fabric-captain@srv-my\\x20repo.service";
+    const text = renderUnit({ repoRoot: "/srv/my repo", unit, node: "/n", releaseDir: "/rel", env });
     const exec = text.split("\n").find((l) => l.startsWith("ExecStart=")) ?? "";
     expect(exec).toBe(
-      'ExecStart="/n" "/rel/dist/cli.js" "run" "--env-file" "/home/u/my config/env" "/srv/my repo" "m"',
+      `ExecStart="/n" "/rel/dist/cli.js" "run" "--unit" "pi-fabric-captain@srv-my\\\\x20repo.service" "--interval" "60" "--env-file" "/home/u/my config/env" "/srv/my repo"`,
     );
-    expect(unitSlug(text)).toBe("m");
   });
 
   test(

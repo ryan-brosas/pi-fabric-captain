@@ -17,9 +17,10 @@ import { type StartGate, TOKEN_READ_FAILURE_LIMIT } from "./meter.js";
 import { rebuildTask } from "./rebase.js";
 import { applyRebase } from "./rebase-apply.js";
 import { newWorkerToken } from "./report.js";
-import { beatLeases, freeLease, leaseHolder, leaseSlot, SLOT_WAIT } from "./slot.js";
+import { freeLease, leaseHolder, leaseSlot, SLOT_WAIT } from "./slot.js";
 import { readTokens, type TokenReadError, type TokenSource } from "./tokens.js";
 import type { AppliedEffect, Effect, EffectResult, Snapshot, WorkerHost } from "./types.js";
+import { repoLabel } from "./wake.js";
 
 export interface StepOptions {
   host: WorkerHost;
@@ -74,20 +75,6 @@ export interface StepResult {
    * unleased, over the machine cap. Each is recorded as a `slot.lost` event and stopped this step.
    */
   leasesLost: string[];
-}
-
-export interface MissionRunOptions extends StepOptions {
-  wait?: (ms: number) => Promise<void>;
-  /** Wait between steps while workers run. Default 60 s. */
-  intervalMs?: number;
-  /** Throws past this many steps. Default: no limit. */
-  maxSteps?: number;
-  /** Called after each step, before any wait. */
-  onStep?: (result: StepResult) => void;
-  /** How often the heartbeat beats this process's leases while the run lasts. Default `slots.ttlMs / 6`. */
-  heartbeatMs?: number;
-  /** Starts the heartbeat timer and returns its stop. Default: an unref'd `setInterval`. Tests drive it by hand. */
-  every?: (beat: () => void, ms: number) => () => void;
 }
 
 interface Ctx {
@@ -233,7 +220,7 @@ async function startWorker(
         role === "builder" ? rebuildTask(mission, store.getRebase(mission.slug, slice.id)) : null,
       ),
       reportPath,
-      labels: { mission: mission.slug, slice: slice.id, role, worker: id },
+      labels: { mission: mission.slug, slice: slice.id, role, worker: id, repo: repoLabel(store.repoRoot) },
       readOnly: role !== "builder",
       token,
     }));
@@ -521,98 +508,4 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     slotWaits: applied.filter((a) => !a.result.ok && a.result.waiting === SLOT_WAIT).length,
     leasesLost,
   };
-}
-
-/**
- * Runs steps until one makes no progress and no worker is live. Steps again at once after a step that
- * changed something; waits `intervalMs` after an idle step while workers run, or while an active
- * mission with a token cap has settled workers whose tokens are still pending a read: until a read
- * succeeds or `TOKEN_READ_FAILURE_LIMIT` failures pause it. With no token cap nothing pauses on failed
- * reads, so it does not wait for them: their tokens stay pending for a later run. A step whose effects all failed is idle, so a stuck
- * effect waits instead of spinning.
- */
-export async function runMission(
-  store: CaptainStore,
-  slug: string,
-  options: MissionRunOptions,
-): Promise<StepResult[]> {
-  const wait = options.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const intervalMs = options.intervalMs ?? 60_000;
-  const maxSteps = options.maxSteps ?? Number.POSITIVE_INFINITY;
-  const results: StepResult[] = [];
-  const beat = startHeartbeat(store, slug, options);
-  try {
-    while (results.length < maxSteps) {
-      // A beat's error ends the run as an error (`RUN_EXIT.error`, which the unit restarts), never mid-step.
-      if (beat.failure) throw beat.failure.error;
-      const r = await runStep(store, slug, options);
-      results.push(r);
-      options.onStep?.(r);
-      if (r.progressed) continue;
-      // A start waiting for a slot waits for a later step; it never ends the run.
-      if (r.live === 0 && r.slotWaits === 0 && !awaitingTokens(store, slug, options)) return results;
-      await wait(intervalMs);
-    }
-  } finally {
-    beat.stop();
-  }
-  throw new Error(`Mission ${slug} still had work after ${maxSteps} steps`);
-}
-
-const everyInterval = (beat: () => void, ms: number): (() => void) => {
-  const timer = setInterval(beat, ms);
-  timer.unref();
-  return () => clearInterval(timer);
-};
-
-/** A run's heartbeat timer: its stop, and the first error a beat threw (a busy pool is not an error). */
-interface Heartbeat {
-  stop: () => void;
-  failure: { error: unknown } | null;
-}
-
-/**
- * At a run's start nothing of the mission is in flight but its live workers, so every other lease of this holder
- * is freed (any kind). Then, while the run lasts, a timer beats this process's leases independent of steps, so a
- * long step keeps them and only a dead service lets them expire. A beat never throws out of the timer (that
- * would exit 1, the blocked code): it keeps its first error, records `slot.beat_error`, and the run rethrows it.
- */
-function startHeartbeat(store: CaptainStore, slug: string, options: MissionRunOptions): Heartbeat {
-  const hb: Heartbeat = { stop: () => {}, failure: null };
-  const pool = options.slots;
-  const mission = store.getMission(slug);
-  if (!pool || !mission) return hb;
-  const now = options.now ?? Date.now;
-  const live = store.listUnsettledWorkers(slug).map((w) => w.id);
-  if (!pool.freeHolder(leaseHolder(mission), live)) {
-    store.meter.slotEvent(slug, "slot.busy", { what: "start", at: now() });
-  }
-  const ms = options.heartbeatMs ?? Math.max(1, Math.floor(pool.ttlMs / 6));
-  const tick = () => {
-    try {
-      beatLeases(store, mission, pool, now());
-    } catch (error) {
-      if (hb.failure) return;
-      hb.failure = { error };
-      const message = error instanceof Error ? error.message : String(error);
-      try {
-        store.meter.slotEvent(slug, "slot.beat_error", { error: message, at: now() });
-      } catch {
-        // The store may be failing too; the kept error still ends the run.
-      }
-    }
-  };
-  hb.stop = (options.every ?? everyInterval)(tick, ms);
-  return hb;
-}
-
-/**
- * An active mission with a token cap and a token source still has settled workers whose tokens no read
- * has charged. Without a token cap a source that stays down never pauses it, so waiting could not end.
- */
-function awaitingTokens(store: CaptainStore, slug: string, options: StepOptions): boolean {
-  if ((options.tokenSources ?? []).length === 0) return false;
-  const mission = store.getMission(slug);
-  if (mission?.status !== "active" || mission.caps.tokens === null) return false;
-  return store.meter.tokensPending(slug).length > 0;
 }

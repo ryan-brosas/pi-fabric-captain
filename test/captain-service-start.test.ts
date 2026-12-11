@@ -203,7 +203,7 @@ describe("one repo path", () => {
         expect(r.code).toBe(0);
         expect(path.basename(r.unitPath ?? "")).toBe(unitName(real, runCommand));
         const text = fs.readFileSync(r.unitPath ?? "", "utf8");
-        expect(text).toContain(`"run" "--env-file" "${h.deps.paths.envFile}" "${real}" "m"`);
+        expect(text).toContain(`"--env-file" "${h.deps.paths.envFile}" "${real}"\n`);
         expect(text).not.toContain(link);
       } finally {
         h.cleanup();
@@ -219,7 +219,13 @@ describe("the unit text", () => {
       // biome-ignore lint/suspicious/noTemplateCurlyInString: a literal ${USER} is what systemd must not expand
       const repoRoot = "/srv/a$HOME${USER}%n";
       const env = { workingDirectory: dir, envFile: path.join(dir, "env"), pathEnv: "/usr/bin:/bin" };
-      const text = renderUnit({ repoRoot, slug: "m", node: NODE, releaseDir: dir, env });
+      const text = renderUnit({
+        repoRoot,
+        unit: "pi-fabric-captain@x.service",
+        node: NODE,
+        releaseDir: dir,
+        env,
+      });
       const exec = text.split("\n").find((l) => l.startsWith("ExecStart=")) ?? "";
       expect(exec).toContain('"/srv/a$$HOME$${USER}%%n"');
       expect(exec.replace(/\$\$/g, "").includes("$")).toBe(false);
@@ -233,7 +239,13 @@ describe("the unit text", () => {
 
   test("restarts on failure but not on the blocked or paused exit code", () => {
     const env = { workingDirectory: "/r", envFile: "/e", pathEnv: "/usr/bin" };
-    const text = renderUnit({ repoRoot: "/repo", slug: "m", node: "/n", releaseDir: "/r", env });
+    const text = renderUnit({
+      repoRoot: "/repo",
+      unit: "pi-fabric-captain@x.service",
+      node: "/n",
+      releaseDir: "/r",
+      env,
+    });
     expect(text).toContain(
       `\nRestart=on-failure\nRestartPreventExitStatus=${RUN_EXIT.blocked} ${RUN_EXIT.paused}\n`,
     );

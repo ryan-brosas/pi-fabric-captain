@@ -18,8 +18,9 @@ import {
   verifySlice,
 } from "../src/captain/git-refinery.js";
 import { decide } from "../src/captain/step/decide.js";
+import { runMission } from "../src/captain/step/drive.js";
 import { fileList, MAX_NAMED_FILES } from "../src/captain/step/rebase.js";
-import { runMission, runStep } from "../src/captain/step/runner.js";
+import { runStep } from "../src/captain/step/runner.js";
 import type { Snapshot } from "../src/captain/step/types.js";
 import type { CaptainStore } from "../src/captain/store.js";
 import type { MissionRecord, RebaseRecord } from "../src/captain/types.js";

@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { blindPause, mayStartRead, mustStop } from "../src/captain/kernel.js";
 import { decide } from "../src/captain/step/decide.js";
+import { runMission } from "../src/captain/step/drive.js";
 import { meterPhase } from "../src/captain/step/meter.js";
-import { runMission, runStep, type StepResult } from "../src/captain/step/runner.js";
+import { runStep, type StepResult } from "../src/captain/step/runner.js";
 import { readTokens, type TokenSource } from "../src/captain/step/tokens.js";
 import type { Observation, Snapshot, WorkerHost, WorkerStartRequest } from "../src/captain/step/types.js";
 import type { CaptainStore } from "../src/captain/store.js";
