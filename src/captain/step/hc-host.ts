@@ -106,8 +106,6 @@ export class HcWorkerHost implements WorkerHost {
 
   /** Kills that terminal only. A terminal that is gone or already ended counts as stopped. */
   async stop(terminal: string): Promise<void> {
-    const before = await this.client.get(terminal);
-    if (before === null || before.state !== "live") return;
     try {
       await this.client.kill(terminal);
     } catch (err) {
