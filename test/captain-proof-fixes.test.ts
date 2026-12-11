@@ -40,6 +40,8 @@ async function lawEditEscalates(repo: string, store: CaptainStore, file: string,
   expect(e?.trigger).toBe("merge");
   expect(e?.reason).toContain("needs an approved law-edit card");
   expect(e?.reason).toContain(file);
+  // A law edit is stateful, so law-guard reviews it too (for when an approved card lets it merge).
+  expect(host.started.map((r) => r.role)).toContain("law-guard");
   expect(git(repo, ["rev-parse", "captain/m/integration"])).toBe(git(repo, ["rev-parse", "main"]));
 }
 
@@ -238,6 +240,7 @@ describe("pre-flight needs gdp-wired when the repo has laws (4.6 S4a)", () => {
         ]);
         writeTools(h.bin, ["gdp-wired"]);
         const ok = await startMission(repo, "m", h.deps);
+        expect(ok.refusals).toEqual([]);
         expect(ok.code).toBe(0);
         const probe = h.calls.find(
           (c) => c[0] === "systemd-run" && c.includes(path.join(h.bin, "gdp-wired")),
