@@ -299,6 +299,34 @@ describe("Captain step: no hot loops", () => {
   );
 
   test(
+    "a slice worktree folder that was deleted while git still lists it is prepared again",
+    withRepo(async (repo, store) => {
+      oneSlice(store);
+      const host = new FakeHost();
+      expect(kinds(await runStep(store, "m", { host, ...fast }))).toEqual([
+        "claim",
+        "prepare",
+        "startWorker",
+      ]);
+      const wt = store.getSlice("m", "a")?.worktreePath as string;
+      fs.rmSync(wt, { recursive: true, force: true });
+      expect(git(repo, ["worktree", "list"])).toContain(wt);
+      store.settleWorker(only(store.listUnsettledWorkers("m")).id, {
+        outcome: "failed",
+        verdict: null,
+        summary: "lost its worktree",
+        endedAt: 1,
+      });
+      expect(store.releaseSlice("m", "a", "retry", "pending").ok).toBe(true);
+      const next = await runStep(store, "m", { host, ...fast });
+      expect(kinds(next)).toEqual(["discard", "claim", "prepare", "startWorker"]);
+      expect(next.applied.find((x) => x.effect.kind === "prepare")?.result).toMatchObject({ ok: true });
+      expect(fs.existsSync(path.join(wt, ".git"))).toBe(true);
+      expect(store.getSlice("m", "a")?.status).toBe("in_progress");
+    }),
+  );
+
+  test(
     "an in-progress slice with no worktree (crash after claim) is prepared again before its builder starts",
     withRepo(async (_repo, store) => {
       oneSlice(store);

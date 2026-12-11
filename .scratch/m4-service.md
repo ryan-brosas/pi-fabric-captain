@@ -94,6 +94,8 @@ Build split (child turn cap is 40): **4.1a** step core, store table, runner, tra
 
 > Carried from the PR #3 security review (not fixed): any worker can overwrite another worker's `report.json` (all run as one user), so a builder could forge a reviewer's `verdict: pass`; bind receipts to the reviewer before 4.2 relies on them. Check at start that `driveDir`, `integrationDir` and worktree paths sit under `.pi/captains/<slug>` (4.5 pre-flight; the integration branch is already derived from the slug). Cap `report.json` reads (a symlink to `/dev/zero` exhausts memory) and read it once per observe. Terminal names truncate to 32 characters, so two workers can collide and fail to start. Verify and post-merge commands come from worker-editable `package.json` and `WORKFLOW.md`; document it in 4.2 or 4.3.
 
+> Carried from the PR #3 code review (not fixed): a crash during `git worktree add` can leave a non-empty folder with no `.git`, or a `.git` with a half-done checkout, and the slice blocks until a human cleans it (stale registrations are now pruned); recover it in the 4.5 pre-flight. `HcWorkerHost.observe` treats any error as `running`, so a bug reads like an `hc` outage; narrow the catch to `hc` call errors. A reviewer that settles after its slice blocked or merged still records an unused review; 4.2 retries should discard it.
+
 ## 4.5 systemd service, pre-flight, start from Pi (AFK, one HITL box)
 
 - [ ] `pi-fabric-captain start <repo> <slug>`, `/captain start <slug>`, `captain.start`

@@ -223,6 +223,9 @@ export function prepareSliceWorktree(
 
   if (!fs.existsSync(path.join(worktreePath, ".git"))) {
     fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
+    // A worktree folder deleted by hand or lost in a crash is still registered with git, which refuses
+    // to add it again. Drop registrations whose folder is gone.
+    tryGit(mission.repoRoot, ["worktree", "prune"]);
     const branchExists = tryGit(mission.repoRoot, [
       "show-ref",
       "--verify",
