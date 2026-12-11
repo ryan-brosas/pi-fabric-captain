@@ -29,6 +29,11 @@ const statuses = (store: CaptainStore, slug: string) => store.listSlices(slug).m
 
 afterEach(endAll);
 
+function plan2(store: CaptainStore): void {
+  store.initMission({ slug: "k", goal: "k", caps: { tokens: 1000, minutes: 60 } });
+  store.addSlice({ missionSlug: "k", id: "k1", title: "K", scopeGlobs: ["k/**"] });
+}
+
 /** One count from the store's file, read on its own connection. */
 function count(store: CaptainStore, sql: string): number {
   const db = new DatabaseSync(store.dbPath, { readOnly: true });
@@ -97,9 +102,6 @@ describe("Q50: a mission run by hand stays yours until start", () => {
       const host = new FakeHost({ a: { hang: true } });
       const errs: string[] = [];
       expect(await manualRun(repo, host, errs)).toBe(RUN_EXIT.error);
-      expect(errs[0]).toBe(
-        `m is run by hand, so it stays yours: the service drives it only after pi-fabric-captain start ${path.resolve(repo)} m`,
-      );
       expect(store.meter.manualMissions()).toEqual(new Set(["m"]));
       expect(store.meter.startedMissions().has("m")).toBe(false);
       expect(serviceDrive(store, "m")).toBe("manual");
@@ -155,6 +157,38 @@ describe("Q50: a mission run by hand stays yours until start", () => {
       expect(await manualRun(repo, host)).toBe(RUN_EXIT.error);
       expect(marks(store)).toBe(0);
       expect(serviceDrive(store, "m")).toBe("drives");
+    }),
+    60_000,
+  );
+
+  test(
+    "a manual run that ends with its mission unfinished says it stays yours, just before where it stands",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const lines: string[] = [];
+      const code = await main(["run", repo, "m"], {
+        host: new FakeHost({ a: { builder: "failed" } }),
+        envFile: NO_ENV_FILE,
+        out: (l) => lines.push(l),
+        err: (l) => lines.push(l),
+        wait: async () => {},
+      });
+      expect(code).toBe(RUN_EXIT.blocked);
+      const note = `m is run by hand, so it stays yours: the service drives it only after pi-fabric-captain start ${path.resolve(repo)} m`;
+      expect(lines[lines.indexOf("mission m: 1 blocked") - 1]).toBe(note);
+      expect(serviceDrive(store, "m")).toBe("manual");
+      // A run that finishes the mission says nothing of the kind.
+      plan2(store);
+      const done: string[] = [];
+      await main(["run", repo, "k"], {
+        host: new FakeHost(),
+        envFile: NO_ENV_FILE,
+        out: (l) => done.push(l),
+        err: (l) => done.push(l),
+        wait: async () => {},
+      });
+      expect(done.at(-1)).toBe("mission k: 1 integrated");
+      expect(done.join("\n")).not.toContain("run by hand");
     }),
     60_000,
   );

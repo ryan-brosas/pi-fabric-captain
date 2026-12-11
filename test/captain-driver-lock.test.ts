@@ -161,7 +161,6 @@ describe("one driver per repo (driver lock)", () => {
         holder = await holding(repo);
         expect(store.meter.startedMissions().has("m")).toBe(false);
         expect(store.meter.manualMissions()).toEqual(new Set(["m"]));
-        expect(holder.err()).toContain("m is run by hand, so it stays yours");
         expect(store.meter.startedMissions().has("n")).toBe(false);
         unit = captain(["unit", repo], { a: { hang: true } });
         await until("the unit's waiting line", () =>

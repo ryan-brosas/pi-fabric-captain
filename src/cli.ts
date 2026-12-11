@@ -309,8 +309,9 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
       err(`No mission ${slug} in ${root}`);
       return RUN_EXIT.error;
     }
-    manualMark(store, root, slug, err);
+    store.meter.markManual(slug, { pid: process.pid, at: Date.now() });
     await runMission(store, slug, options);
+    stillYours(store, root, slug, out);
     return missionExit(store, slug, out);
   } catch (e) {
     err(`run ${what} failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -325,14 +326,14 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
 }
 
 /**
- * Q50: a mission you run by hand that the service doesn't drive yet stays yours (`mission.manual`) until
- * `start`. One the service drives (started, or a 4.5a one with worker records) gets no mark, and the
- * service takes it back when this run ends. The note goes to stderr, beside the effect lines on stdout.
+ * Q50: a mission you run by hand that the service doesn't drive yet stays yours (`mission.manual`, which
+ * `run` writes before its first step) until `start`. One the service drives (started, or a 4.5a one with
+ * worker records) gets no mark, and the service takes it back when this run ends. When the run ends with the
+ * mission still yours and unfinished, this says so, just before where the mission stands.
  */
-function manualMark(store: CaptainStore, root: string, slug: string, note: (l: string) => void): void {
-  store.meter.markManual(slug, { pid: process.pid, at: Date.now() });
+function stillYours(store: CaptainStore, root: string, slug: string, out: (l: string) => void): void {
   if (serviceDrive(store, slug) === "manual")
-    note(
+    out(
       `${slug} is run by hand, so it stays yours: the service drives it only after pi-fabric-captain start ${root} ${slug}`,
     );
 }
