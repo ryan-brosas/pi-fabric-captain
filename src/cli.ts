@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HcWorkerHost } from "./captain/step/hc-host.js";
+import { type JudgeHost, PiFabricJudgeHost } from "./captain/step/judge.js";
 import { runMission } from "./captain/step/runner.js";
 import type { AppliedEffect, WorkerHost } from "./captain/step/types.js";
 import { CaptainStore } from "./captain/store.js";
@@ -13,6 +14,8 @@ const USAGE = "usage: pi-fabric-captain run <repo> <slug> [--interval <seconds>]
 export interface CliDeps {
   /** Default: `hc` through `CliHerdrClient`. */
   host?: WorkerHost;
+  /** Default: `pi-fabric -p --mode json`, but only with the default host. */
+  judge?: JudgeHost;
   out?: (line: string) => void;
   err?: (line: string) => void;
   wait?: (ms: number) => Promise<void>;
@@ -26,7 +29,10 @@ export function formatEffect(step: number, { effect, result }: AppliedEffect): s
   if (effect.kind === "settle")
     parts.push(effect.verdict ? `${effect.outcome}/${effect.verdict}` : effect.outcome);
   if ("workerId" in effect && effect.workerId) parts.push(effect.workerId.slice(0, 8));
-  if (effect.kind === "block") parts.push(`(${effect.reason})`);
+  if (effect.kind === "block" || effect.kind === "fail" || effect.kind === "escalate") {
+    parts.push(`(${effect.reason})`);
+  }
+  if (effect.kind === "fail" && result.ok && typeof result.next === "string") parts.push(`-> ${result.next}`);
   parts.push(result.ok ? "ok" : `refused: ${result.reason}`);
   return parts.join(" ");
 }
@@ -58,8 +64,11 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
       return 2;
     }
     const host = deps.host ?? new HcWorkerHost({ client: new CliHerdrClient() });
+    // A caller that brings its own worker host brings its own judge, or none (failures escalate).
+    const judge = deps.host ? deps.judge : (deps.judge ?? new PiFabricJudgeHost());
     await runMission(store, slug, {
       host,
+      judge,
       intervalMs,
       wait: deps.wait,
       onStep: (r) => {

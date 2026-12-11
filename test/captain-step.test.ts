@@ -201,7 +201,14 @@ describe("Captain step: claim to merge against fake workers", () => {
   test("decide reads no clock and no randomness, and imports only pure modules", () => {
     const source = fs.readFileSync(path.join(import.meta.dir, "../src/captain/step/decide.ts"), "utf8");
     const imports = [...source.matchAll(/from "([^"]+)"/g)].map((m) => m[1]).sort();
-    expect(imports).toEqual(["../caps.js", "../kernel.js", "../scope.js", "../types.js", "./types.js"]);
+    expect(imports).toEqual([
+      "../caps.js",
+      "../kernel.js",
+      "../risk.js",
+      "../scope.js",
+      "../types.js",
+      "./types.js",
+    ]);
     expect(source).not.toMatch(/\bDate\b|Math\.random|crypto|performance|process\./);
   });
 

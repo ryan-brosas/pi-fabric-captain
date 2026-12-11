@@ -7,10 +7,15 @@ import { LENS_TEMPLATES } from "../risk.js";
 import type { CaptainStore } from "../store.js";
 import type { MissionRecord, Role, SliceRecord } from "../types.js";
 import { decide, followUp } from "./decide.js";
+import { escalate, resolveFailure } from "./failure.js";
+import type { JudgeHost } from "./judge.js";
+import { newWorkerToken } from "./report.js";
 import type { AppliedEffect, Effect, EffectResult, Snapshot, WorkerHost } from "./types.js";
 
 export interface StepOptions {
   host: WorkerHost;
+  /** Judges failures. Without one, every judge answer is missing, so failures escalate. */
+  judge?: JudgeHost;
   now?: () => number;
   /** Makes worker ids; each worker's report sits at `<driveDir>/workers/<id>/report.json`. */
   newId?: () => string;
@@ -80,6 +85,7 @@ function workerPrompt(
   role: Role,
   patchId: string | null,
   reportPath: string,
+  token: string,
 ): string {
   if (role === "builder") {
     const task = [
@@ -89,16 +95,19 @@ function workerPrompt(
     ]
       .filter(Boolean)
       .join("\n\n");
-    return buildHerdrTaskPrompt(task, reportPath, { sliceId: slice.id });
+    return buildHerdrTaskPrompt(task, reportPath, { sliceId: slice.id, token });
   }
   const task = [
     `Review slice ${slice.id} (${slice.title}) as the ${role} lens.`,
     `Read the diff of this worktree's HEAD from its merge-base with ${mission.integrationBranch} (patch-id ${patchId}).`,
   ].join("\n\n");
-  return buildHerdrTaskPrompt(task, reportPath, { readOnly: true, sliceId: slice.id, review: true });
+  return buildHerdrTaskPrompt(task, reportPath, { readOnly: true, sliceId: slice.id, review: true, token });
 }
 
-/** Records the worker first, then starts it, so a crash never leaves a started worker untracked. */
+/**
+ * Records the worker first, then starts it, so a crash never leaves a started worker untracked. The
+ * worker's token goes only into its prompt; the store keeps its hash, and errors never carry it.
+ */
 async function startWorker(
   ctx: Ctx,
   effect: Extract<Effect, { kind: "startWorker" }>,
@@ -110,6 +119,7 @@ async function startWorker(
   const reportPath = path.join(mission.driveDir, "workers", id, "report.json");
   fs.mkdirSync(path.dirname(reportPath), { recursive: true });
   const { role, patchId } = effect;
+  const { token, hash } = newWorkerToken();
   store.addWorker({
     id,
     missionSlug: mission.slug,
@@ -117,6 +127,7 @@ async function startWorker(
     role,
     terminal: null,
     reportPath,
+    tokenHash: hash,
     patchId,
     startedAt: ctx.now(),
   });
@@ -128,7 +139,7 @@ async function startWorker(
       role,
       template: role === "builder" ? "builder" : LENS_TEMPLATES[role].template,
       cwd: slice.worktreePath,
-      prompt: workerPrompt(mission, slice, role, patchId, reportPath),
+      prompt: workerPrompt(mission, slice, role, patchId, reportPath, token),
       reportPath,
       labels: { mission: mission.slug, slice: slice.id, role, worker: id },
       readOnly: role !== "builder",
@@ -137,7 +148,7 @@ async function startWorker(
     // The worker stays recorded with no terminal; the next observe attaches it by label or settles it failed.
     return {
       ok: false,
-      reason: `Start failed: ${err instanceof Error ? err.message : String(err)}`,
+      reason: `Start failed: ${(err instanceof Error ? err.message : String(err)).replaceAll(token, "[token]")}`,
       workerId: id,
     };
   }
@@ -146,6 +157,11 @@ async function startWorker(
 }
 
 class Refused extends Error {}
+
+function withSnapshot(ctx: Ctx, result: EffectResult): EffectResult {
+  if (result.ok) ctx.store.writeSnapshot(ctx.mission.slug);
+  return result;
+}
 
 /**
  * Applies a write that acts on a settled worker's result, and marks the worker applied in the same
@@ -247,6 +263,16 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
       });
     case "discard":
       return consume(ctx, effect.workerId, () => ({ ok: true }));
+    case "fail": {
+      const newId = ctx.options.newId ?? randomUUID;
+      const write = await resolveFailure(
+        { store, mission, judge: options.judge, now: ctx.now, newId },
+        effect,
+      );
+      return consume(ctx, effect.workerId, () => withSnapshot(ctx, write()));
+    }
+    case "escalate":
+      return consume(ctx, effect.workerId, () => withSnapshot(ctx, escalate(ctx, effect)));
   }
 }
 
@@ -265,8 +291,9 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
   const settled = store.listUnappliedWorkers(slug);
   const observeAt = performance.now();
   const observations = await options.host.observe(workers);
+  const templates = options.host.templates ? await options.host.templates().catch(() => null) : null;
   let elsewhereMs = performance.now() - observeAt;
-  const snapshot: Snapshot = { mission, slices, workers, settled, observations, now: now() };
+  const snapshot: Snapshot = { mission, slices, workers, settled, observations, templates, now: now() };
   const step = store.nextStep(slug);
   const trace = tracePath(mission);
   mendTrace(trace);
@@ -278,7 +305,7 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
   const applied: AppliedEffect[] = [];
   for (let i = 0; i < queue.length; i += 1) {
     const effect = queue[i] as Effect;
-    if (refused.has(effect.sliceId) && effect.kind !== "block") {
+    if (refused.has(effect.sliceId) && effect.kind !== "block" && effect.kind !== "escalate") {
       const result: EffectResult = {
         ok: false,
         reason: `Skipped: slice ${effect.sliceId} was not claimed or prepared`,

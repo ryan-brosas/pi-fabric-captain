@@ -330,6 +330,20 @@ describe("herdr report verdict", () => {
     }
   });
 
+  test("readHerdrReport settles a report.json over 1 MiB or a directory as failed without reading it", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-big-"));
+    try {
+      const file = path.join(dir, "report.json");
+      fs.writeFileSync(file, `{"status":"completed","summary":"${"x".repeat(1024 * 1024)}"}`);
+      expect(readHerdrReport(file)).toMatchObject({ status: "failed" });
+      fs.rmSync(file);
+      fs.mkdirSync(file);
+      expect(readHerdrReport(file)).toMatchObject({ status: "failed" });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("the reviewer prompt asks for the verdict; the builder prompt does not", () => {
     const review = buildHerdrTaskPrompt("Review it", "/tmp/r.json", { readOnly: true, review: true });
     expect(review).toContain('"verdict":"pass"|"fail"');

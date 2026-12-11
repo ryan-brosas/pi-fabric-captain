@@ -1,4 +1,5 @@
-import type { Lens } from "../kernel.js";
+import type { FailureCause, JudgeAnswer, Lens } from "../kernel.js";
+import type { EscalationTrigger } from "../store-failures.js";
 import type {
   MissionRecord,
   Role,
@@ -52,6 +53,8 @@ export interface WorkerHost {
   observe(workers: readonly WorkerRecord[]): Promise<Observation[]>;
   /** Stops a worker. A throw leaves it live, and the next step tries again. */
   stop(terminal: string): Promise<void>;
+  /** The templates this host can start. Without it, every template counts as present. */
+  templates?(): Promise<string[]>;
 }
 
 /** Everything `decide` reads. Built fresh for each step. */
@@ -63,6 +66,8 @@ export interface Snapshot {
   /** Settled workers whose result no step has acted on yet. */
   settled: WorkerRecord[];
   observations: Observation[];
+  /** The host's templates; null or absent when unknown. A required lens without one escalates. */
+  templates?: string[] | null;
   now: number;
 }
 
@@ -106,6 +111,19 @@ export type Effect =
   | { kind: "merge"; sliceId: string }
   /** The tracer's stand-in for failure handling; 4.2 replaces it with the judge and an Accept Card. */
   | { kind: "block"; sliceId: string; reason: string; workerId?: string }
+  /** A failure the judge and `kernel.afterFailure` resolve: back to pending, split, or escalate. */
+  | { kind: "fail"; sliceId: string; cause: FailureCause; reason: string; workerId?: string }
+  /** Blocks the slice (a reverted one stays reverted) and records why, for an Accept Card. */
+  | {
+      kind: "escalate";
+      sliceId: string;
+      trigger: EscalationTrigger;
+      reason: string;
+      workerId?: string;
+      status?: "blocked" | "reverted";
+      cause?: FailureCause;
+      judge?: JudgeAnswer;
+    }
   /** Acts on a builder result that has nothing left to do: its slice is no longer in progress. */
   | { kind: "discard"; sliceId: string; workerId: string; reason: string };
 

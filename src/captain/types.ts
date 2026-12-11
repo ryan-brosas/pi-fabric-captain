@@ -1,7 +1,15 @@
 import type { Lens, Risk } from "./kernel.js";
 
 export type SliceKind = "parallel" | "stacked" | "research" | "formal";
-export type SliceStatus = "pending" | "in_progress" | "completed" | "integrated" | "reverted" | "blocked";
+/** `split`: the judge split it into child slices, which replace it. */
+export type SliceStatus =
+  | "pending"
+  | "in_progress"
+  | "completed"
+  | "integrated"
+  | "reverted"
+  | "blocked"
+  | "split";
 
 /** Per-mission caps. A null cap is off: it never blocks a start. */
 export interface Caps {
@@ -90,6 +98,8 @@ export interface WorkerRecord {
   /** Null from when the worker is recorded until its host reports the terminal it started. */
   terminal: string | null;
   reportPath: string;
+  /** SHA-256 (hex) of the secret token the worker must copy into report.json. Never the token itself. */
+  tokenHash: string | null;
   /** Reviewers: the patch-id of the change they review. Builders: null. */
   patchId: string | null;
   startedAt: number;

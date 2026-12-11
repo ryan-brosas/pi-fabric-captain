@@ -5,7 +5,7 @@ import path from "node:path";
 import { HcWorkerHost } from "../src/captain/step/hc-host.js";
 import type { WorkerStartRequest } from "../src/captain/step/types.js";
 import type { HerdrClient, HerdrRunOptions, HerdrRunResult, HerdrTerminalInfo } from "../src/herdr/types.js";
-import { worker } from "./step-fixtures.js";
+import { TEST_TOKEN, worker } from "./step-fixtures.js";
 
 const unused = async (): Promise<never> => {
   throw new Error("not used by the hc host");
@@ -78,7 +78,7 @@ function setup() {
   const report = (id: string, body?: Record<string, unknown>): string => {
     const file = path.join(dir, id, "report.json");
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    if (body) fs.writeFileSync(file, JSON.stringify(body));
+    if (body) fs.writeFileSync(file, JSON.stringify({ token: TEST_TOKEN, ...body }));
     return file;
   };
   return { client, host, report };
@@ -272,6 +272,53 @@ describe("hc worker host", () => {
     ]);
     expect(obs[0]).toEqual({ workerId: "w1", state: "running", terminal: "t1" });
     expect(obs[1]).toMatchObject({ workerId: "w2", state: "settled", outcome: "failed", verdict: null });
+  });
+
+  test("a worker that settles at OSC error or blocked is killed before it settles; a failed kill leaves it running", async () => {
+    const { client, host, report } = setup();
+    client.add("err", { status: "error" });
+    client.add("asks", { status: "blocked" });
+    const ws = [
+      worker("w1", "a", "builder", null, { terminal: "err", reportPath: report("w1") }),
+      worker("w2", "a", "builder", null, { terminal: "asks", reportPath: report("w2") }),
+    ];
+    expect((await host.observe(ws)).map((o) => o.state)).toEqual(["settled", "settled"]);
+    expect(client.killed).toEqual(["err", "asks"]);
+    client.add("stuck", { status: "error" });
+    client.kill = async () => {
+      throw new Error("hc kill failed: timeout");
+    };
+    const stuck = worker("w3", "a", "builder", null, { terminal: "stuck", reportPath: report("w3") });
+    expect(await host.observe([stuck])).toEqual([{ workerId: "w3", state: "running" }]);
+  });
+
+  test("a report.json with another worker's token settles failed as not this worker's", async () => {
+    const { client, host, report } = setup();
+    client.add("idle", { status: "idle" });
+    const file = report("w1", { status: "completed", verdict: "pass" });
+    fs.writeFileSync(file, JSON.stringify({ token: "f".repeat(64), status: "completed", verdict: "pass" }));
+    const [obs] = await host.observe([
+      worker("w1", "a", "reviewer", "p1", { terminal: "idle", reportPath: file }),
+    ]);
+    expect(obs).toEqual({
+      workerId: "w1",
+      state: "settled",
+      outcome: "failed",
+      verdict: null,
+      summary: "report.json is not this worker's: its token is missing or wrong",
+    });
+  });
+
+  test("observe throws an error that isn't an hc call failure instead of reading it as running", async () => {
+    const { client, host, report } = setup();
+    client.get = async () =>
+      ({
+        get state(): never {
+          throw new TypeError("bug in the host");
+        },
+      }) as unknown as HerdrTerminalInfo;
+    const w = worker("w1", "a", "builder", null, { terminal: "t", reportPath: report("w1") });
+    await expect(host.observe([w])).rejects.toThrow("bug in the host");
   });
 
   test("stop kills that terminal only, and a gone or ended terminal stops quietly", async () => {

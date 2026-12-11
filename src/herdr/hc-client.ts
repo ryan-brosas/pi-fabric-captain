@@ -324,6 +324,8 @@ export class CliHerdrClient implements HerdrClient {
         if (line) handleLine(line);
         idx = buffer.indexOf("\n");
       }
+      // A line that never ends is dropped, so the buffer stays bounded.
+      if (buffer.length > 1024 * 1024) buffer = "";
     });
 
     child.on("error", (err) => {

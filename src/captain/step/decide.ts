@@ -1,5 +1,6 @@
 import { meters } from "../caps.js";
 import { mayStart, requiredLenses } from "../kernel.js";
+import { LENS_TEMPLATES } from "../risk.js";
 import { findScopeConflicts } from "../scope.js";
 import type {
   ReviewVerdict,
@@ -102,6 +103,12 @@ function outcomePhase(st: Step): void {
     const { worker } = o;
     const { id: workerId, sliceId } = worker;
     if (worker.role !== "builder") {
+      const now = st.status.get(sliceId);
+      if (now !== "completed") {
+        const reason = `Reviewer ${o.outcome}, but slice ${sliceId} is ${now ?? "gone"}`;
+        st.effects.push({ kind: "discard", sliceId, workerId, reason });
+        continue;
+      }
       const review: ReviewFact = {
         lens: worker.role,
         passed: reviewPassed(o.outcome, o.verdict),
@@ -130,8 +137,14 @@ function outcomePhase(st: Step): void {
       st.status.set(sliceId, "completed");
       st.effects.push({ kind: "complete", sliceId, workerId }, { kind: "verify", sliceId });
     } else {
+      // Placeholder: the slice leaves in_progress this step (pending, split or blocked); nothing else acts on it.
       st.status.set(sliceId, "blocked");
-      st.effects.push({ kind: "block", sliceId, workerId, reason: `Builder ${o.outcome}: ${o.summary}` });
+      const reason = `Builder ${o.outcome}: ${o.summary}`;
+      if (o.outcome === "blocked") {
+        st.effects.push({ kind: "escalate", sliceId, workerId, trigger: "worker-blocked", reason });
+      } else {
+        st.effects.push({ kind: "fail", sliceId, workerId, cause: { kind: "work" }, reason });
+      }
     }
   }
 }
@@ -180,7 +193,12 @@ function reviewPhase(st: Step): string[] {
       continue;
     }
     if (!receipt.passed) {
-      st.effects.push({ kind: "block", sliceId: slice.id, reason: verifyFailure(receipt) });
+      st.effects.push({
+        kind: "fail",
+        sliceId: slice.id,
+        cause: { kind: "work" },
+        reason: verifyFailure(receipt),
+      });
       continue;
     }
     const current = receipt.patchId;
@@ -191,12 +209,25 @@ function reviewPhase(st: Step): string[] {
     const failed = reviews.find((r) => !r.passed);
     if (failed) {
       const reason = `${failed.lens} review did not pass: ${failed.findings}`;
-      st.effects.push({ kind: "block", sliceId: slice.id, reason });
+      st.effects.push({
+        kind: "fail",
+        sliceId: slice.id,
+        cause: { kind: "review", lens: failed.lens },
+        reason,
+      });
       continue;
     }
     const missing = required.filter((lens) => !reviews.some((r) => r.lens === lens && r.passed));
     if (missing.length === 0) {
       ready.push(slice.id);
+      continue;
+    }
+    const templates = st.s.templates;
+    const absent = templates ? missing.filter((l) => !templates.includes(LENS_TEMPLATES[l].template)) : [];
+    if (absent.length > 0) {
+      const names = absent.map((l) => `${l} (template ${LENS_TEMPLATES[l].template})`).join(", ");
+      const reason = `No template for required lens: ${names}`;
+      st.effects.push({ kind: "escalate", sliceId: slice.id, trigger: "template", reason });
       continue;
     }
     if (!st.canStart) continue;
@@ -247,17 +278,28 @@ export function decide(s: Snapshot): Effect[] {
   return st.effects;
 }
 
-/** Effects that follow from an applied effect's result: a refused merge, a failed worktree or a verify that can't run blocks. */
+/**
+ * Effects that follow from an applied effect's result: a refused merge, a failed worktree or a verify
+ * that can't run escalates. A merge reverted by its post-merge check stays `reverted`, apart from a block.
+ */
 export function followUp(effect: Effect, result: EffectResult): Effect[] {
   if (result.ok) return [];
+  const sliceId = effect.sliceId;
   if (effect.kind === "merge") {
-    return [{ kind: "block", sliceId: effect.sliceId, reason: `Merge refused: ${result.reason}` }];
+    if (result.reverted === true) {
+      return [{ kind: "escalate", sliceId, trigger: "revert", status: "reverted", reason: result.reason }];
+    }
+    return [{ kind: "escalate", sliceId, trigger: "merge", reason: `Merge refused: ${result.reason}` }];
   }
   if (effect.kind === "prepare") {
-    return [{ kind: "block", sliceId: effect.sliceId, reason: `Worktree setup failed: ${result.reason}` }];
+    return [
+      { kind: "escalate", sliceId, trigger: "setup", reason: `Worktree setup failed: ${result.reason}` },
+    ];
   }
   if (effect.kind === "verify") {
-    return [{ kind: "block", sliceId: effect.sliceId, reason: `Verify could not run: ${result.reason}` }];
+    return [
+      { kind: "escalate", sliceId, trigger: "setup", reason: `Verify could not run: ${result.reason}` },
+    ];
   }
   return [];
 }

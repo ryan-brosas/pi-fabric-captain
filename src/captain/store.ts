@@ -5,6 +5,7 @@ import { SPAWN_FENCE_FILE } from "../herdr/spawn-fence.js";
 import { DEFAULT_CAPS, startRefusal } from "./caps.js";
 import { LENSES, MAX_NAT } from "./kernel.js";
 import { findScopeConflicts } from "./scope.js";
+import { FailureTable } from "./store-failures.js";
 import {
   checkBaseBranch,
   checkSliceId,
@@ -85,6 +86,8 @@ export class CaptainStore {
   readonly dbPath: string;
   private readonly db: DatabaseSync;
   private readonly workers: WorkerTable;
+  /** Retry, split, escalate and judge runs. Wrap writes in `transaction`, then `writeSnapshot`. */
+  readonly failures: FailureTable;
 
   constructor(repoRoot: string, dbFileName = "captain.sqlite") {
     this.repoRoot = path.resolve(repoRoot);
@@ -103,6 +106,11 @@ export class CaptainStore {
       throw err;
     }
     this.workers = new WorkerTable(
+      this.db,
+      (slug, kind, payload, sliceId) => this.recordEvent(slug, kind, payload, sliceId),
+      wholeNumber,
+    );
+    this.failures = new FailureTable(
       this.db,
       (slug, kind, payload, sliceId) => this.recordEvent(slug, kind, payload, sliceId),
       wholeNumber,
