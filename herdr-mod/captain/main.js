@@ -190,7 +190,11 @@ export default class CaptainPanel extends View {
             .border_1()
             .border_color(border)
             .children([
-              div().text_xs().font_semibold().text_color(fg).child(`${d.id ?? ""} ${d.title}`),
+              div()
+                .text_xs()
+                .font_semibold()
+                .text_color(fg)
+                .child(`${d.id ?? ""} ${d.title}`),
               div().text_xs().text_color(muted).child(d.summary),
               Array.isArray(d.options) && d.options.length > 0
                 ? div()

@@ -4,8 +4,8 @@ import path from "node:path";
 import { buildHerdrTaskPrompt } from "../../herdr/settlement.js";
 import { integrationHead } from "../git-rebase.js";
 import { integrateSlice, prepareSliceWorktree, verifySlice } from "../git-refinery.js";
-import { LENS_TEMPLATES } from "../risk.js";
 import type { Notifier } from "../notify.js";
+import { LENS_TEMPLATES } from "../risk.js";
 import type { CaptainStore } from "../store.js";
 import type { MissionRecord, Role, SliceRecord } from "../types.js";
 import { applyAnswers, notifyCards, reconcileCards } from "./cards.js";
@@ -459,7 +459,9 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
     }
     elsewhereMs += performance.now() - notifyAt;
   }
-  const progressed = applied.some((a) => a.result.ok && a.effect.kind !== "meter" && a.effect.kind !== "notify");
+  const progressed = applied.some(
+    (a) => a.result.ok && a.effect.kind !== "meter" && a.effect.kind !== "notify",
+  );
   const live = store.listUnsettledWorkers(slug).length;
   const total = performance.now() - startedAt;
   return {

@@ -129,7 +129,9 @@ function preflight(root: string, mission: MissionRecord, slices: SliceRecord[], 
   }
   // Notify tools join the PATH (after the pinned tools) so a card's notification resolves in the unit; a
   // copy inside the repo is left out rather than refused, since the notifier falls back without it.
-  const notify = notifyPins(deps.searchPath).filter((p) => checkUnitCode(root, [{ label: p.name, path: p.path }]).length === 0);
+  const notify = notifyPins(deps.searchPath).filter(
+    (p) => checkUnitCode(root, [{ label: p.name, path: p.path }]).length === 0,
+  );
   const env: UnitEnv = {
     workingDirectory: release.dir,
     envFile: deps.paths.envFile,

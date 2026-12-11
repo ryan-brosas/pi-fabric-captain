@@ -29,7 +29,9 @@ function applyOne(store: CaptainStore, card: DecisionCard, at: number): string {
     }
     case "pause": {
       if (answer.option === "end") {
-        return store.meter.end(slug, by, at) ? `mission ${slug} ended early; its branches stay` : `mission ${slug} already finished`;
+        return store.meter.end(slug, by, at)
+          ? `mission ${slug} ended early; its branches stay`
+          : `mission ${slug} already finished`;
       }
       let did = "";
       if (answer.option === "raise-caps") {
@@ -86,7 +88,10 @@ export function reconcileCards(store: CaptainStore, slug: string, at: number): v
     for (const s of slices) {
       if (!BLOCKED.has(s.status) || store.cards.forSlice(slug, s.id)) continue;
       const e = last.get(s.id);
-      const block = { trigger: e?.trigger ?? ("unknown" as const), reason: s.lastError ?? e?.reason ?? "no reason recorded" };
+      const block = {
+        trigger: e?.trigger ?? ("unknown" as const),
+        reason: s.lastError ?? e?.reason ?? "no reason recorded",
+      };
       store.cards.openForSlice(slug, s.id, block, at);
       n += 1;
     }
@@ -94,7 +99,8 @@ export function reconcileCards(store: CaptainStore, slug: string, at: number): v
     for (const c of store.cards.open(slug)) {
       if (c.kind === "slice" || c.kind === "law-edit") {
         const now = c.sliceId ? status.get(c.sliceId) : undefined;
-        if (now === undefined || !BLOCKED.has(now)) n += store.cards.cancel(slug, c.id, `slice is now ${now ?? "gone"}`, at) ? 1 : 0;
+        if (now === undefined || !BLOCKED.has(now))
+          n += store.cards.cancel(slug, c.id, `slice is now ${now ?? "gone"}`, at) ? 1 : 0;
       }
     }
     const mission = store.getMission(slug);
@@ -116,7 +122,12 @@ export function reconcileCards(store: CaptainStore, slug: string, at: number): v
  * records `card.notified` or `card.notify_failed`. A failing, missing or timed-out command never stops
  * the step, and a notification never answers a card.
  */
-export async function notifyCards(store: CaptainStore, slug: string, notify: Notifier, now: () => number): Promise<AppliedEffect[]> {
+export async function notifyCards(
+  store: CaptainStore,
+  slug: string,
+  notify: Notifier,
+  now: () => number,
+): Promise<AppliedEffect[]> {
   const mission = store.getMission(slug);
   if (!mission) return [];
   const applied: AppliedEffect[] = [];
@@ -129,12 +140,23 @@ export async function notifyCards(store: CaptainStore, slug: string, notify: Not
     }
     store.transaction(() => {
       store.cards.markNotified(slug, card.id, now());
-      store.cards.event(slug, outcome.ok ? "card.notified" : "card.notify_failed", { id: card.id, ...outcome }, card.sliceId);
+      store.cards.event(
+        slug,
+        outcome.ok ? "card.notified" : "card.notify_failed",
+        { id: card.id, ...outcome },
+        card.sliceId,
+      );
     });
-    const effect = { kind: "notify" as const, cardId: card.id, ...(card.sliceId ? { sliceId: card.sliceId } : {}) };
+    const effect = {
+      kind: "notify" as const,
+      cardId: card.id,
+      ...(card.sliceId ? { sliceId: card.sliceId } : {}),
+    };
     applied.push({
       effect,
-      result: outcome.ok ? { ok: true, command: outcome.command } : { ok: false, reason: outcome.reason ?? "failed", command: outcome.command },
+      result: outcome.ok
+        ? { ok: true, command: outcome.command }
+        : { ok: false, reason: outcome.reason ?? "failed", command: outcome.command },
     });
   }
   return applied;

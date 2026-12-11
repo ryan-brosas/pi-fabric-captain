@@ -1,7 +1,7 @@
+import type { Wake, WakeResult } from "./service/wake.js";
 import type { CaptainStore } from "./store.js";
 import { type CapsChange, changedCaps } from "./store-meter.js";
 import type { CardValues, CardVia, DecisionCard } from "./types.js";
-import type { Wake, WakeResult } from "./service/wake.js";
 
 /** New caps as an answer gives them: tokens, worker-minutes, dollars. */
 export interface AnswerValues {
@@ -65,7 +65,8 @@ export function answerCard(store: CaptainStore, input: AnswerInput, wake?: Wake)
   const values = input.values ?? {};
   const given = VALUE_NAMES.filter((n) => values[n] !== undefined);
   const refused = given.filter((n) => !(option.takes ?? []).includes(n));
-  if (refused.length > 0) return { ok: false, reason: `Option ${option.id} takes no ${refused.join(", ")}`, card };
+  if (refused.length > 0)
+    return { ok: false, reason: `Option ${option.id} takes no ${refused.join(", ")}`, card };
   let change: CardValues = {};
   if (option.id === "raise-caps") {
     const c = capsChange(store, slug, values);
@@ -82,7 +83,11 @@ export function answerCard(store: CaptainStore, input: AnswerInput, wake?: Wake)
     try {
       woke = wake(store.repoRoot, slug);
     } catch (err) {
-      woke = { woke: false, unit: null, reason: `wake failed: ${err instanceof Error ? err.message : String(err)}` };
+      woke = {
+        woke: false,
+        unit: null,
+        reason: `wake failed: ${err instanceof Error ? err.message : String(err)}`,
+      };
     }
   }
   const message = `answered ${cardId} with ${option.id}; the Captain service applies it at its next step${woke ? ` (${woke.reason})` : ""}`;

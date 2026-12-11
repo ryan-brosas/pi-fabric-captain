@@ -145,7 +145,8 @@ export function pauseFromPi(store: CaptainStore, slug: string, by: string, reaso
 }
 
 /** The wake Pi uses: `systemctl --user start` with start's own runner and paths, so tests stub both. */
-export const wakeFor = (start?: Partial<StartDeps>): Wake => systemdWake({ run: start?.run, paths: start?.paths });
+export const wakeFor = (start?: Partial<StartDeps>): Wake =>
+  systemdWake({ run: start?.run, paths: start?.paths });
 
 /** Resumes a paused mission for Pi, then wakes its service, which exits while paused (exit 3). */
 export function resumeFromPi(
@@ -165,7 +166,11 @@ export function resumeFromPi(
     try {
       woke = wake(store.repoRoot, slug);
     } catch (err) {
-      woke = { woke: false, unit: null, reason: `wake failed: ${err instanceof Error ? err.message : String(err)}` };
+      woke = {
+        woke: false,
+        unit: null,
+        reason: `wake failed: ${err instanceof Error ? err.message : String(err)}`,
+      };
     }
   }
   const message = resumed
@@ -253,7 +258,13 @@ export async function invokeControl(
     if (actionName === "card_answer") {
       const n = (v: unknown) => (typeof v === "number" ? v : undefined);
       const values = { tokens: n(args.tokenCap), minutes: n(args.minuteCap), dollars: n(args.dollarCap) };
-      const input = { slug, cardId: text(args.cardId, ""), option: text(args.option, ""), values, answeredBy: by };
+      const input = {
+        slug,
+        cardId: text(args.cardId, ""),
+        option: text(args.option, ""),
+        values,
+        answeredBy: by,
+      };
       return answerCard(store, { ...input, via: "pi" }, wake);
     }
     if (actionName === "set_caps") {

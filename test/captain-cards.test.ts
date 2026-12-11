@@ -46,7 +46,12 @@ describe("blocked slice cards", () => {
       expect(blocked?.status).toBe("blocked");
       expect(blocked?.retryCount).toBe(2);
       const card = only(store);
-      expect(card).toMatchObject({ kind: "slice", sliceId: "a", status: "open", title: "Slice a is blocked" });
+      expect(card).toMatchObject({
+        kind: "slice",
+        sliceId: "a",
+        status: "open",
+        title: "Slice a is blocked",
+      });
       expect(card.options.map((o) => o.id)).toEqual(["retry", "drop"]);
       expect(card.summary).toContain("It failed and the retry limit or the judge sent it to you.");
       expect(card.summary).toContain("Attempts: 3 builder run(s), 2 retry(ies).");
@@ -67,7 +72,10 @@ describe("blocked slice cards", () => {
       expect(openCards(store)).toHaveLength(0);
 
       const first = await runStep(store, "m", { host, ...fast });
-      expect(first.applied[0]).toMatchObject({ effect: { kind: "applyAnswer", cardId: card.id, option: "retry" }, result: { ok: true } });
+      expect(first.applied[0]).toMatchObject({
+        effect: { kind: "applyAnswer", cardId: card.id, option: "retry" },
+        result: { ok: true },
+      });
       expect(store.getSlice("m", "a")).toMatchObject({ retryCount: 0 });
       expect(store.cards.get("m", card.id)?.result).toBe("slice a back to pending, retries reset");
       plans.a.builder = "completed" as "failed";
@@ -90,7 +98,10 @@ describe("blocked slice cards", () => {
       expect(store.getSlice("m", "b")?.status).toBe("pending");
       expect(answer(store, card.id, "drop").ok).toBe(true);
       await run(store, host);
-      expect(store.getSlice("m", "a")).toMatchObject({ status: "dropped", lastError: "Dropped by tester (card c1 via cli)" });
+      expect(store.getSlice("m", "a")).toMatchObject({
+        status: "dropped",
+        lastError: "Dropped by tester (card c1 via cli)",
+      });
       expect(store.getSlice("m", "b")?.status).toBe("blocked");
       const dep = only(store);
       expect(dep).toMatchObject({ sliceId: "b", kind: "slice" });
@@ -112,7 +123,10 @@ describe("blocked slice cards", () => {
       await run(store, new FakeHost({ a: { builder: "blocked" } }));
       const card = only(store);
       const wrong = answer(store, card.id, "approve");
-      expect(wrong).toMatchObject({ ok: false, reason: `Card ${card.id} has no option approve; its options: retry, drop` });
+      expect(wrong).toMatchObject({
+        ok: false,
+        reason: `Card ${card.id} has no option approve; its options: retry, drop`,
+      });
       const values = answer(store, card.id, "retry", { tokens: 5 });
       expect(values).toMatchObject({ ok: false, reason: "Option retry takes no tokens" });
       expect(answer(store, "c99", "retry")).toMatchObject({ ok: false, reason: "No card c99 in mission m" });
@@ -126,7 +140,11 @@ describe("blocked slice cards", () => {
       const second = answer(store, card.id, "retry", {}, wake);
       expect(second).toMatchObject({ ok: false, reason: `Card ${card.id} is answered, not open` });
       expect(wakes).toBe(1);
-      expect(store.cards.get("m", card.id)?.answer).toMatchObject({ option: "drop", answeredBy: "tester", via: "cli" });
+      expect(store.cards.get("m", card.id)?.answer).toMatchObject({
+        option: "drop",
+        answeredBy: "tester",
+        via: "cli",
+      });
     }),
   );
 
@@ -169,7 +187,11 @@ describe("law-edit cards", () => {
       const slice = store.getSlice("m", "a");
       expect(slice?.status).toBe("blocked");
       const card = only(store);
-      expect(card).toMatchObject({ kind: "law-edit", title: "Slice a edits law files", patchId: slice?.verifyReceipt?.patchId });
+      expect(card).toMatchObject({
+        kind: "law-edit",
+        title: "Slice a edits law files",
+        patchId: slice?.verifyReceipt?.patchId,
+      });
       expect(card.changesSummary).toBe("Law files: laws/x.laws.ts");
       expect(card.options.map((o) => o.id)).toEqual(["approve", "drop"]);
       expect(store.cards.lawEditApproved("m", "a", card.patchId as string)).toBe(false);
@@ -190,9 +212,14 @@ describe("law-edit cards", () => {
       await run(store, host);
       const card = only(store);
       expect(answer(store, card.id, "approve").ok).toBe(true);
-      sql(store, "UPDATE slices SET verify_receipt = json_set(verify_receipt, '$.patchId', 'moved') WHERE id = 'a'");
+      sql(
+        store,
+        "UPDATE slices SET verify_receipt = json_set(verify_receipt, '$.patchId', 'moved') WHERE id = 'a'",
+      );
       await runStep(store, "m", { host, ...fast });
-      expect(store.cards.get("m", card.id)?.result).toBe(`slice a's change is no longer patch-id ${card.patchId}; nothing approved`);
+      expect(store.cards.get("m", card.id)?.result).toBe(
+        `slice a's change is no longer patch-id ${card.patchId}; nothing approved`,
+      );
       expect(store.getSlice("m", "a")?.status).toBe("blocked");
       expect(only(store)).toMatchObject({ kind: "law-edit", patchId: "moved" });
     }),
@@ -217,13 +244,19 @@ describe("pause cards", () => {
       const card = only(store);
       expect(card).toMatchObject({ kind: "pause", title: "Mission m paused: Cap reached: minutes 2/1" });
       expect(card.options.map((o) => o.id)).toEqual(["raise-caps", "resume", "end"]);
-      expect(answer(store, card.id, "raise-caps")).toMatchObject({ ok: false, reason: "raise-caps needs --tokens, --minutes or --dollars" });
+      expect(answer(store, card.id, "raise-caps")).toMatchObject({
+        ok: false,
+        reason: "raise-caps needs --tokens, --minutes or --dollars",
+      });
       expect(answer(store, card.id, "raise-caps", { minutes: 0 })).toMatchObject({
         ok: false,
         reason: "caps.minutes must stay set to a whole number of at least 1, got 0",
       });
       expect(answer(store, card.id, "raise-caps", { minutes: 1.5 }).ok).toBe(false);
-      expect(answer(store, card.id, "resume", { minutes: 5 })).toMatchObject({ ok: false, reason: "Option resume takes no minutes" });
+      expect(answer(store, card.id, "resume", { minutes: 5 })).toMatchObject({
+        ok: false,
+        reason: "Option resume takes no minutes",
+      });
       expect(answer(store, card.id, "raise-caps", { minutes: 100, dollars: 2.5 }).ok).toBe(true);
       await run(store, host);
       expect(store.getMission("m")?.caps).toMatchObject({ minutes: 100, dollarCents: 250, tokens: 1000 });
@@ -253,7 +286,10 @@ describe("pause cards", () => {
       expect(store.getSlice("m", "a")?.status).toBe("pending");
       expect(host.started).toHaveLength(0);
       const { execFileSync } = await import("node:child_process");
-      const branches = execFileSync("git", ["branch", "--list", "captain/m/*"], { cwd: repo, encoding: "utf8" });
+      const branches = execFileSync("git", ["branch", "--list", "captain/m/*"], {
+        cwd: repo,
+        encoding: "utf8",
+      });
       expect(branches).toContain("captain/m/integration");
     }),
   );
@@ -267,13 +303,16 @@ describe("pause cards", () => {
       const card = only(store);
       store.meter.setCaps("m", { minutes: 100 }, "tester", Date.now());
       const woke: string[] = [];
-      const r = resumeFromPi(store, "m", "pi session", "by hand", (root, slug) => {
+      const r = resumeFromPi(store, "m", "pi session", "by hand", (_root, slug) => {
         woke.push(slug);
         return { woke: true, unit: "u", reason: "started u" };
       });
       expect(r.message).toContain("Service: started u.");
       expect(woke).toEqual(["m"]);
-      expect(store.cards.get("m", card.id)).toMatchObject({ status: "cancelled", result: "resumed by pi session" });
+      expect(store.cards.get("m", card.id)).toMatchObject({
+        status: "cancelled",
+        result: "resumed by pi session",
+      });
       expect(store.meter.pause("m", "pi", "Paused from Pi", Date.now(), "pi session")).toBe(true);
       await runStep(store, "m", { host, ...fast });
       expect(openCards(store)).toHaveLength(0);

@@ -5,7 +5,7 @@ import { SPAWN_FENCE_FILE } from "../herdr/spawn-fence.js";
 import { resolveCaps, startRefusal, wholeNumber } from "./caps.js";
 import { LENSES } from "./kernel.js";
 import { doneSliceIds, findScopeConflicts } from "./scope.js";
-import { CardTable } from "./store-cards.js";
+import { CardTable, type NoteInput } from "./store-cards.js";
 import { FailureTable } from "./store-failures.js";
 import { MeterTable } from "./store-meter.js";
 import { type RebaseEnd, RebaseTable } from "./store-rebases.js";
@@ -599,32 +599,9 @@ export class CaptainStore {
     return { ok: true };
   }
 
-  /**
-   * Opens a `note` card from Pi (`captain.decision_record`), or updates the text of an open note. Notes are
-   * information only: the service's own cards are opened and closed by the service and answered with
-   * `answerCard`, never written here.
-   */
-  recordNote(
-    note: Pick<DecisionCard, "missionSlug" | "id" | "title" | "summary"> &
-      Partial<Pick<DecisionCard, "sliceId" | "changesSummary" | "checksSummary" | "proofPaths" | "terminalAddress" | "fabricDecisionId">>,
-    cancel = false,
-  ): DecisionCard {
-    const at = Date.now();
-    const card = this.transaction(() => {
-      const existing = this.cards.get(note.missionSlug, note.id);
-      if (existing && existing.kind !== "note") {
-        throw new Error(`Card ${note.id} is a ${existing.kind} card from the Captain service; answer it with captain.card_answer`);
-      }
-      if (!existing) return this.cards.insert({ ...note, kind: "note" }, at);
-      if (cancel) this.cards.cancel(note.missionSlug, note.id, "cancelled from Pi", at);
-      else
-        this.db
-          .prepare(
-            "UPDATE decisions SET title = ?, summary = ?, updated_at = ? WHERE mission_slug = ? AND id = ? AND status = 'open'",
-          )
-          .run(note.title, note.summary, at, note.missionSlug, note.id);
-      return this.cards.get(note.missionSlug, note.id) as DecisionCard;
-    });
+  /** Opens or updates a `note` card from Pi (`captain.decision_record`); see `CardTable.note`. */
+  recordNote(note: NoteInput, cancel = false): DecisionCard {
+    const card = this.transaction(() => this.cards.note(note, cancel, Date.now()));
     this.writeSnapshot(note.missionSlug);
     return card;
   }

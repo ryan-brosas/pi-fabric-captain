@@ -50,8 +50,12 @@ function openStore(repo: string, io: CardsIo): CaptainStore | null {
 function cardLines(c: DecisionCard): string[] {
   const where = c.sliceId ? ` slice ${c.sliceId}` : "";
   const lines = [`${c.missionSlug} ${c.id} [${c.kind}, ${c.status}]${where}: ${c.title}`, `  ${c.summary}`];
-  if (c.status === "open") lines.push(`  options: ${c.options.map((o) => `${o.id} (${o.label})`).join("; ")}`);
-  if (c.answer) lines.push(`  answered ${c.answer.option} by ${c.answer.answeredBy} via ${c.answer.via}${c.result ? `: ${c.result}` : ""}`);
+  if (c.status === "open")
+    lines.push(`  options: ${c.options.map((o) => `${o.id} (${o.label})`).join("; ")}`);
+  if (c.answer)
+    lines.push(
+      `  answered ${c.answer.option} by ${c.answer.answeredBy} via ${c.answer.via}${c.result ? `: ${c.result}` : ""}`,
+    );
   return lines;
 }
 

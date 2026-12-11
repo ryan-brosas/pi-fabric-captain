@@ -20,8 +20,7 @@ import type { AppliedEffect, WorkerHost } from "./captain/step/types.js";
 import { CaptainStore } from "./captain/store.js";
 import { CliHerdrClient } from "./herdr/hc-client.js";
 
-const USAGE =
-  `usage: pi-fabric-captain run [--env-file <path>] <repo> <slug> [--interval <seconds>]\n       pi-fabric-captain start <repo> <slug> [--yes]\n${CARDS_USAGE}`;
+const USAGE = `usage: pi-fabric-captain run [--env-file <path>] <repo> <slug> [--interval <seconds>]\n       pi-fabric-captain start <repo> <slug> [--yes]\n${CARDS_USAGE}`;
 
 export interface CliDeps {
   /** Default: `hc` through `CliHerdrClient`. */

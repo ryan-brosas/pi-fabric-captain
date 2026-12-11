@@ -42,6 +42,15 @@ export interface SliceBlock {
   reason: string;
 }
 
+/** What `captain.decision_record` gives for a note card. */
+export type NoteInput = Pick<DecisionCard, "missionSlug" | "id" | "title" | "summary"> &
+  Partial<
+    Pick<
+      DecisionCard,
+      "sliceId" | "changesSummary" | "checksSummary" | "proofPaths" | "terminalAddress" | "fabricDecisionId"
+    >
+  >;
+
 /** Who answers which card how; `values` are checked by the caller against the option. */
 export type AnswerWrite = Omit<CardAnswer, "at">;
 
@@ -131,7 +140,10 @@ export class CardTable {
   }
 
   /** Inserts a card with the next id. Fields the caller leaves out get their empty values. */
-  insert(card: Pick<DecisionCard, "missionSlug" | "kind" | "title" | "summary"> & Partial<DecisionCard>, at: number) {
+  insert(
+    card: Pick<DecisionCard, "missionSlug" | "kind" | "title" | "summary"> & Partial<DecisionCard>,
+    at: number,
+  ) {
     const id = card.id ?? this.nextId(card.missionSlug);
     this.db
       .prepare(
@@ -157,7 +169,12 @@ export class CardTable {
         at,
         at,
       );
-    this.recordEvent(card.missionSlug, "card.opened", { id, kind: card.kind, title: card.title }, card.sliceId);
+    this.recordEvent(
+      card.missionSlug,
+      "card.opened",
+      { id, kind: card.kind, title: card.title },
+      card.sliceId,
+    );
     return this.get(card.missionSlug, id) as DecisionCard;
   }
 
@@ -168,9 +185,9 @@ export class CardTable {
   openForSlice(slug: string, sliceId: string, block: SliceBlock, at: number): DecisionCard | null {
     const existing = this.forSlice(slug, sliceId);
     if (existing) return existing;
-    const row = this.db.prepare("SELECT * FROM slices WHERE mission_slug = ? AND id = ?").get(slug, sliceId) as
-      | Record<string, unknown>
-      | undefined;
+    const row = this.db
+      .prepare("SELECT * FROM slices WHERE mission_slug = ? AND id = ?")
+      .get(slug, sliceId) as Record<string, unknown> | undefined;
     if (!row) return null;
     const slice = rowToSlice(row);
     const law = block.trigger === "law-edit";
@@ -181,7 +198,9 @@ export class CardTable {
     const summary = [
       `${WHY[block.trigger]}.`,
       law ? "" : `Why: ${block.reason}.`,
-      law ? `Approve covers only patch-id ${receipt?.patchId ?? "(none)"}; a later change needs a new card.` : "",
+      law
+        ? `Approve covers only patch-id ${receipt?.patchId ?? "(none)"}; a later change needs a new card.`
+        : "",
       this.facts(slug, slice),
     ]
       .filter(Boolean)
@@ -225,7 +244,9 @@ export class CardTable {
   /** Attempts, spend and the terminal of a slice, for a card's summary. */
   private facts(slug: string, slice: SliceRecord): string {
     const { n: runs } = this.db
-      .prepare("SELECT count(*) AS n FROM workers WHERE mission_slug = ? AND slice_id = ? AND role = 'builder'")
+      .prepare(
+        "SELECT count(*) AS n FROM workers WHERE mission_slug = ? AND slice_id = ? AND role = 'builder'",
+      )
       .get(slug, slice.id) as { n: number };
     const w = this.db
       .prepare(
@@ -298,6 +319,28 @@ export class CardTable {
       )
       .run(at, result, at, slug, id);
     this.recordEvent(slug, "card.applied", { id, result });
+  }
+
+  /**
+   * Opens a `note` card from Pi, updates an open note's text, or cancels it. Notes are information only:
+   * the service's own cards are opened and closed by the service and answered with `answerCard`.
+   */
+  note(note: NoteInput, cancel: boolean, at: number): DecisionCard {
+    const existing = this.get(note.missionSlug, note.id);
+    if (existing && existing.kind !== "note") {
+      throw new Error(
+        `Card ${note.id} is a ${existing.kind} card from the Captain service; answer it with captain.card_answer`,
+      );
+    }
+    if (!existing) return this.insert({ ...note, kind: "note" }, at);
+    if (cancel) this.cancel(note.missionSlug, note.id, "cancelled from Pi", at);
+    else
+      this.db
+        .prepare(
+          "UPDATE decisions SET title = ?, summary = ?, updated_at = ? WHERE mission_slug = ? AND id = ? AND status = 'open'",
+        )
+        .run(note.title, note.summary, at, note.missionSlug, note.id);
+    return this.get(note.missionSlug, note.id) as DecisionCard;
   }
 
   /** Records a card event (notify results). */

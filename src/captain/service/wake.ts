@@ -39,14 +39,23 @@ export function systemdWake(deps: WakeDeps = {}): Wake {
     const name = unitName(root, run);
     const file = path.join(paths.unitDir, name);
     if (!fs.existsSync(file)) {
-      return { woke: false, unit: null, reason: `no Captain unit installed for ${root}; start it with pi-fabric-captain start ${root} ${slug}` };
+      return {
+        woke: false,
+        unit: null,
+        reason: `no Captain unit installed for ${root}; start it with pi-fabric-captain start ${root} ${slug}`,
+      };
     }
     const drives = unitSlug(fs.readFileSync(file, "utf8"));
     if (drives !== slug) {
-      return { woke: false, unit: name, reason: `${name} drives mission ${drives ?? "(unknown)"}, not ${slug}; not started` };
+      return {
+        woke: false,
+        unit: name,
+        reason: `${name} drives mission ${drives ?? "(unknown)"}, not ${slug}; not started`,
+      };
     }
     const r = run("systemctl", ["--user", "start", name], { timeoutMs: 30_000 });
-    if (r.status !== 0) return { woke: false, unit: name, reason: `systemctl --user start ${name} failed: ${firstLine(r)}` };
+    if (r.status !== 0)
+      return { woke: false, unit: name, reason: `systemctl --user start ${name} failed: ${firstLine(r)}` };
     return { woke: true, unit: name, reason: `started ${name} (a no-op if it was running)` };
   };
 }

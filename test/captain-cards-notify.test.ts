@@ -27,17 +27,27 @@ function tool(dir: string, name: string, body: string): string {
 
 /** A fake that writes each of its arguments on its own line to `log`. */
 const recorder = (dir: string, name: string, log: string) =>
-  tool(dir, name, `for a in "$@"; do printf '%s\\n' "$a"; done >> '${log}'; printf -- '--end--\\n' >> '${log}'`);
+  tool(
+    dir,
+    name,
+    `for a in "$@"; do printf '%s\\n' "$a"; done >> '${log}'; printf -- '--end--\\n' >> '${log}'`,
+  );
 
 const calls = (log: string): string[][] =>
   fs.existsSync(log)
-    ? fs.readFileSync(log, "utf8").split("--end--\n").filter(Boolean).map((c) => c.trimEnd().split("\n"))
+    ? fs
+        .readFileSync(log, "utf8")
+        .split("--end--\n")
+        .filter(Boolean)
+        .map((c) => c.trimEnd().split("\n"))
     : [];
 
 function events(store: CaptainStore, kind: string): Record<string, unknown>[] {
   const db = new DatabaseSync(store.dbPath, { readOnly: true });
   try {
-    const rows = db.prepare("SELECT payload FROM events WHERE kind = ? ORDER BY seq").all(kind) as { payload: string }[];
+    const rows = db.prepare("SELECT payload FROM events WHERE kind = ? ORDER BY seq").all(kind) as {
+      payload: string;
+    }[];
     return rows.map((r) => JSON.parse(r.payload));
   } finally {
     db.close();
@@ -86,12 +96,28 @@ describe("notify command", () => {
     const [argv] = calls(log);
     const body = `Its builder stopped and asked for help.\nCard c1: pi-fabric-captain cards answer /repo m c1 --option retry|drop`;
     const keep = [herdr, "do", "terminal.keep", '{"terminal":"fake:1","place":"right"}'];
-    expect(out.command).toEqual([send, "-u", "critical", "--sticky", TITLE, body, "--action", "Open", open, "--action", "Keep", ...keep]);
+    expect(out.command).toEqual([
+      send,
+      "-u",
+      "critical",
+      "--sticky",
+      TITLE,
+      body,
+      "--action",
+      "Open",
+      open,
+      "--action",
+      "Keep",
+      ...keep,
+    ]);
     expect(argv?.slice(0, 4)).toEqual(["-u", "critical", "--sticky", TITLE]);
     // With no terminal (or no herdr-app), Keep does what Open does.
     const noTerm = await commandNotifier({ env: { PATH: bin } })(card({ terminalAddress: null }), mission);
     expect(noTerm.command.slice(-6)).toEqual(["--action", "Open", open, "--action", "Keep", open]);
-    const unsafe = await commandNotifier({ env: { PATH: bin } })(card({ terminalAddress: "t 1; rm" }), mission);
+    const unsafe = await commandNotifier({ env: { PATH: bin } })(
+      card({ terminalAddress: "t 1; rm" }),
+      mission,
+    );
     expect(unsafe.command.slice(-2)).toEqual(["Keep", open]);
     fs.rmSync(bin, { recursive: true, force: true });
   });
@@ -102,7 +128,15 @@ describe("notify command", () => {
     const ns = recorder(bin, "notify-send", log);
     const fallback = await commandNotifier({ env: { PATH: bin } })(card(), mission);
     expect(fallback.ok).toBe(true);
-    expect(fallback.command.slice(0, 7)).toEqual([ns, "-u", "critical", "-a", "pi-fabric-captain", "--", TITLE]);
+    expect(fallback.command.slice(0, 7)).toEqual([
+      ns,
+      "-u",
+      "critical",
+      "-a",
+      "pi-fabric-captain",
+      "--",
+      TITLE,
+    ]);
     expect(calls(log)).toHaveLength(1);
 
     const empty = tmp("captain-bin-");
@@ -134,10 +168,16 @@ describe("notify command", () => {
     const custom = await commandNotifier({ env: env('["my-notify","--loud"]') })(card(), mission);
     expect(custom).toEqual({ ok: true, command: [mine, "--loud", "c1", TITLE] });
     expect(calls(log)).toEqual([["--loud", "c1", TITLE]]);
-    expect(await commandNotifier({ env: env("off") })(card(), mission)).toMatchObject({ ok: true, command: [] });
+    expect(await commandNotifier({ env: env("off") })(card(), mission)).toMatchObject({
+      ok: true,
+      command: [],
+    });
     expect(calls(log)).toHaveLength(1);
     const bad = await commandNotifier({ env: env("my-notify --loud") })(card(), mission);
-    expect(bad).toMatchObject({ ok: false, reason: expect.stringContaining("must be a JSON list of strings") });
+    expect(bad).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("must be a JSON list of strings"),
+    });
     const gone = await commandNotifier({ env: env('["not-there"]') })(card(), mission);
     expect(gone).toMatchObject({ ok: false, reason: "notify command not-there is not on PATH" });
     fs.rmSync(bin, { recursive: true, force: true });
@@ -166,10 +206,19 @@ describe("notify command", () => {
       store.addSlice({ missionSlug: "m", id: "d", title: "D", scopeGlobs: ["d/**"] });
       const broken = async () => ({ ok: false, command: ["x"], reason: "exit 1" });
       const failing = new FakeHost({ d: { builder: "blocked" } });
-      const steps = await runMission(store, "m", { host: failing, ...fast, notify: broken, wait: async () => {} });
+      const steps = await runMission(store, "m", {
+        host: failing,
+        ...fast,
+        notify: broken,
+        wait: async () => {},
+      });
       const sent = steps.flatMap((s) => s.applied).filter((a) => a.effect.kind === "notify");
-      expect(sent).toEqual([expect.objectContaining({ result: { ok: false, reason: "exit 1", command: ["x"] } })]);
-      expect(events(store, "card.notify_failed")).toEqual([expect.objectContaining({ ok: false, reason: "exit 1" })]);
+      expect(sent).toEqual([
+        expect.objectContaining({ result: { ok: false, reason: "exit 1", command: ["x"] } }),
+      ]);
+      expect(events(store, "card.notify_failed")).toEqual([
+        expect.objectContaining({ ok: false, reason: "exit 1" }),
+      ]);
       expect(store.getSlice("m", "d")?.status).toBe("blocked");
       fs.rmSync(bin, { recursive: true, force: true });
     }),
@@ -181,7 +230,8 @@ describe("wake", () => {
     const calls: string[][] = [];
     const run: CommandRunner = (file, args) => {
       calls.push([file, ...args]);
-      if (file === "systemd-escape") return { status: 0, stdout: "pi-fabric-captain@r.service\n", stderr: "" };
+      if (file === "systemd-escape")
+        return { status: 0, stdout: "pi-fabric-captain@r.service\n", stderr: "" };
       return { status: 0, stdout: "", stderr: "" };
     };
     return { run, calls };
@@ -192,11 +242,24 @@ describe("wake", () => {
     const paths = { unitDir: dir, envFile: path.join(dir, "env"), releasesRoot: dir };
     const f = fakeRun();
     const wake = systemdWake({ run: f.run, paths });
-    expect(wake(dir, "m")).toMatchObject({ woke: false, unit: null, reason: expect.stringContaining("no Captain unit installed") });
-    fs.writeFileSync(path.join(dir, "pi-fabric-captain@r.service"), 'ExecStart="/n" "/cli.js" "run" "/r" "other"\n');
-    expect(wake(dir, "m")).toMatchObject({ woke: false, reason: expect.stringContaining("drives mission other, not m") });
+    expect(wake(dir, "m")).toMatchObject({
+      woke: false,
+      unit: null,
+      reason: expect.stringContaining("no Captain unit installed"),
+    });
+    fs.writeFileSync(
+      path.join(dir, "pi-fabric-captain@r.service"),
+      'ExecStart="/n" "/cli.js" "run" "/r" "other"\n',
+    );
+    expect(wake(dir, "m")).toMatchObject({
+      woke: false,
+      reason: expect.stringContaining("drives mission other, not m"),
+    });
     expect(f.calls.some((c) => c[0] === "systemctl")).toBe(false);
-    fs.writeFileSync(path.join(dir, "pi-fabric-captain@r.service"), 'ExecStart="/n" "/cli.js" "run" "/r" "m"\n');
+    fs.writeFileSync(
+      path.join(dir, "pi-fabric-captain@r.service"),
+      'ExecStart="/n" "/cli.js" "run" "/r" "m"\n',
+    );
     expect(wake(dir, "m")).toMatchObject({ woke: true, unit: "pi-fabric-captain@r.service" });
     expect(f.calls.at(-1)).toEqual(["systemctl", "--user", "start", "pi-fabric-captain@r.service"]);
     fs.rmSync(dir, { recursive: true, force: true });
@@ -207,7 +270,11 @@ describe("answering from the CLI and from Pi", () => {
   const blocked = async (store: CaptainStore) => {
     store.initMission({ slug: "m", goal: "Answer" });
     store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
-    await runMission(store, "m", { host: new FakeHost({ a: { builder: "blocked" } }), ...fast, wait: async () => {} });
+    await runMission(store, "m", {
+      host: new FakeHost({ a: { builder: "blocked" } }),
+      ...fast,
+      wait: async () => {},
+    });
   };
   const wakes: string[] = [];
   const wake = (_root: string, slug: string): WakeResult => {
@@ -227,12 +294,20 @@ describe("answering from the CLI and from Pi", () => {
       expect(await main(["cards", "list", repo, "m", "--json"], io)).toBe(0);
       expect(JSON.parse(out.at(-1) as string)[0]).toMatchObject({ id: "c1", kind: "slice" });
       expect(await main(["cards", "answer", repo, "m", "c1"], io)).toBe(2);
-      expect(await main(["cards", "answer", repo, "m", "c1", "--option", "retry", "--tokens", "x"], io)).toBe(2);
+      expect(await main(["cards", "answer", repo, "m", "c1", "--option", "retry", "--tokens", "x"], io)).toBe(
+        2,
+      );
       expect(await main(["cards", "answer", repo, "m", "c1", "--option", "bogus"], io)).toBe(1);
       expect(err.at(-1)).toContain("has no option bogus");
-      const ok = await main(["cards", "answer", repo, "m", "c1", "--option", "retry", "--answered-by", "ann", "--json"], io);
+      const ok = await main(
+        ["cards", "answer", repo, "m", "c1", "--option", "retry", "--answered-by", "ann", "--json"],
+        io,
+      );
       expect(ok).toBe(0);
-      expect(JSON.parse(out.at(-1) as string)).toMatchObject({ ok: true, card: { answer: { option: "retry", answeredBy: "ann", via: "cli" } } });
+      expect(JSON.parse(out.at(-1) as string)).toMatchObject({
+        ok: true,
+        card: { answer: { option: "retry", answeredBy: "ann", via: "cli" } },
+      });
       expect(wakes).toEqual(["m"]);
       expect(await main(["cards", "answer", repo, "m", "c1", "--option", "drop"], io)).toBe(1);
       expect(err.at(-1)).toBe("answer refused: Card c1 is answered, not open");
@@ -257,17 +332,60 @@ describe("answering from the CLI and from Pi", () => {
       const provider = createCaptainProvider({ wake });
       expect(provider.notPermitted("card_answer")).toBeUndefined();
       expect(await provider.describe("card_answer")).toBeDefined();
-      const r = (await provider.invoke("card_answer", { slug: "m", cardId: "c1", option: "drop" }, context(repo))) as {
+      const r = (await provider.invoke(
+        "card_answer",
+        { slug: "m", cardId: "c1", option: "drop" },
+        context(repo),
+      )) as {
         ok: boolean;
       };
       expect(r.ok).toBe(true);
-      expect(store.cards.get("m", "c1")?.answer).toMatchObject({ option: "drop", answeredBy: "pi session s-9", via: "pi" });
+      expect(store.cards.get("m", "c1")?.answer).toMatchObject({
+        option: "drop",
+        answeredBy: "pi session s-9",
+        via: "pi",
+      });
       expect(wakes).toEqual(["m"]);
       await expect(
-        provider.invoke("decision_record", { slug: "m", id: "c1", title: "x", summary: "y", status: "cancelled" }, context(repo)),
-      ).rejects.toThrow("Card c1 is a slice card from the Captain service; answer it with captain.card_answer");
-      await provider.invoke("decision_record", { slug: "m", id: "n1", title: "Note", summary: "FYI", status: "open" }, context(repo));
-      expect(store.cards.get("m", "n1")).toMatchObject({ kind: "note", status: "open", options: [{ id: "ack" }] });
+        provider.invoke(
+          "decision_record",
+          { slug: "m", id: "c1", title: "x", summary: "y", status: "cancelled" },
+          context(repo),
+        ),
+      ).rejects.toThrow(
+        "Card c1 is a slice card from the Captain service; answer it with captain.card_answer",
+      );
+      await provider.invoke(
+        "decision_record",
+        { slug: "m", id: "n1", title: "Note", summary: "FYI", status: "open" },
+        context(repo),
+      );
+      expect(store.cards.get("m", "n1")).toMatchObject({
+        kind: "note",
+        status: "open",
+        options: [{ id: "ack" }],
+      });
+    }),
+  );
+
+  test(
+    "captain.card_answer goes through the caller guard: refused inside a mission folder or for another repo",
+    withRepo(async (repo, store) => {
+      await blocked(store);
+      wakes.length = 0;
+      const provider = createCaptainProvider({ wake });
+      const args = { slug: "m", cardId: "c1", option: "drop" };
+      const inside = path.join(repo, ".pi", "captains", "m");
+      await expect(provider.invoke("card_answer", args, context(inside))).rejects.toThrow(
+        "Captain controls are refused inside a Captain mission folder",
+      );
+      const other = tmp("captain-other-");
+      await expect(
+        provider.invoke("card_answer", { ...args, repoRoot: other }, context(repo)),
+      ).rejects.toThrow("is not this session's repo");
+      expect(store.cards.get("m", "c1")?.status).toBe("open");
+      expect(wakes).toEqual([]);
+      fs.rmSync(other, { recursive: true, force: true });
     }),
   );
 
@@ -278,11 +396,16 @@ describe("answering from the CLI and from Pi", () => {
       wakes.length = 0;
       const provider = createCaptainProvider({ wake });
       await provider.invoke("pause", { slug: "m" }, context(repo));
-      const r = (await provider.invoke("resume", { slug: "m" }, context(repo))) as { message: string; wake: WakeResult };
+      const r = (await provider.invoke("resume", { slug: "m" }, context(repo))) as {
+        message: string;
+        wake: WakeResult;
+      };
       expect(r.wake).toMatchObject({ woke: true });
       expect(r.message).toContain("Service: started u.");
       expect(wakes).toEqual(["m"]);
-      const again = (await provider.invoke("resume", { slug: "m" }, context(repo))) as { wake: WakeResult | null };
+      const again = (await provider.invoke("resume", { slug: "m" }, context(repo))) as {
+        wake: WakeResult | null;
+      };
       expect(again.wake).toBeNull();
       expect(wakes).toEqual(["m"]);
 
@@ -294,7 +417,11 @@ describe("answering from the CLI and from Pi", () => {
       } as unknown as ExtensionAPI;
       registerCaptainUi(fakePi, undefined, undefined, wake);
       const notes: string[] = [];
-      const ctx = { cwd: repo, hasUI: true, ui: { notify: (t: string) => notes.push(t) } } as unknown as ExtensionCommandContext;
+      const ctx = {
+        cwd: repo,
+        hasUI: true,
+        ui: { notify: (t: string) => notes.push(t) },
+      } as unknown as ExtensionCommandContext;
       await handler?.("pause m", ctx);
       await handler?.("resume m", ctx);
       expect(wakes).toEqual(["m", "m"]);

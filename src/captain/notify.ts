@@ -77,21 +77,29 @@ function cardBody(card: DecisionCard, mission: Pick<MissionRecord, "slug" | "rep
  * is no terminal or no `herdr-app`). Without omarchy: `notify-send -u critical`. Untrusted text (title,
  * body) goes only in the headline and description positions; action words are Captain's own.
  */
-export function defaultArgv(card: DecisionCard, mission: MissionRecord, pathEnv: string | undefined): string[] | string {
+export function defaultArgv(
+  card: DecisionCard,
+  mission: MissionRecord,
+  pathEnv: string | undefined,
+): string[] | string {
   const title = cardTitle(card, mission);
   const body = cardBody(card, mission);
   const omarchy = findOnPath("omarchy-notification-send", pathEnv);
   if (omarchy) {
     const open = findOnPath("omarchy-launch-terminal-herdr", pathEnv);
     const herdr = findOnPath("herdr-app", pathEnv);
-    const terminal = card.terminalAddress && SAFE_ADDRESS.test(card.terminalAddress) ? card.terminalAddress : null;
+    const terminal =
+      card.terminalAddress && SAFE_ADDRESS.test(card.terminalAddress) ? card.terminalAddress : null;
     const keep =
       herdr && terminal
         ? [herdr, "do", "terminal.keep", JSON.stringify({ terminal, place: "right" })]
         : open
           ? [open]
           : null;
-    const actions = [...(open ? ["--action", "Open", open] : []), ...(keep ? ["--action", "Keep", ...keep] : [])];
+    const actions = [
+      ...(open ? ["--action", "Open", open] : []),
+      ...(keep ? ["--action", "Keep", ...keep] : []),
+    ];
     return [omarchy, "-u", "critical", "--sticky", title, body, ...actions];
   }
   const notifySend = findOnPath("notify-send", pathEnv);
@@ -149,7 +157,8 @@ export function commandNotifier(deps: NotifierDeps = {}): Notifier {
   return async (card, mission) => {
     const configured = configuredArgv(env[NOTIFY_ENV]);
     if (configured === "off") return { ok: true, command: [], reason: `${NOTIFY_ENV}=off` };
-    if (configured !== null && !Array.isArray(configured)) return { ok: false, command: [], reason: configured.invalid };
+    if (configured !== null && !Array.isArray(configured))
+      return { ok: false, command: [], reason: configured.invalid };
     let argv: string[];
     if (Array.isArray(configured)) {
       const [name, ...rest] = configured as [string, ...string[]];
@@ -164,7 +173,8 @@ export function commandNotifier(deps: NotifierDeps = {}): Notifier {
     const r = await exec(argv, timeoutMs);
     if (r.timedOut) return { ok: false, command: argv, reason: `timed out after ${timeoutMs} ms` };
     if (r.error) return { ok: false, command: argv, reason: r.error };
-    if (r.code !== 0) return { ok: false, command: argv, reason: `exit ${r.code}${r.stderr ? `: ${r.stderr.trim()}` : ""}` };
+    if (r.code !== 0)
+      return { ok: false, command: argv, reason: `exit ${r.code}${r.stderr ? `: ${r.stderr.trim()}` : ""}` };
     return { ok: true, command: argv };
   };
 }

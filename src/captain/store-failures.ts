@@ -198,7 +198,13 @@ export class FailureTable {
    * count and rebuild count reset, so the normal retry rules apply again; `drop` drops it; `approve` sends
    * a law-edit slice back to completed, where the merge gate reads the approval. Returns what it did.
    */
-  answerSlice(slug: string, id: string, option: "retry" | "drop" | "approve", note: string, at: number): string {
+  answerSlice(
+    slug: string,
+    id: string,
+    option: "retry" | "drop" | "approve",
+    note: string,
+    at: number,
+  ): string {
     const slice = this.slice(slug, id);
     if (!slice) return `slice ${id} is gone; nothing applied`;
     if (slice.status !== "blocked" && slice.status !== "reverted")
@@ -211,15 +217,20 @@ export class FailureTable {
         )
         .run(note, at, slug, id);
       this.db
-        .prepare("UPDATE rebases SET rebuilds = 0, conflict_onto = NULL, updated_at = ? WHERE mission_slug = ? AND slice_id = ?")
+        .prepare(
+          "UPDATE rebases SET rebuilds = 0, conflict_onto = NULL, updated_at = ? WHERE mission_slug = ? AND slice_id = ?",
+        )
         .run(at, slug, id);
       this.recordEvent(slug, "slice.retried", { reason: note, retries: 0, fromCard: true }, id);
       return `slice ${id} back to pending, retries reset`;
     }
-    if (option === "approve" && slice.status !== "blocked") return `slice ${id} is ${slice.status}; nothing approved`;
+    if (option === "approve" && slice.status !== "blocked")
+      return `slice ${id} is ${slice.status}; nothing approved`;
     const next = option === "drop" ? "dropped" : "completed";
     this.db
-      .prepare("UPDATE slices SET status = ?, last_error = ?, updated_at = ? WHERE mission_slug = ? AND id = ?")
+      .prepare(
+        "UPDATE slices SET status = ?, last_error = ?, updated_at = ? WHERE mission_slug = ? AND id = ?",
+      )
       .run(next, option === "drop" ? note : null, at, slug, id);
     this.recordEvent(slug, option === "drop" ? "slice.dropped" : "slice.law_edit_approved", { note }, id);
     return `slice ${id} ${next}`;
