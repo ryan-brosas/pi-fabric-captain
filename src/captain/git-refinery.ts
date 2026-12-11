@@ -334,6 +334,26 @@ function gateReasons(
   return reasons.length > 0 ? reasons : ["Merge gate refused"];
 }
 
+/**
+ * The files a merge of `head` into `branch` would conflict in, or null files when it merges clean.
+ * `git merge-tree --write-tree` writes only objects: no ref, index or worktree changes.
+ */
+export function mergeConflicts(
+  cwd: string,
+  branch: string,
+  head: string,
+): { files: string[] | null; error?: string } {
+  const res = spawnSync(
+    "git",
+    ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", `refs/heads/${branch}`, head],
+    { cwd, encoding: "utf8" },
+  );
+  if (res.status === 0) return { files: null };
+  if (res.status !== 1) return { files: null, error: (res.stderr ?? "").trim() || `exit ${res.status}` };
+  const [, ...names] = (res.stdout ?? "").split("\0");
+  return { files: [...new Set(names.filter(Boolean))] };
+}
+
 export function integrateSlice(
   store: CaptainStore,
   slug: string,
@@ -386,6 +406,16 @@ export function integrateSlice(
     return refuse(
       `Integration worktree has ${checkedOut || "a detached HEAD"} checked out, not ${mission.integrationBranch}`,
     );
+  }
+
+  const probe = mergeConflicts(mission.integrationDir, mission.integrationBranch, liveHead);
+  if (probe.error) return refuse(`Could not test the merge for conflicts: ${probe.error}`);
+  if (probe.files) {
+    const where = probe.files.length > 0 ? probe.files.join(", ") : "(no file named)";
+    return {
+      ...refuse(`Merge conflicts with ${mission.integrationBranch} in ${where}`),
+      conflictFiles: probe.files,
+    };
   }
 
   const mergeRes = tryGit(mission.integrationDir, [

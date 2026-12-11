@@ -40,6 +40,8 @@ export interface Plan {
   verdict?: Verdict;
   /** Builders on this slice run forever. */
   hang?: boolean;
+  /** Replaces a completed builder's default commit. `attempt` counts this slice's builders from 1. */
+  onBuild?: (req: WorkerStartRequest, attempt: number) => void;
 }
 
 /**
@@ -58,6 +60,7 @@ export class FakeHost implements WorkerHost {
   dieAfterStart = false;
   /** Every `stop` throws, as if the terminal could not be reached. */
   refuseStop = false;
+  private readonly builds = new Map<string, number>();
   private readonly runs = new Map<string, { req: WorkerStartRequest; terminal: string; worked: boolean }>();
 
   constructor(private readonly plans: Record<string, Plan> = {}) {}
@@ -123,7 +126,10 @@ export class FakeHost implements WorkerHost {
     if (req.role === "builder") {
       if (plan.hang) return;
       const status = plan.builder ?? "completed";
-      if (status === "completed" && plan.commit !== false) {
+      const attempt = (this.builds.get(req.sliceId) ?? 0) + 1;
+      this.builds.set(req.sliceId, attempt);
+      if (plan.onBuild) plan.onBuild(req, attempt);
+      else if (status === "completed" && plan.commit !== false) {
         commitFile(req.cwd, `${req.sliceId}/file.txt`, `${req.sliceId}\n`);
       }
       report = { status, summary: `${req.sliceId} ${status}` };

@@ -8,6 +8,8 @@ import type { CaptainStore } from "../store.js";
 import type { MissionRecord, Role, SliceRecord } from "../types.js";
 import { decide, followUp } from "./decide.js";
 import { TOKEN_READ_FAILURE_LIMIT } from "./meter.js";
+import { rebuildTask } from "./rebase.js";
+import { applyRebase } from "./rebase-apply.js";
 import { readTokens, type TokenReadError, type TokenSource } from "./tokens.js";
 import type { AppliedEffect, Effect, EffectResult, Snapshot, WorkerHost } from "./types.js";
 
@@ -94,11 +96,13 @@ function workerPrompt(
   role: Role,
   patchId: string | null,
   reportPath: string,
+  resolve: string | null = null,
 ): string {
   if (role === "builder") {
     const task = [
       `Build slice ${slice.id}: ${slice.title}`,
       slice.description,
+      resolve,
       `Scope: ${slice.scopeGlobs.join(", ") || "(none)"}. Commit your work on this worktree's branch.`,
     ]
       .filter(Boolean)
@@ -142,7 +146,14 @@ async function startWorker(
       role,
       template: role === "builder" ? "builder" : LENS_TEMPLATES[role].template,
       cwd: slice.worktreePath,
-      prompt: workerPrompt(mission, slice, role, patchId, reportPath),
+      prompt: workerPrompt(
+        mission,
+        slice,
+        role,
+        patchId,
+        reportPath,
+        role === "builder" ? rebuildTask(mission, store.getRebase(mission.slug, slice.id)) : null,
+      ),
       reportPath,
       labels: { mission: mission.slug, slice: slice.id, role, worker: id },
       readOnly: role !== "builder",
@@ -252,8 +263,16 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
       const r = integrateSlice(store, slug, effect.sliceId, { postMergeCommands: options.postMergeCommands });
       return r.ok
         ? { ok: true, mergeSha: r.mergeSha }
-        : { ok: false, reason: r.reason ?? "Merge refused", reverted: r.reverted };
+        : {
+            ok: false,
+            reason: r.reason ?? "Merge refused",
+            reverted: r.reverted,
+            ...(r.conflictFiles ? { conflictFiles: r.conflictFiles } : {}),
+          };
     }
+    case "rebase":
+    case "rebuild":
+      return applyRebase(store, slug, effect);
     case "block":
       return consume(ctx, effect.workerId, () => {
         const r = store.releaseSlice(slug, effect.sliceId, effect.reason, "blocked");
@@ -307,12 +326,14 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
   let elsewhereMs = performance.now() - observeAt;
   store.meter.tokenErrors(slug, tokens.errors, now());
   const charged = store.meter.charged(slug);
+  const rebases = store.listRebases(slug);
   const snapshot: Snapshot = {
     mission,
     slices,
     workers,
     settled,
     observations,
+    rebases,
     now: now(),
     charged,
     usage: tokens.usage,

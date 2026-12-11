@@ -10,6 +10,7 @@ import type {
   WorkerVerdict,
 } from "../types.js";
 import { meterPhase } from "./meter.js";
+import { rebaseFollowUp, rebasePhase } from "./rebase.js";
 import type { Effect, EffectResult, Snapshot } from "./types.js";
 
 type ReviewFact = Pick<ReviewVerdict, "lens" | "passed" | "patchId" | "findings">;
@@ -55,6 +56,8 @@ interface Step {
   live: WorkerRecord[];
   /** Reviews recorded by this step, by slice id. */
   newReviews: Map<string, ReviewFact[]>;
+  /** Completed slices a crash left mid-rebase: this step rebases them instead of reviewing or merging. */
+  rebasing: Set<string>;
   canStart: boolean;
 }
 
@@ -173,7 +176,7 @@ function buildPhase(st: Step, claimed: Set<string>): void {
 function reviewPhase(st: Step): string[] {
   const ready: string[] = [];
   for (const slice of st.s.slices) {
-    if (slice.status !== "completed") continue;
+    if (slice.status !== "completed" || st.rebasing.has(slice.id)) continue;
     const receipt = slice.verifyReceipt;
     if (!receipt) {
       st.effects.push({ kind: "verify", sliceId: slice.id });
@@ -236,6 +239,7 @@ export function decide(s: Snapshot): Effect[] {
     outcomes: s.settled.flatMap(toOutcome),
     live: [],
     newReviews: new Map(),
+    rebasing: new Set(),
     canStart: false,
   };
   settlePhase(st);
@@ -246,12 +250,15 @@ export function decide(s: Snapshot): Effect[] {
   st.live = gate.live;
   const claimed = claimPhase(st);
   buildPhase(st, claimed);
+  st.rebasing = rebasePhase(s, st.effects);
   mergePhase(st, reviewPhase(st));
   return st.effects;
 }
 
 /** Effects that follow from an applied effect's result: a refused merge, a failed worktree or a verify that can't run blocks. */
 export function followUp(effect: Effect, result: EffectResult): Effect[] {
+  const rebase = rebaseFollowUp(effect, result);
+  if (rebase) return rebase;
   if (result.ok) return [];
   if (effect.kind === "merge") {
     return [{ kind: "block", sliceId: effect.sliceId, reason: `Merge refused: ${result.reason}` }];
