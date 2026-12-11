@@ -4,9 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { clip, gdpFaults, type ProofFault, readGdpReport } from "./gdp-report.js";
 import { type GroupRun, runInGroup } from "./process-group.js";
-export type { ProofFault } from "./gdp-report.js";
 import { gdpWiredTool, repoGdpWired, resolveTools, toolHomeDirs } from "./service/tools.js";
 import type { ProofLens, ProofReceipt, ProofTool } from "./types.js";
+
+export type { ProofFault } from "./gdp-report.js";
 
 /** What `bend <PROOF.bend> --verdict` prints when every proof checks. */
 export const PROOF_PASS = "ALL PROOFS CHECK";

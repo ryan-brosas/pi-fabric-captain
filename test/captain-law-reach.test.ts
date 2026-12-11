@@ -191,7 +191,12 @@ describe("a change to a file gdp-wired reads but takes as no target checks every
     expect(exts).toEqual(expect.arrayContaining(["ts", "tsx", "js", "jsx", "mjs", "cjs"]));
     const names = [
       ...namesIn("cli.js", "const holder = ", "const dir = up", /'([\w-]+\.[\w.]+)'/g),
-      ...namesIn("cli.js", "function targetsOf", "const swiftFiles", /path\.join\(abs, '([\w-]+\.[\w.]+)'\)/g),
+      ...namesIn(
+        "cli.js",
+        "function targetsOf",
+        "const swiftFiles",
+        /path\.join\(abs, '([\w-]+\.[\w.]+)'\)/g,
+      ),
       ...namesIn(
         "cli.js",
         "async function extractWith",

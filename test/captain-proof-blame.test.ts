@@ -31,7 +31,7 @@ const GO = {
 };
 
 /** Verifies one slice that commits `file` over the repo's HEAD, with the real gdp-wired on `path`. */
-async function verifyEdit(repo: string, store: CaptainStore, file: string, body: string, path_ = PATH) {
+async function verifyEdit(store: CaptainStore, file: string, body: string, path_ = PATH) {
   store.initMission({ slug: "m", goal: "Blame" });
   prepareBaseWorktree(store, "m");
   store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["**"] });
@@ -54,7 +54,7 @@ describe("a proof check that already fails at the integration head says so (4.6 
       commitFile(repo, "src/math.ts", WEAK);
       commitFile(repo, "src/law.ts", LAW);
       const base = git(repo, ["rev-parse", "HEAD"]);
-      const r = await verifyEdit(repo, store, "src/other.py", "x = 1\n");
+      const r = await verifyEdit(store, "src/other.py", "x = 1\n");
       expect(r).toMatchObject({ tool: "gdp-wired", passed: false, exitCode: 1 });
       expect(r?.reason).toBe(
         `exited 1: src/law.ts capped: broken; already fails at integration ${base.slice(0, 12)}: not caused by this slice`,
@@ -68,7 +68,7 @@ describe("a proof check that already fails at the integration head says so (4.6 
     withRepo(async (repo, store) => {
       commitFile(repo, "src/math.ts", MATH);
       commitFile(repo, "src/law.ts", LAW);
-      const r = await verifyEdit(repo, store, "src/math.ts", WEAK);
+      const r = await verifyEdit(store, "src/math.ts", WEAK);
       expect(r).toMatchObject({
         tool: "gdp-wired",
         passed: false,
@@ -84,7 +84,7 @@ describe("a proof check that already fails at the integration head says so (4.6 
       expect(Bun.which("go", { PATH: NO_GO })).toBeNull();
       for (const [f, body] of Object.entries(GO)) commitFile(repo, f, body);
       const base = git(repo, ["rev-parse", "HEAD"]);
-      const r = await verifyEdit(repo, store, "go/other.go", "package trail\n", NO_GO);
+      const r = await verifyEdit(store, "go/other.go", "package trail\n", NO_GO);
       expect(r).toMatchObject({ tool: "gdp-wired", passed: false, exitCode: 2 });
       expect(r?.reason).toStartWith("gdp-wired could not run (exited 2): ");
       expect(r?.reason).toContain("go ENOENT");
