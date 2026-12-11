@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { answerCard } from "../src/captain/cards.js";
 import type { CommandRunner } from "../src/captain/service/exec.js";
 import {
   driveRepo,
@@ -193,6 +194,51 @@ describe("Q50: a mission run by hand stays yours until start", () => {
       expect(store.getMission("m")?.status).toBe("paused");
       expect(statuses(store, "m")).toEqual(["in_progress"]);
       expect(serviceDrive(store, "m")).toBe("manual");
+    }),
+    60_000,
+  );
+
+  test(
+    "the unit applies no card answer of a manual mission it watches: the answer waits for the next driver",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const host = new FakeHost({ a: { hang: true } });
+      expect(await manualRun(repo, host)).toBe(RUN_EXIT.error);
+      expect(store.meter.pause("m", "caps", "Cap reached: test", Date.now())).toBe(true);
+      const card = store.cards.forPause("m");
+      if (!card) throw new Error("expected the pause card");
+      const answered = answerCard(store, {
+        slug: "m",
+        cardId: card.id,
+        option: "resume",
+        answeredBy: "me",
+        via: "cli",
+      });
+      expect(answered.ok).toBe(true);
+      let waits = 0;
+      let steps = 0;
+      const kinds: string[] = [];
+      const run = driveRepo(store, {
+        ...fast,
+        host,
+        unit: UNIT,
+        run: quiet,
+        out: () => {},
+        err: () => {},
+        onStep: (r) => {
+          steps += 1;
+          kinds.push(...r.applied.map((a) => a.effect.kind));
+        },
+        wait: async () => {
+          waits += 1;
+          if (waits >= 2) throw new Error("enough");
+        },
+      });
+      await expect(run).rejects.toThrow("enough");
+      expect(kinds).not.toContain("applyAnswer");
+      expect(steps).toBe(2);
+      expect(store.getMission("m")?.status).toBe("paused");
+      expect(store.cards.get("m", card.id)?.appliedAt).toBeNull();
     }),
     60_000,
   );
