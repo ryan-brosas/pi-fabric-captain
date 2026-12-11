@@ -1,5 +1,5 @@
 import { meters, startRefusal } from "../caps.js";
-import { mayStart, mustStop } from "../kernel.js";
+import { type Meter, mayStart, mustStop } from "../kernel.js";
 import type { Spend, WorkerRecord } from "../types.js";
 import type { Effect, Snapshot } from "./types.js";
 
@@ -26,6 +26,19 @@ export interface CapsGate {
 }
 
 /**
+ * The token meter for a start decision when tokens are unknown this step. Fail closed: an unknown spend
+ * counts as spend at the cap, so the kernel's `mayStart` refuses the start; TypeScript decides nothing.
+ * With no token cap, a worker blind past `TOKEN_READ_FAILURE_LIMIT` counts against a cap of 0. Only
+ * starts use it: `mustStop` keeps the real meter, so an unknown read never stops running workers.
+ */
+export const failClosed = (tokens: Meter, blind: boolean): Meter =>
+  tokens !== null
+    ? { ...tokens, spent: Math.max(tokens.spent, tokens.cap) }
+    : blind
+      ? { spent: 0, cap: 0, grace: 0 }
+      : null;
+
+/**
  * Whole worker-seconds from a worker's start to `now`, rounded down. Totals run from `startedAt`, so
  * rounding never adds up across steps: each worker is off by under a second. A worker is recorded once it is
  * about to start, so time spent waiting to start is not counted; a settled worker is metered up to its
@@ -47,7 +60,7 @@ export const secondsRun = (w: Pick<WorkerRecord, "startedAt">, now: number): num
  * happens, so it may pass cap plus grace by at most one observation: what live workers spend
  * between two steps. A worker whose reads fail `TOKEN_READ_FAILURE_LIMIT` times in a row pauses an
  * active mission the same way, and with a token cap any failed read this step blocks starts (fail
- * closed: tokens are unknown).
+ * closed: tokens are unknown). Both go through `kernel.mayStart` on a `failClosed` token meter.
  */
 export function meterPhase(s: Snapshot, live: readonly WorkerRecord[]): CapsGate {
   const effects: Effect[] = [];
@@ -83,17 +96,20 @@ export function meterPhase(s: Snapshot, live: readonly WorkerRecord[]): CapsGate
   const skipped = errors.some((e) => e.error?.startsWith(TOKEN_READ_SKIPPED))
     ? " (its last read is still running)"
     : "";
+  const unknown = readFailed && (failing !== null || s.mission.caps.tokens !== null);
+  const startTokens = unknown ? failClosed(m.tokens, failing !== null) : m.tokens;
+  const mayStartNow = mayStart(startTokens, m.minutes, m.dollars);
   let refusal: string | null = null;
   if (active && !underCaps) {
     refusal = startRefusal({ caps: s.mission.caps, spend }) ?? "Cap reached";
     effects.push({ kind: "pause", cause: "caps", reason: refusal });
-  } else if (active && failing) {
+  } else if (active && !mayStartNow && failing) {
     refusal = `token source ${names} failed ${failing.n} times for worker ${failing.id}${skipped}; caps can't be enforced`;
     effects.push({ kind: "pause", cause: "caps", reason: refusal });
-  } else if (active && readFailed && s.mission.caps.tokens !== null) {
+  } else if (active && !mayStartNow) {
     refusal = `token source ${names} failed this step${skipped}; tokens are unknown, so no worker starts`;
   }
-  const canStart = active && underCaps && refusal === null;
+  const canStart = active && mayStartNow;
   if (!mustStop(m.tokens, m.minutes, m.dollars))
     return { effects, canStart, startRefusal: refusal, live: [...live] };
 

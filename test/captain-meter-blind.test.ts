@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mayStart, mustStop } from "../src/captain/kernel.js";
 import { decide } from "../src/captain/step/decide.js";
-import { meterPhase } from "../src/captain/step/meter.js";
+import { failClosed, meterPhase } from "../src/captain/step/meter.js";
 import { runMission, runStep, type StepResult } from "../src/captain/step/runner.js";
 import { readTokens, type TokenSource } from "../src/captain/step/tokens.js";
 import type { Observation, Snapshot, WorkerHost, WorkerStartRequest } from "../src/captain/step/types.js";
@@ -86,6 +87,26 @@ describe("Captain caps metering, 4.3a follow-up", () => {
     expect(ok).toMatchObject({ canStart: true, startRefusal: null });
     const uncapped = decide(snap(tokenCapped(null), { tokenErrors: [{ source: "ledger" }] }));
     expect(uncapped.map((e) => e.kind)).toEqual(["meter", "claim", "prepare", "startWorker"]);
+  });
+
+  test("S1 (Codex P1): the no-start on an unknown read is kernel.mayStart on a token meter at its cap", () => {
+    const below = { spent: 10, cap: 1_000, grace: 100 };
+    expect(failClosed(below, false)).toEqual({ spent: 1_000, cap: 1_000, grace: 100 });
+    expect(failClosed({ ...below, spent: 1_050 }, false)?.spent).toBe(1_050);
+    expect(failClosed(null, false)).toBeNull();
+    expect(mayStart(failClosed(below, false), null, null)).toBe(false);
+    expect(mayStart(failClosed(null, true), null, null)).toBe(false);
+    expect(mustStop(failClosed(below, false), null, null)).toBe(false);
+    // Same refusal as a read that failed below the cap, and running workers with a terminal keep running.
+    const workers = [worker("wa", "a", "builder", null, { startedAt: 0 })];
+    const s = snap(tokenCapped(1_000), {
+      workers,
+      tokenErrors: [{ source: "ledger", error: "ledger down" }],
+    });
+    const gate = meterPhase(s, s.workers);
+    expect(gate).toMatchObject({ canStart: false, live: workers });
+    expect(gate.startRefusal).toContain("tokens are unknown, so no worker starts");
+    expect(gate.effects.map((e) => e.kind)).toEqual(["meter"]);
   });
 
   test(
