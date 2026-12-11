@@ -193,10 +193,11 @@ function capsChange(args: Record<string, unknown>): CapsChange {
 }
 
 /**
- * The caller guard for every control action: a Captain worker, whose cwd sits at or under a
- * `.herdr-spawn-fence` (slice worktrees sit under `.pi/captains/`), is refused, and so is a repoRoot
- * other than the git toplevel of the caller's cwd, so a worker can't point at the main repo. Returns
- * that toplevel. Defence in depth: a worker running as the same user can still edit the store.
+ * The caller guard for every control action: a session whose cwd sits at or under a `.herdr-spawn-fence`
+ * (a Captain worker's own session; slice worktrees sit under `.pi/captains/`) is refused, and so is a
+ * repoRoot other than the git toplevel of the caller's cwd. Returns that toplevel. It stops a worker's own
+ * session only: a child agent the worker spawns with its cwd in the main repo passes, and so do the CLI
+ * and the store from bash, since they run as the same user.
  */
 export function controlRoot(cwd: string, repoRoot: string | undefined): string {
   try {
