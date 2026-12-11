@@ -37,8 +37,16 @@ export function sliceWorktreePath(mission: MissionRecord, slice: SliceRecord): s
   return slice.worktreePath ?? path.join(mission.driveDir, "worktrees", slice.id);
 }
 
-/** `git` is the pinned git; start never runs a bare `git` from its own PATH. */
-export function inspectWorktree(dir: string, run: CommandRunner, git = "git"): WorktreeInspection {
+/**
+ * `git` is the pinned git; start never runs a bare `git` from its own PATH. With `repoRoot`, a linked
+ * worktree whose gitdir is not under that repo's `<git-common-dir>/worktrees` belongs to another repo: foreign.
+ */
+export function inspectWorktree(
+  dir: string,
+  run: CommandRunner,
+  git = "git",
+  repoRoot?: string,
+): WorktreeInspection {
   if (!fs.existsSync(dir)) return { state: "absent", detail: "no folder" };
   if (!fs.statSync(dir).isDirectory()) return { state: "foreign", detail: "is a file, not a folder" };
   const dotGit = path.join(dir, ".git");
@@ -52,6 +60,17 @@ export function inspectWorktree(dir: string, run: CommandRunner, git = "git"): W
   const link = /^gitdir: (.+)$/m.exec(fs.readFileSync(dotGit, "utf8"));
   if (!link?.[1]) return { state: "half-checkout", detail: ".git does not name a gitdir" };
   const gitdir = path.resolve(dir, link[1].trim());
+  if (repoRoot !== undefined) {
+    const common = run(git, ["-C", repoRoot, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    if (common.status !== 0)
+      return { state: "foreign", detail: `could not read ${repoRoot}'s git dir: ${firstLine(common)}` };
+    const own = path.join(common.stdout.trim(), "worktrees");
+    if (!isBelow(gitdir, own))
+      return {
+        state: "foreign",
+        detail: `it is a worktree of another repo (its gitdir ${gitdir} is not under ${own})`,
+      };
+  }
   if (!fs.existsSync(gitdir)) return { state: "half-checkout", detail: `its gitdir ${gitdir} is gone` };
   const locked = path.join(gitdir, "locked");
   if (fs.existsSync(locked) && fs.readFileSync(locked, "utf8").trim() === "initializing")
@@ -84,7 +103,7 @@ export function planRecovery(
   const refusals: Refusal[] = [];
   for (const slice of slices) {
     const dir = sliceWorktreePath(mission, slice);
-    const seen = inspectWorktree(dir, run, git);
+    const seen = inspectWorktree(dir, run, git, mission.repoRoot);
     const refuse = (why: string) =>
       refusals.push({ rule: "broken-worktree", reason: `slice ${slice.id} worktree ${dir}: ${why}` });
     if (seen.state === "absent" || seen.state === "empty" || seen.state === "healthy") continue;

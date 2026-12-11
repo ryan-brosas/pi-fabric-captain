@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import { runCommand } from "../src/captain/service/exec.js";
-import { applyRecovery } from "../src/captain/service/worktree-recovery.js";
+import { applyRecovery, inspectWorktree } from "../src/captain/service/worktree-recovery.js";
 import { halfMade, harness, plan, refusedWith } from "./service-harness.js";
-import { withRepo } from "./step-fixtures.js";
+import { git, initGitRepo, withRepo } from "./step-fixtures.js";
 
 const driveOf = (repo: string) => path.join(fs.realpathSync(repo), ".pi", "captains", "m");
 
@@ -91,6 +91,40 @@ describe("codex 2: recovery moves stay inside the mission drive", () => {
       } finally {
         fs.rmSync(away, { recursive: true, force: true });
       }
+    }),
+  );
+});
+
+describe("codex 3: a healthy worktree must belong to this repo", () => {
+  test(
+    "a valid linked worktree of another repo is refused as foreign and left in place",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const other = initGitRepo();
+      const h = harness();
+      try {
+        const dir = path.join(driveOf(repo), "worktrees", "a");
+        git(other, ["worktree", "add", "-b", "theirs", dir, "main"]);
+        expect(inspectWorktree(dir, runCommand, "git").state).toBe("healthy");
+        const r = await refusedWith(h, repo, "broken-worktree");
+        expect(r.refusals[0]?.reason).toContain("it is a worktree of another repo");
+        expect(r.refusals[0]?.reason).toContain("move it away by hand");
+        expect(fs.existsSync(path.join(dir, "README.md"))).toBe(true);
+        expect(git(other, ["worktree", "list", "--porcelain"])).toContain(`worktree ${dir}`);
+      } finally {
+        h.cleanup();
+        fs.rmSync(other, { recursive: true, force: true });
+      }
+    }),
+  );
+
+  test(
+    "a worktree of this repo stays healthy",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const dir = path.join(driveOf(repo), "worktrees", "a");
+      git(repo, ["worktree", "add", "-b", "captain/m/slice/a", dir, "main"]);
+      expect(inspectWorktree(dir, runCommand, "git", repo)).toEqual({ state: "healthy", detail: "ok" });
     }),
   );
 });
