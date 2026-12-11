@@ -73,7 +73,8 @@ Build split (child turn cap is 40): **4.1a** step core, store table, runner, tra
 
 ## 4.3 Caps metering and the machine slot pool (AFK)
 
-- [ ] Prereq: settle the deferred question with an isolated test: does `hc run` pass the caller's environment (`PI_CODING_AGENT_SESSION_DIR`) to template terminals? If not, herdr `pi` workers count toward minutes only, and the spec's Deferred note stays
+- [x] Prereq: settle the deferred question with an isolated test: does `hc run` pass the caller's environment (`PI_CODING_AGENT_SESSION_DIR`) to template terminals? If not, herdr `pi` workers count toward minutes only, and the spec's Deferred note stays
+  - Answer (4.3a, 2026-12-11, `hc 0.1.23`): **no**. Scratch `HC_SESSION` and `XDG_*`; `hc server start` with `PROBE=server`, then two `hc run --bg probe` calls with `PROBE=caller1`/`caller2` and their own `PI_CODING_AGENT_SESSION_DIR`. Both template terminals printed `server|<server's session dir>`: a terminal gets the core's environment from `hc server start`, never the caller's. So herdr `pi` workers count toward minutes only, and the spec's Deferred note stays. Script: `/tmp/captain-envprobe.sh`.
 - [ ] Worker-seconds per running worker per step; tokens from Fabric's ledger (judges) and `pi` session logs; `agy` counts 0 tokens
 - [ ] At a cap no new worker starts; running workers stop at cap plus grace (`kernel.mustStop`); mission pauses with a "raise the cap or end the mission" card
 - [ ] Slot pool in `~/.local/state/pi-fabric-captain/slots.sqlite`, default 8; heartbeat leases via `kernel.mayTakeSlot` and `kernel.leaseExpired`; waiting time is not worker-minutes
