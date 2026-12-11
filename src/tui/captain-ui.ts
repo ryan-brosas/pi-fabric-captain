@@ -2,6 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { pauseFromPi, piActor, resumeFromPi } from "../captain/provider-control.js";
+import { startFromPi } from "../captain/service/pi-start.js";
+import type { StartDeps } from "../captain/service/start.js";
 import { CaptainStore } from "../captain/store.js";
 import type { MissionRecord } from "../captain/types.js";
 import { CliHerdrClient } from "../herdr/hc-client.js";
@@ -59,13 +62,57 @@ function formatMissionSummary(repoRoot: string, slug?: string): string {
   }
 }
 
-export function registerCaptainUi(pi: ExtensionAPI, herdrClient = new CliHerdrClient()): void {
+/** `/captain start|pause|resume <slug>`; false when `sub` is none of them or the slug is missing. */
+async function control(
+  sub: string,
+  tokens: string[],
+  ctx: ExtensionCommandContext,
+  startOverrides?: Partial<StartDeps>,
+): Promise<boolean> {
+  const slug = tokens[1];
+  if (!slug || !["start", "pause", "resume"].includes(sub)) return false;
+  if (sub === "start") {
+    const r = await startFromPi({
+      repo: ctx.cwd,
+      slug,
+      yes: tokens.slice(2).includes("--yes"),
+      yesName: "--yes",
+      confirm: ctx.hasUI ? (title, message) => ctx.ui.confirm(title, message) : undefined,
+      overrides: startOverrides,
+    });
+    ctx.ui.notify(r.started ? r.message : [r.message, ...r.output].join("\n"), r.started ? "info" : "error");
+    return true;
+  }
+  if (!fs.existsSync(path.join(ctx.cwd, ".pi", "captains", "captain.sqlite"))) {
+    ctx.ui.notify(`No Captain store in ${ctx.cwd}`, "error");
+    return true;
+  }
+  const store = new CaptainStore(ctx.cwd);
+  try {
+    const reason = tokens.slice(2).join(" ") || "no reason given";
+    const by = piActor(ctx);
+    const r = sub === "pause" ? pauseFromPi(store, slug, by, reason) : resumeFromPi(store, slug, by, reason);
+    ctx.ui.notify(r.message, "info");
+  } catch (e) {
+    ctx.ui.notify(e instanceof Error ? e.message : String(e), "error");
+  } finally {
+    store.close();
+  }
+  return true;
+}
+
+export function registerCaptainUi(
+  pi: ExtensionAPI,
+  herdrClient = new CliHerdrClient(),
+  startOverrides?: Partial<StartDeps>,
+): void {
   pi.registerCommand("captain", {
     description:
-      "Inspect Captain missions, list/init herdr-core templates, or keep/park live Herdr crew terminals.",
+      "Inspect Captain missions, start, pause or resume one (/captain start|pause|resume <slug>), list/init herdr-core templates, or keep/park live Herdr crew terminals.",
     handler: async (rawArgs: string, ctx: ExtensionCommandContext) => {
       const tokens = rawArgs.trim().split(/\s+/).filter(Boolean);
       const sub = tokens[0] ?? "status";
+      if (await control(sub, tokens, ctx, startOverrides)) return;
 
       if (sub === "templates") {
         const dir = resolveHerdrTemplatesDir();

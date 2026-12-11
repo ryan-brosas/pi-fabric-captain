@@ -2,8 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { SPAWN_FENCE_FILE } from "../herdr/spawn-fence.js";
-import { DEFAULT_CAPS, startRefusal } from "./caps.js";
-import { LENSES, MAX_NAT } from "./kernel.js";
+import { resolveCaps, startRefusal, wholeNumber } from "./caps.js";
+import { LENSES } from "./kernel.js";
 import { doneSliceIds, findScopeConflicts } from "./scope.js";
 import { FailureTable } from "./store-failures.js";
 import { MeterTable } from "./store-meter.js";
@@ -45,29 +45,6 @@ export interface InitMissionInput {
   goal: string;
   baseBranch?: string;
   caps?: Partial<Caps>;
-}
-
-function wholeNumber(what: string, n: unknown): number {
-  if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > MAX_NAT) {
-    throw new RangeError(`${what} must be a whole number from 0 to ${MAX_NAT}, got ${String(n)}`);
-  }
-  return n;
-}
-
-function resolveCaps(input: Partial<Caps> = {}): Caps {
-  const caps = { ...DEFAULT_CAPS };
-  for (const key of Object.keys(DEFAULT_CAPS) as (keyof Caps)[]) {
-    const v = input[key];
-    if (v === undefined) continue;
-    if (v === null && (key === "tokens" || key === "minutes" || key === "dollarCents")) caps[key] = null;
-    else (caps as Record<keyof Caps, number | null>)[key] = wholeNumber(`caps.${key}`, v);
-  }
-  try {
-    startRefusal({ caps, spend: { tokens: 0, workerSeconds: 0, dollarCents: 0 } });
-  } catch (err) {
-    throw new RangeError(`caps are too large for the kernel once scaled: ${(err as Error).message}`);
-  }
-  return caps;
 }
 
 export interface AddSliceInput {

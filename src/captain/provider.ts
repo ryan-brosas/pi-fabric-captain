@@ -14,6 +14,8 @@ import {
 } from "../herdr/templates.js";
 import type { HerdrClient } from "../herdr/types.js";
 import { prepareBaseWorktree } from "./git-refinery.js";
+import { CONTROL_DESCRIPTORS, invokeControl, isControlAction } from "./provider-control.js";
+import type { StartDeps } from "./service/start.js";
 import { CaptainStore } from "./store.js";
 import type { DecisionCard, SliceKind } from "./types.js";
 
@@ -23,6 +25,8 @@ const STARTER_TEMPLATES_DIR = path.resolve(MODULE_DIR, "../../templates");
 export interface CaptainProviderOptions {
   herdrClient?: HerdrClient;
   templatesDir?: string;
+  /** Overrides for `captain.start`; tests point every path at a temp dir and stub systemd. */
+  start?: Partial<StartDeps>;
 }
 
 const DESCRIPTORS: FabricActionDescriptor[] = [
@@ -168,6 +172,7 @@ const DESCRIPTORS: FabricActionDescriptor[] = [
       },
     },
   },
+  ...CONTROL_DESCRIPTORS,
 ];
 
 const DESCRIPTOR_MAP = new Map(DESCRIPTORS.map((d) => [d.name, d]));
@@ -176,7 +181,7 @@ const DESCRIPTOR_MAP = new Map(DESCRIPTORS.map((d) => [d.name, d]));
 const SERVICE_ONLY = new Set(["slice_claim", "slice_update", "verify", "integrate"]);
 
 function serviceOnlyMessage(actionName: string): string {
-  return `captain.${actionName} is run only by the Captain service (pi-fabric-captain@<repo>.service), the only driver of a repo's missions. From Pi, use captain.status, captain.slice_add and captain.decision_record.`;
+  return `captain.${actionName} is run only by the Captain service (pi-fabric-captain@<repo>.service), the only driver of a repo's missions. From Pi, use captain.status, captain.slice_add, captain.decision_record, captain.start, captain.pause, captain.resume and captain.set_caps.`;
 }
 
 /** `notPermitted` is how pi-fabric names a refused action when `describe` misses, instead of "Unknown Fabric action". */
@@ -208,7 +213,7 @@ export function createCaptainProvider(options: CaptainProviderOptions = {}): Cap
   return {
     name: "captain",
     description:
-      "Plan Captain missions (init, slice_add, status), record Accept Cards, and control herdr-core workers. The Captain service drives the loop.",
+      "Plan Captain missions (init, slice_add, status), start, pause and resume them, set caps, record Accept Cards, and control herdr-core workers. The Captain service drives the loop.",
 
     async list(request: FabricProviderListRequest): Promise<FabricActionDescriptor[]> {
       let items = DESCRIPTORS;
@@ -281,6 +286,9 @@ export function createCaptainProvider(options: CaptainProviderOptions = {}): Cap
       if (SERVICE_ONLY.has(actionName)) {
         throw new Error(serviceOnlyMessage(actionName));
       }
+
+      if (isControlAction(actionName))
+        return invokeControl(actionName, args, context, repoRoot, options.start);
 
       const store = openStore(repoRoot);
       try {
