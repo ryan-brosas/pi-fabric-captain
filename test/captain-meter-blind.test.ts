@@ -351,6 +351,41 @@ describe("Captain caps metering, 4.3a follow-up", () => {
     }),
   );
 
+  test(
+    "N1 (G8): a settled worker past the limit keeps its count while paused and charged for owed seconds; resumed, one failure re-pauses",
+    withRepo(async (_repo, store) => {
+      let t = 1_000_000;
+      store.initMission({ slug: "m", goal: "m", caps: { tokens: 1_000_000 } });
+      store.addSlice({ missionSlug: "m", id: "s0", title: "S0", scopeGlobs: ["s0/**"] });
+      const host = new ClockHost(() => t, 30_000);
+      const opts = { host, ...fast, now: () => t, tokenSources: [failing()] };
+      await runStep(store, "m", opts);
+      const id = host.started[0] ?? "";
+      t += 40_000;
+      for (let i = 0; i < 5; i += 1) {
+        await runStep(store, "m", opts);
+        t += 1_000;
+      }
+      expect(store.getMission("m")?.status).toBe("paused");
+      expect(store.meter.tokenFailures("m")).toEqual({ [id]: 5 });
+      // Stop time charged later: the worker now owes 120 s, and is unread while the mission is paused.
+      const db = (store as unknown as { db: import("node:sqlite").DatabaseSync }).db;
+      db.prepare("UPDATE workers SET ended_at = ended_at + 120000 WHERE id = ?").run(id);
+      const before = store.getMission("m")?.spend.workerSeconds ?? 0;
+      const owed = await runStep(store, "m", opts);
+      const meter = owed.applied.find((a) => a.effect.kind === "meter")?.effect;
+      expect(meter).toMatchObject({ kind: "meter", workerId: id, failedReads: 5 });
+      expect(meter).not.toHaveProperty("tokenRead");
+      expect(store.getMission("m")?.spend.workerSeconds).toBe(before + 120);
+      expect(store.meter.tokenFailures("m")).toEqual({ [id]: 5 });
+      db.prepare("UPDATE missions SET status = 'active' WHERE slug = 'm'").run();
+      t += 1_000;
+      await runStep(store, "m", opts);
+      expect(store.getMission("m")?.status).toBe("paused");
+      expect(store.meter.lastPause("m")?.reason).toContain("failed 6 times");
+    }),
+  );
+
   test("N1 (P4): a token read timeout outside 1..2^31-1 ms is refused", async () => {
     const src: TokenSource = { name: "s", read: async () => new Map([["wa", 1]]) };
     const ws = [worker("wa", "a", "builder", null)];
