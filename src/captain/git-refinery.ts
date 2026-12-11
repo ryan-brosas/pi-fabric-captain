@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { LENSES, mayMerge, mayWrite, mergeTarget, type RefKind } from "./kernel.js";
 import { classifyRisk } from "./risk.js";
+import { fileList } from "./step/rebase.js";
 import type { CaptainStore } from "./store.js";
 import type { CommandReceipt, IntegrateResult, MissionRecord, SliceRecord, VerifyReceipt } from "./types.js";
 
@@ -334,6 +335,75 @@ function gateReasons(
   return reasons.length > 0 ? reasons : ["Merge gate refused"];
 }
 
+/**
+ * Output cap for the `merge-tree` probe. A clean merge prints only a tree id; a conflicted one prints every
+ * conflicted name, and the gate reason names at most `MAX_NAMED_FILES`. 4 MiB holds every name of any
+ * realistic conflict (about 20,000 paths of 200 characters) and keeps the probe's memory bounded on a
+ * pathological one. Past it the names are cut short: the probe says `truncated` and the reason says
+ * "and at least N more".
+ */
+export const MERGE_TREE_MAX_BUFFER = 4 * 1024 * 1024;
+
+/**
+ * The files a merge of `head` into `branch` would conflict in, or null files when it merges clean.
+ * Stdout past `MERGE_TREE_MAX_BUFFER` means conflicts (a clean merge prints only a tree id): git is killed
+ * and the probe reports a truncated conflict in the names read so far, dropping the last one, which may be
+ * cut off. Stderr, or under Node stdout and stderr together, past the cap (a noisy merge driver or filter)
+ * kills git too, but says nothing about conflicts, so it is an error (fail safe: the slice blocks), as is a
+ * stdout overflow with no whole name read.
+ * `git merge-tree --write-tree` writes only objects: no ref, index or worktree changes.
+ * `core.fsmonitor=false` is belt and braces: merge-tree reads trees from the object store and never the
+ * index or worktree, which is the only thing a monitor speeds up, so git never starts one here (a mutation
+ * that drops it still passes the "never runs a core.fsmonitor hook" test).
+ */
+export function mergeConflicts(
+  cwd: string,
+  branch: string,
+  head: string,
+): { files: string[] | null; truncated?: boolean; error?: string } {
+  const res = spawnSync(
+    "git",
+    [
+      "-c",
+      "core.fsmonitor=false",
+      "merge-tree",
+      "--write-tree",
+      "--name-only",
+      "--no-messages",
+      "-z",
+      `refs/heads/${branch}`,
+      head,
+    ],
+    { cwd, encoding: "utf8", maxBuffer: MERGE_TREE_MAX_BUFFER },
+  );
+  return classifyMergeTree(res);
+}
+
+/**
+ * Classifies a `git merge-tree --write-tree --name-only -z` spawnSync result run with `maxBuffer: cap`, as
+ * `mergeConflicts` describes. Pure, so each half of the overflow guard is unit-tested on its own.
+ */
+export function classifyMergeTree(
+  res: { status: number | null; stdout?: string | null; stderr?: string | null; error?: Error },
+  cap: number = MERGE_TREE_MAX_BUFFER,
+): { files: string[] | null; truncated?: boolean; error?: string } {
+  const overflow = (res.error as NodeJS.ErrnoException | undefined)?.code === "ENOBUFS";
+  if (overflow) {
+    const stdout = res.stdout ?? "";
+    const [, ...names] = stdout.split("\0");
+    const files = [...new Set(names.slice(0, -1).filter(Boolean))];
+    if (Buffer.byteLength(stdout) >= cap && files.length > 0) return { files, truncated: true };
+    return {
+      files: null,
+      error: `output passed the ${cap}-byte cap with no conflict named`,
+    };
+  }
+  if (res.status === 0) return { files: null };
+  if (res.status !== 1) return { files: null, error: (res.stderr ?? "").trim() || `exit ${res.status}` };
+  const [, ...names] = (res.stdout ?? "").split("\0");
+  return { files: [...new Set(names.filter(Boolean))] };
+}
+
 export function integrateSlice(
   store: CaptainStore,
   slug: string,
@@ -386,6 +456,17 @@ export function integrateSlice(
     return refuse(
       `Integration worktree has ${checkedOut || "a detached HEAD"} checked out, not ${mission.integrationBranch}`,
     );
+  }
+
+  const probe = mergeConflicts(mission.integrationDir, mission.integrationBranch, liveHead);
+  if (probe.error) return refuse(`Could not test the merge for conflicts: ${probe.error}`);
+  if (probe.files) {
+    return {
+      ...refuse(
+        `Merge conflicts with ${mission.integrationBranch} in ${fileList(probe.files, probe.truncated)}`,
+      ),
+      conflictFiles: probe.files,
+    };
   }
 
   const mergeRes = tryGit(mission.integrationDir, [

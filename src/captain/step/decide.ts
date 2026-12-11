@@ -10,6 +10,7 @@ import type {
   WorkerVerdict,
 } from "../types.js";
 import { meterPhase } from "./meter.js";
+import { awaitingRebuild, holdingScope, rebaseFollowUp, rebaseMarked, rebasePhase } from "./rebase.js";
 import type { Effect, EffectResult, Snapshot } from "./types.js";
 
 type ReviewFact = Pick<ReviewVerdict, "lens" | "passed" | "patchId" | "findings">;
@@ -55,6 +56,8 @@ interface Step {
   live: WorkerRecord[];
   /** Reviews recorded by this step, by slice id. */
   newReviews: Map<string, ReviewFact[]>;
+  /** Completed slices a crash left mid-rebase: this step rebases them instead of reviewing or merging. */
+  rebasing: Set<string>;
   canStart: boolean;
 }
 
@@ -136,12 +139,15 @@ function outcomePhase(st: Step): void {
   }
 }
 
-/** Claims every ready pending slice: dependencies integrated, no scope overlap with an active slice. */
-function claimPhase(st: Step): Set<string> {
+/**
+ * Claims every ready pending slice: dependencies integrated, no scope overlap with an active slice or with
+ * a completed slice whose rebase conflicted and may still get a rebuild, which takes the lease first.
+ */
+function claimPhase(st: Step, holding: readonly SliceRecord[]): Set<string> {
   const claimed = new Set<string>();
   if (!st.canStart) return claimed;
   const integrated = new Set(st.s.slices.filter((x) => x.status === "integrated").map((x) => x.id));
-  const active: SliceRecord[] = st.s.slices.filter((x) => x.status === "in_progress");
+  const active: SliceRecord[] = [...st.s.slices.filter((x) => x.status === "in_progress"), ...holding];
   for (const slice of st.s.slices) {
     if (slice.status !== "pending") continue;
     if (!slice.dependsOn.every((d) => integrated.has(d))) continue;
@@ -156,8 +162,14 @@ function claimPhase(st: Step): Set<string> {
 
 /** Prepares the worktree of each in-progress slice without one, and starts a builder where none runs. */
 function buildPhase(st: Step, claimed: Set<string>): void {
+  const marked = rebaseMarked(st.s);
   for (const slice of st.s.slices) {
     if (st.status.get(slice.id) !== "in_progress" || st.touched.has(slice.id)) continue;
+    // A slice reopened with its rebase mark still set gets its worktree recovered before any builder.
+    if (marked.has(slice.id)) {
+      st.effects.push({ kind: "recover", sliceId: slice.id });
+      continue;
+    }
     if (claimed.has(slice.id) || !slice.worktreePath) st.effects.push({ kind: "prepare", sliceId: slice.id });
     const building = st.live.some((w) => w.sliceId === slice.id && w.role === "builder");
     if (!building && st.canStart) {
@@ -173,7 +185,7 @@ function buildPhase(st: Step, claimed: Set<string>): void {
 function reviewPhase(st: Step): string[] {
   const ready: string[] = [];
   for (const slice of st.s.slices) {
-    if (slice.status !== "completed") continue;
+    if (slice.status !== "completed" || st.rebasing.has(slice.id)) continue;
     const receipt = slice.verifyReceipt;
     if (!receipt) {
       st.effects.push({ kind: "verify", sliceId: slice.id });
@@ -211,8 +223,24 @@ function reviewPhase(st: Step): string[] {
   return ready;
 }
 
-function mergePhase(st: Step, ready: string[]): void {
-  for (const sliceId of ready) st.effects.push({ kind: "merge", sliceId });
+/**
+ * Merges each ready slice, except one awaiting its rebuild while an overlapping slice holds the scope lease:
+ * it waits, so the step stays idle instead of merging, rebasing and being refused again.
+ */
+function mergePhase(st: Step, ready: string[], awaiting: readonly SliceRecord[]): void {
+  const leased = st.s.slices.filter((x) => st.status.get(x.id) === "in_progress");
+  const waiting = new Set(
+    awaiting
+      .filter(
+        (a) =>
+          findScopeConflicts(
+            a.scopeGlobs,
+            leased.filter((x) => x.id !== a.id),
+          ).length > 0,
+      )
+      .map((a) => a.id),
+  );
+  for (const sliceId of ready) if (!waiting.has(sliceId)) st.effects.push({ kind: "merge", sliceId });
 }
 
 function toOutcome(worker: WorkerRecord): Outcome[] {
@@ -236,6 +264,7 @@ export function decide(s: Snapshot): Effect[] {
     outcomes: s.settled.flatMap(toOutcome),
     live: [],
     newReviews: new Map(),
+    rebasing: new Set(),
     canStart: false,
   };
   settlePhase(st);
@@ -244,14 +273,17 @@ export function decide(s: Snapshot): Effect[] {
   st.effects.push(...gate.effects);
   st.canStart = gate.canStart;
   st.live = gate.live;
-  const claimed = claimPhase(st);
+  const claimed = claimPhase(st, holdingScope(s));
   buildPhase(st, claimed);
-  mergePhase(st, reviewPhase(st));
+  st.rebasing = rebasePhase(s, st.effects);
+  mergePhase(st, reviewPhase(st), awaitingRebuild(s));
   return st.effects;
 }
 
 /** Effects that follow from an applied effect's result: a refused merge, a failed worktree or a verify that can't run blocks. */
 export function followUp(effect: Effect, result: EffectResult): Effect[] {
+  const rebase = rebaseFollowUp(effect, result);
+  if (rebase) return rebase;
   if (result.ok) return [];
   if (effect.kind === "merge") {
     return [{ kind: "block", sliceId: effect.sliceId, reason: `Merge refused: ${result.reason}` }];

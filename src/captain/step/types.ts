@@ -2,6 +2,7 @@ import type { Lens } from "../kernel.js";
 import type { Charged, PauseCause } from "../store-meter.js";
 import type {
   MissionRecord,
+  RebaseRecord,
   Role,
   SliceRecord,
   WorkerOutcome,
@@ -64,6 +65,10 @@ export interface Snapshot {
   /** Settled workers whose result no step has acted on yet. */
   settled: WorkerRecord[];
   observations: Observation[];
+  /** Rebase state of slices that have had a conflict. Missing means none. */
+  rebases?: RebaseRecord[];
+  /** The integration branch's head, read only when a rebase record has a conflict. */
+  integrationHead?: string | null;
   now: number;
   /** What each worker has been charged so far, by worker id (4.3). Absent: nothing yet. */
   charged?: Record<string, Charged>;
@@ -122,6 +127,12 @@ export type Effect =
   | { kind: "complete"; sliceId: string; workerId: string }
   | { kind: "verify"; sliceId: string }
   | { kind: "merge"; sliceId: string }
+  /** Rebases a completed slice's branch onto the integration head; recovers a rebase a crash left first. */
+  | { kind: "rebase"; sliceId: string }
+  /** Aborts a rebase left in a reopened slice's worktree and clears its mark, before any builder starts. */
+  | { kind: "recover"; sliceId: string }
+  /** Sends a completed slice back to a builder to resolve a conflicted rebase. */
+  | { kind: "rebuild"; sliceId: string; reason: string }
   /** The tracer's stand-in for failure handling; 4.2 replaces it with the judge and an Accept Card. */
   | { kind: "block"; sliceId: string; reason: string; workerId?: string }
   /** Acts on a builder result that has nothing left to do: its slice is no longer in progress. */

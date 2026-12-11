@@ -28,3 +28,4 @@ Non-code behavior:
 - Omarchy: `omarchy-notification-send` (falls back to `notify-send`); the bar plugin is installed only by `/captain omarchy install`.
 - pi-fabric's daemon exits after 120 s idle. `hc --keep` resumes only programs that advertise a resume command: `pi` does, `agy` probably doesn't.
 - Provider rate limits through cliproxyapi; those models report $0 cost.
+- A paused mission (by you or a cap) starts no worker, but Captain still merges passing slices and rebases a conflicted slice branch, as the merge did before.
