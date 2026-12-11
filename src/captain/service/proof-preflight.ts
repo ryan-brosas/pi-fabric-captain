@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { unreadCause } from "../gdp-report.js";
-import { onStopSignal } from "../process-group.js";
+import { onStopSignal, STOP_SIGNALS } from "../process-group.js";
 import {
   checkProofs,
   lawLineAt,
@@ -161,11 +161,18 @@ export function preflightEnv(pathEnv: string): NodeJS.ProcessEnv {
   return { ...process.env, PATH: pathEnv };
 }
 
+/** This process's pre-flight temp folders whose start has not returned (a long-lived host may run several). */
+const running = new Set<string>();
+
 /**
  * Nit 4: removes the temp folders of earlier starts whose process is gone (a refused start keeps its logs
- * there for the user to read). Only plain folders this user owns, named with a pid that no longer runs.
+ * there for the user to read), and this process's own from starts that have returned (re-check nit 3: Pi
+ * hosting `/captain start` lives on). Only plain folders owned by `uid` (this user), named with a pid.
  */
-export function sweepOldPreflights(tmpRoot: string = os.tmpdir()): string[] {
+export function sweepOldPreflights(
+  tmpRoot: string = os.tmpdir(),
+  uid: number | undefined = process.getuid?.(),
+): string[] {
   let names: string[];
   try {
     names = fs.readdirSync(tmpRoot);
@@ -174,11 +181,11 @@ export function sweepOldPreflights(tmpRoot: string = os.tmpdir()): string[] {
   }
   return names.filter((name) => {
     const pid = Number(/^captain-proof-preflight-(\d+)-/.exec(name)?.[1]);
-    if (!(pid > 0) || pid === process.pid || alive(pid)) return false;
     const dir = path.join(tmpRoot, name);
+    if (!(pid > 0) || (pid === process.pid ? running.has(dir) : alive(pid))) return false;
     try {
       const st = fs.lstatSync(dir);
-      if (!st.isDirectory() || st.uid !== process.getuid?.()) return false;
+      if (!st.isDirectory() || st.uid !== uid) return false;
       fs.rmSync(dir, { recursive: true, force: true });
       return true;
     } catch {
@@ -196,20 +203,31 @@ function alive(pid: number): boolean {
   }
 }
 
+/** The checkout's git died by a stop signal (a terminal's Ctrl-C reaches it too): start ends by that signal. */
+class StoppedBySignal extends Error {
+  constructor(readonly signal: NodeJS.Signals) {
+    super(`git was stopped by ${signal}`);
+  }
+}
+
 /**
- * Nit 2, 3: the files of `sha` in `dir`, written by the repo's own git with its own config, attributes and
- * filters (as verify's `git worktree add` checks out), through a temp index: nothing is written in the repo
- * (no index, ref or object) and no hook runs.
+ * Nit 2, 3: the files of `sha` in `dir`, written by the repo's own git with its own config and filters (as
+ * verify's `git worktree add` checks out), through a temp index: nothing is written in the repo (no index,
+ * ref or object) and no hook runs. MF-A: `dir` is the work tree, so attributes come from it (empty at first)
+ * and then the temp index, which is `sha`'s: never from the repo's own working folder.
  */
 function checkOut(root: string, sha: string, tmp: string, dir: string, deps: ProofCheckDeps): void {
   const env = { GIT_INDEX_FILE: path.join(tmp, "index") };
-  const git = ["-c", "core.hooksPath=/dev/null", "-C", root];
+  const git = ["-c", "core.hooksPath=/dev/null", "-C", root, `--work-tree=${dir}`];
+  fs.mkdirSync(dir);
   for (const args of [
     [...git, "read-tree", sha],
-    [...git, "checkout-index", "--all", `--prefix=${dir}${path.sep}`],
+    [...git, "checkout-index", "--all"],
   ]) {
     const r = deps.run(deps.git, args, { timeoutMs: 600_000, env });
-    if (r.status !== 0) throw new Error(`git ${args.slice(4).join(" ")} failed: ${firstLine(r)}`);
+    const stop = STOP_SIGNALS.find((s) => s === r.signal);
+    if (stop) throw new StoppedBySignal(stop);
+    if (r.status !== 0) throw new Error(`git ${args.slice(5).join(" ")} failed: ${firstLine(r)}`);
   }
 }
 
@@ -230,8 +248,10 @@ export async function checkProofsAtStart(
   if (!scope) return [];
   sweepOldPreflights();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `${TMP_PREFIX}${process.pid}-`));
+  running.add(tmp);
   const dir = path.join(tmp, "repo");
   let keep = false;
+  let stopped: NodeJS.Signals | undefined;
   const unhook = onStopSignal(() => fs.rmSync(tmp, { recursive: true, force: true }));
   try {
     const plans = plansFor(scope.proofs, scope.laws.some(lawSource) ? scope.laws : []);
@@ -257,10 +277,16 @@ export async function checkProofsAtStart(
     const took = ((Date.now() - started) / 1000).toFixed(1);
     if (failed.length === 0) deps.out(`proofs at ${scope.ref} checked in ${took} s`);
     return [...refusals, ...failed];
+  } catch (e) {
+    if (e instanceof StoppedBySignal) stopped = e.signal;
+    throw e;
   } finally {
     unhook();
+    running.delete(tmp);
     fs.rmSync(keep ? dir : tmp, { recursive: true, force: true });
     if (keep) fs.rmSync(path.join(tmp, "index"), { force: true });
+    // Re-check nit 1: end by the signal that stopped git, as a stop signal during a check does (128 + n).
+    if (stopped) process.kill(process.pid, stopped);
   }
 }
 

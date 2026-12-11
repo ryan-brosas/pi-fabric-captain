@@ -3,8 +3,11 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { serviceDrive } from "../src/captain/service/lifecycle.js";
+import { sweepOldPreflights } from "../src/captain/service/proof-preflight.js";
 import { startMission } from "../src/captain/service/start.js";
 import { resolveTools, toolNames } from "../src/captain/service/tools.js";
+import { until } from "./driver-lock-harness.js";
 import {
   harness,
   override,
@@ -356,8 +359,10 @@ describe("start checks every law and PROOF.bend once, at the base (Q49 B, 4.6b)"
       try {
         const r = await startMission(repo, "m", h.deps);
         expect(r.code).toBe(0);
-        expect(fs.existsSync(dir(`${dead}-aaaaaa`))).toBe(false);
-        for (const kept of [`${sleeper.pid}-bbbbbb`, `${process.pid}-cccccc`, "dddddd", `${dead}-eeeeee`])
+        // Re-check nit 3: this process's own folder, from a start that has returned, goes too.
+        for (const removed of [`${dead}-aaaaaa`, `${process.pid}-cccccc`])
+          expect(fs.existsSync(dir(removed))).toBe(false);
+        for (const kept of [`${sleeper.pid}-bbbbbb`, "dddddd", `${dead}-eeeeee`])
           expect(fs.existsSync(dir(kept))).toBe(true);
         expect(fs.existsSync(path.join(target, "logs"))).toBe(true);
       } finally {
@@ -366,6 +371,165 @@ describe("start checks every law and PROOF.bend once, at the base (Q49 B, 4.6b)"
         sleeper.kill("SIGKILL");
         h.cleanup();
         fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }),
+    60_000,
+  );
+});
+
+/** Every file below `dir` (but `.git`) with its bytes, by path. */
+function files(dir: string, at = ""): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const e of fs.readdirSync(path.join(dir, at), { withFileTypes: true })) {
+    const rel = path.join(at, e.name);
+    if (rel === ".git") continue;
+    if (e.isDirectory()) Object.assign(out, files(dir, rel));
+    else out[rel] = fs.readFileSync(path.join(dir, rel), "latin1");
+  }
+  return out;
+}
+
+/** The files verify's `git worktree add` of `ref` gets. */
+function worktreeFiles(repo: string, ref: string): Record<string, string> {
+  const wt = fs.mkdtempSync(path.join(os.tmpdir(), "captain-wt-"));
+  fs.rmdirSync(wt);
+  git(repo, ["worktree", "add", "-q", "--detach", wt, ref]);
+  try {
+    return files(wt);
+  } finally {
+    git(repo, ["worktree", "remove", "--force", wt]);
+  }
+}
+
+/** Start's checkout of the base, copied out by a fake bend that then fails. */
+async function preflightFiles(repo: string): Promise<Record<string, string>> {
+  const h = harness(toolNames(true));
+  const copy = path.join(h.tmp, "copy");
+  tool(h.bin, "bend", `[ "$2" = --verdict ] || { echo Bend; exit 0; }\ncp -R . '${copy}'\nexit 1`);
+  try {
+    const r = await refusedWith(h, repo, "proof-fails");
+    const log = /\(log: (.+)\)$/.exec(r.refusals[0]?.reason ?? "")?.[1] ?? "";
+    fs.rmSync(path.dirname(path.dirname(log)), { recursive: true, force: true });
+    return files(copy);
+  } finally {
+    h.cleanup();
+  }
+}
+
+/** A base whose `.gitattributes` smudges `*.txt` to upper case (`filter=up`), with a root PROOF.bend. */
+function attributesBase(repo: string): void {
+  git(repo, ["config", "filter.up.smudge", "tr a-z A-Z"]);
+  commitFile(repo, ".gitattributes", "*.txt filter=up\n");
+  for (const f of ["a.md", "b.txt", "d/b.txt"]) commitFile(repo, f, "law text\n");
+  commitFile(repo, "PROOF.bend", "# proofs\n");
+}
+
+const BASE_FILES = {
+  ".gitattributes": "*.txt filter=up\n",
+  "PROOF.bend": "# proofs\n",
+  "a.md": "law text\n",
+  "b.txt": "LAW TEXT\n",
+  "d/b.txt": "LAW TEXT\n",
+};
+
+describe("re-check MF-A: the checkout takes attributes from the base only", () => {
+  test(
+    "the repo checked out on a branch whose .gitattributes differs: the bytes equal a worktree of the base",
+    withRepo(async (repo, store) => {
+      plan(store);
+      attributesBase(repo);
+      git(repo, ["checkout", "-q", "-b", "other"]);
+      commitFile(repo, ".gitattributes", "*.md filter=up\n");
+      const got = await preflightFiles(repo);
+      expect(got).toEqual(worktreeFiles(repo, "main"));
+      expect(got).toMatchObject(BASE_FILES);
+    }),
+    60_000,
+  );
+
+  test(
+    "an uncommitted root .gitattributes and an untracked nested one: the bytes equal a worktree of the base",
+    withRepo(async (repo, store) => {
+      plan(store);
+      attributesBase(repo);
+      fs.writeFileSync(path.join(repo, ".gitattributes"), "*.md filter=up\n");
+      fs.writeFileSync(path.join(repo, "d", ".gitattributes"), "*.txt -filter\n");
+      const got = await preflightFiles(repo);
+      expect(got).toEqual(worktreeFiles(repo, "main"));
+      expect(got).toMatchObject(BASE_FILES);
+    }),
+    60_000,
+  );
+});
+
+describe("re-check nit 3 and 4.5e: the temp sweep's owner rule, this process's folders, a manual mission", () => {
+  test(
+    "another user's folder is kept; this process's folder is kept while its start runs and removed once it returns",
+    withRepo(async (repo, store) => {
+      plan(store);
+      commitFile(repo, "k/PROOF.bend", "# proofs\n");
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-tmp-"));
+      const was = process.env.TMPDIR;
+      const dead = spawnSync("true").pid;
+      const other = path.join(tmp, `captain-proof-preflight-${dead}-ffffff`);
+      fs.mkdirSync(path.join(other, "logs"), { recursive: true });
+      const h = harness(toolNames(true));
+      const [entered, release] = ["entered", "release"].map((n) => path.join(h.tmp, n)) as [string, string];
+      tool(
+        h.bin,
+        "bend",
+        `[ "$2" = --verdict ] || { echo Bend; exit 0; }\n: > '${entered}'\nwhile [ ! -e '${release}' ]; do sleep 0.05; done\nexit 1`,
+      );
+      const mine = () =>
+        fs.readdirSync(tmp).filter((n) => n.startsWith(`captain-proof-preflight-${process.pid}-`));
+      process.env.TMPDIR = tmp;
+      try {
+        // Owned by someone else (as this test sees it): never removed.
+        expect(sweepOldPreflights(tmp, (process.getuid?.() ?? 0) + 1)).toEqual([]);
+        expect(fs.existsSync(other)).toBe(true);
+        const started = startMission(repo, "m", h.deps);
+        await until("the check", () => fs.existsSync(entered));
+        expect(fs.existsSync(other)).toBe(false);
+        expect(mine()).toHaveLength(1);
+        expect(sweepOldPreflights(tmp)).toEqual([]);
+        expect(mine()).toHaveLength(1);
+        fs.writeFileSync(release, "");
+        expect((await started).code).toBe(1);
+        // A refused start keeps its logs until the next sweep, in this process too.
+        expect(mine()).toHaveLength(1);
+        expect(sweepOldPreflights(tmp)).toHaveLength(1);
+        expect(mine()).toEqual([]);
+      } finally {
+        process.env.TMPDIR = was;
+        if (was === undefined) delete process.env.TMPDIR;
+        h.cleanup();
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }),
+    60_000,
+  );
+
+  test(
+    "start over a mission run by hand runs the pre-flight like any start: refused, it stays yours; passed, the service drives it",
+    withRepo(async (repo, store) => {
+      plan(store);
+      commitFile(repo, "k/PROOF.bend", "# proofs\n");
+      expect(store.meter.markManual("m", { pid: 4242, at: 1 })).toBe(true);
+      const h = harness(toolNames(true));
+      tool(h.bin, "bend", `[ "$2" = --verdict ] || { echo Bend; exit 0; }\nexit 1`);
+      try {
+        const r = await refusedWith(h, repo, "proof-fails");
+        const log = /\(log: (.+)\)$/.exec(r.refusals[0]?.reason ?? "")?.[1] ?? "";
+        fs.rmSync(path.dirname(path.dirname(log)), { recursive: true, force: true });
+        expect(serviceDrive(store, "m")).toBe("manual");
+        writeTools(h.bin, ["bend"]);
+        h.lines.length = 0;
+        expect((await startMission(repo, "m", h.deps)).code).toBe(0);
+        expect(h.lines.some((l) => l.startsWith("checking proofs at main ("))).toBe(true);
+        expect(h.lines.some((l) => /^proofs at main checked in /.test(l))).toBe(true);
+        expect(serviceDrive(store, "m")).not.toBe("manual");
+      } finally {
+        h.cleanup();
       }
     }),
     60_000,

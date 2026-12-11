@@ -4,6 +4,8 @@ export interface CommandResult {
   status: number | null;
   stdout: string;
   stderr: string;
+  /** The signal that ended the program, when the runner did not stop it itself (its timeout or output cap). */
+  signal?: NodeJS.Signals | null;
 }
 
 /** Runs one program without a shell. Tests swap it to stub `systemd-run` and `systemctl`. */
@@ -27,6 +29,7 @@ export const runCommand: CommandRunner = (file, args, opts = {}) => {
     status: r.status,
     stdout: r.stdout ?? "",
     stderr: r.error ? `${stderr}${r.error.message}` : stderr,
+    signal: r.error ? null : r.signal,
   };
 };
 

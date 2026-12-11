@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { killLiveGroups, runInGroup } from "../src/captain/process-group.js";
+import { PiFabricJudgeHost } from "../src/captain/step/judge.js";
 import { type Child, endAll, start, until } from "./driver-lock-harness.js";
 import { plan } from "./service-harness.js";
 import { commitFile, withRepo } from "./step-fixtures.js";
@@ -19,6 +22,20 @@ function groupAlive(pgid: number): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+/** True once `pid` has exited (a zombie counts as gone). */
+function gone(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return true;
+  }
+  try {
+    return /^\d+ \(.*\) Z/.test(fs.readFileSync(`/proc/${pid}/stat`, "utf8"));
+  } catch {
+    return true;
   }
 }
 
@@ -88,6 +105,100 @@ describe("a stop signal kills the running check's group and ends the process by 
       expect(fs.existsSync(path.join(tmp, "closed"))).toBe(false);
     } finally {
       if (pgid > 0 && groupAlive(pgid)) process.kill(-pgid, "SIGKILL");
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
+describe("re-check nits 1, 2 and 4: no group outlives a stop", () => {
+  test("nit 1: a terminal's SIGINT that kills the checkout's git ends start by SIGINT, with no temp folder left", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-signal-"));
+    const pidfile = path.join(tmp, "git.pid");
+    let pgid = 0;
+    try {
+      await withRepo(async (r, store) => {
+        plan(store);
+        commitFile(r, "k/PROOF.bend", "# proofs\n");
+        // A foreground group of its own, as a terminal runs start: Ctrl-C reaches start and its git alike.
+        const proc = spawn(process.execPath, [CHILD, "start-git", r, pidfile], {
+          env: { ...process.env, TMPDIR: tmp },
+          detached: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let out = "";
+        proc.stdout?.on("data", (d) => {
+          out += String(d);
+        });
+        proc.stderr?.on("data", (d) => {
+          out += String(d);
+        });
+        const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+          proc.on("exit", (code, signal) => resolve({ code, signal })),
+        );
+        pgid = proc.pid ?? 0;
+        await until("the checkout's git", () => fs.existsSync(pidfile));
+        expect(preflights(tmp)).toHaveLength(1);
+        process.kill(-pgid, "SIGINT");
+        expect({ exit: await exit, out }).toEqual({ exit: { code: null, signal: "SIGINT" }, out });
+        expect(out).not.toContain("start returned");
+        expect(preflights(tmp)).toEqual([]);
+      })();
+    } finally {
+      if (pgid > 0 && groupAlive(pgid)) process.kill(-pgid, "SIGKILL");
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("nit 2: a member that ignores SIGTERM, left after its leader exits, is still killed by a stop within the grace", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-signal-"));
+    const pidfile = path.join(tmp, "member.pid");
+    fs.writeFileSync(
+      path.join(tmp, "member.sh"),
+      `trap '' TERM\necho $$ > '${pidfile}.tmp' && mv '${pidfile}.tmp' '${pidfile}'\nexec sleep 30\n`,
+    );
+    // The member's stdio goes elsewhere: one holding the pipes would keep the command running until its timeout.
+    const leader = `sh member.sh </dev/null >/dev/null 2>&1 & while [ ! -s '${pidfile}' ]; do sleep 0.05; done; exit 0`;
+    let member = 0;
+    try {
+      const r = await runInGroup(
+        { argv: ["sh", "-c", leader], cwd: tmp, env: process.env },
+        { timeoutMs: 30_000, killGraceMs: 20_000, maxOutputBytes: 1 << 20 },
+      );
+      expect(r.exitCode).toBe(0);
+      member = readPid(pidfile);
+      await new Promise((res) => setTimeout(res, 300));
+      // The leader's exit sent SIGTERM to the group; the member ignored it and waits for the SIGKILL.
+      expect(gone(member)).toBe(false);
+      killLiveGroups();
+      await until("the member to go", () => gone(member), 3000);
+    } finally {
+      if (member > 0 && !gone(member)) process.kill(member, "SIGKILL");
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("nit 4: a stop of this process kills the judge's group too, as it kills a check's", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-signal-"));
+    const pidfile = path.join(tmp, "judge.pid");
+    const file = path.join(tmp, "judge");
+    fs.writeFileSync(
+      file,
+      `#!/bin/sh\necho $$ > '${pidfile}.tmp' && mv '${pidfile}.tmp' '${pidfile}'\nexec sleep 30\n`,
+      {
+        mode: 0o755,
+      },
+    );
+    let pid = 0;
+    try {
+      const host = new PiFabricJudgeHost({ command: file, timeoutMs: 10_000, killGraceMs: 200 });
+      const answer = host.ask({ missionSlug: "m", sliceId: "a", cwd: tmp, prompt: "judge" });
+      await until("the judge", () => fs.existsSync(pidfile));
+      pid = readPid(pidfile);
+      killLiveGroups();
+      await until("the judge to go", () => gone(pid), 3000);
+      expect(await answer).toMatchObject({ answer: "malformed" });
+    } finally {
+      if (pid > 0 && !gone(pid)) process.kill(pid, "SIGKILL");
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   }, 30_000);
