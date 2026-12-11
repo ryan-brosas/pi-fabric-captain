@@ -57,6 +57,21 @@ export function resolveTools(
   return { pins, missing };
 }
 
+/** The mission repo's own gdp-wired, its devDependency's bin: the one in-repo path the unit may run. */
+export const repoGdpWired = (repoRoot: string): string =>
+  path.join(repoRoot, "node_modules", ".bin", "gdp-wired");
+
+/**
+ * The gdp-wired that verify runs and start's pre-flight probes: the mission repo's own
+ * (`repoGdpWired`) when executable, else the first on `searchPath` (absolute folders only), else null.
+ * Never a slice worktree's copy, where a builder could plant one that git ignores.
+ */
+export function gdpWiredTool(repoRoot: string, searchPath: string): string | null {
+  const own = repoGdpWired(repoRoot);
+  if (executable(own)) return own;
+  return resolveTools(["gdp-wired"], searchPath).pins[0]?.path ?? null;
+}
+
 /** The unit's fixed `PATH`: each pinned tool's folder in pin order, then `/usr/bin:/bin`. */
 export function fixedPath(pins: readonly ToolPin[]): string {
   const dirs = [...pins.map((p) => path.dirname(p.path)), "/usr/bin", "/bin"];

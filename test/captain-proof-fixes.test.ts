@@ -236,7 +236,7 @@ describe("pre-flight needs gdp-wired when the repo has laws (4.6 S4a)", () => {
       try {
         const r = await refusedWith(h, repo, "tool-missing");
         expect(r.refusals.map((x) => x.reason)).toEqual([
-          "gdp-wired is not on PATH, but the repo tracks laws (src/limiter.ts), so verify runs gdp-wired check",
+          `gdp-wired is not in ${path.join(repo, "node_modules", ".bin")} or on PATH, but the repo tracks laws (src/limiter.ts), so verify runs gdp-wired check`,
         ]);
         writeTools(h.bin, ["gdp-wired"]);
         const ok = await startMission(repo, "m", h.deps);
@@ -246,6 +246,36 @@ describe("pre-flight needs gdp-wired when the repo has laws (4.6 S4a)", () => {
           (c) => c[0] === "systemd-run" && c.includes(path.join(h.bin, "gdp-wired")),
         );
         expect(probe?.at(-1)).toBe("--version");
+      } finally {
+        h.cleanup();
+      }
+    }),
+  );
+
+  test(
+    "start pins and probes the repo's own node_modules/.bin/gdp-wired, the one verify runs, off the unit's PATH (S1)",
+    withRepo(async (repo, store) => {
+      plan(store);
+      commitFile(repo, "src/limiter.ts", LAW);
+      const own = path.join(repo, "node_modules", ".bin");
+      writeTools(own, ["gdp-wired"]);
+      const h = harness([...REQUIRED_TOOLS]);
+      try {
+        const ok = await startMission(repo, "m", h.deps);
+        expect(ok.refusals).toEqual([]);
+        expect(ok.code).toBe(0);
+        const probe = h.calls.find((c) => c[0] === "systemd-run" && c.includes(path.join(own, "gdp-wired")));
+        expect(probe?.at(-1)).toBe("--version");
+        const unit = fs.readFileSync(ok.unitPath ?? "", "utf8");
+        expect(unit).not.toContain(own);
+        const f = fakes([]);
+        const [r] = await runProofs([{ tool: "gdp-wired", lens: "law-guard", files: ["src/limiter.ts"] }], {
+          worktree: repo,
+          repoRoot: repo,
+          logPrefix: path.join(f.bin, "..", "logs", "p"),
+          options: f.options,
+        });
+        expect(r?.argv?.[0]).toBe(path.join(own, "gdp-wired"));
       } finally {
         h.cleanup();
       }

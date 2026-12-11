@@ -19,9 +19,11 @@ import { BuildRefusal, planRelease, type Release, writeRelease } from "./release
 import { mayRun, type RollbackScope, rollback, writeUnitFile } from "./start-rollback.js";
 import {
   fixedPath,
+  gdpWiredTool,
   PROOF_TOOLS,
   probeTools,
   REQUIRED_TOOLS,
+  repoGdpWired,
   repoHasProofBend,
   resolveTools,
   toolHomeDirs,
@@ -118,13 +120,19 @@ function preflight(root: string, mission: MissionRecord, slices: SliceRecord[], 
     if (tools.refusals.length > 0) return { refusals: [...refusals, ...tools.refusals] };
   }
   const gdpNeed = gdpWiredNeed(root, deps.run, git);
+  // gdp-wired resolves as verify resolves it; the repo's own copy is the one in-repo path the unit may run,
+  // and stays off the unit's PATH (verify finds it by path).
+  const own = repoGdpWired(root);
   if (gdpNeed) {
-    tools = pinTools(root, ["gdp-wired"], deps, tools.pins);
-    const why = (r: Refusal): Refusal =>
-      r.rule === "tool-missing"
-        ? { ...r, reason: `${r.reason}, but ${gdpNeed}, so verify runs gdp-wired check` }
-        : r;
-    if (tools.refusals.length > 0) return { refusals: [...refusals, ...tools.refusals.map(why)] };
+    const found = gdpWiredTool(root, deps.searchPath);
+    if (!found) {
+      const reason = `gdp-wired is not in ${path.dirname(own)} or on PATH, but ${gdpNeed}, so verify runs gdp-wired check`;
+      return { refusals: [...refusals, { rule: "tool-missing" as const, reason }] };
+    }
+    const pin = { name: "gdp-wired", path: found };
+    const inRepo = found === own ? [] : checkUnitCode(root, [{ label: pin.name, path: found }]);
+    if (inRepo.length > 0) return { refusals: [...refusals, ...inRepo] };
+    tools = { pins: [...tools.pins, pin], refusals: [] };
   }
   let release: Release;
   try {
@@ -137,7 +145,7 @@ function preflight(root: string, mission: MissionRecord, slices: SliceRecord[], 
   const env: UnitEnv = {
     workingDirectory: release.dir,
     envFile: deps.paths.envFile,
-    pathEnv: fixedPath(tools.pins),
+    pathEnv: fixedPath(tools.pins.filter((p) => p.path !== own)),
   };
   // The release folder may not exist yet, so probes run from an empty temp folder outside the repo.
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "captain-probe-"));

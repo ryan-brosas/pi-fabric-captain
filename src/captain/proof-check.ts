@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { type GroupRun, runInGroup } from "./process-group.js";
-import { executable, resolveTools, toolHomeDirs } from "./service/tools.js";
+import { gdpWiredTool, repoGdpWired, resolveTools, toolHomeDirs } from "./service/tools.js";
 import type { ProofLens, ProofReceipt, ProofTool } from "./types.js";
 
 /** What `bend <PROOF.bend> --verdict` prints when every proof checks. */
@@ -158,8 +158,8 @@ function regularFile(file: string): boolean {
 /**
  * bend and lean resolve as the unit pins them (`resolveTools` on `PATH`, then `~/.bend/bin` and
  * `~/.elan/bin`); bend runs with both folders first on its `PATH`, since `--verdict` runs Lean.
- * gdp-wired is the mission repo's own devDependency (`node_modules/.bin/gdp-wired`), else the first on
- * `PATH`; never the worktree's, where a builder could plant one that git ignores.
+ * gdp-wired resolves as start's pre-flight probed it (`gdpWiredTool`): the mission repo's own
+ * devDependency, else the first on `PATH`; never the worktree's.
  */
 function command(plan: ProofPlan, worktree: string, repoRoot: string, env: NodeJS.ProcessEnv): Command {
   // Only absolute folders: a relative one (`.`) would resolve inside the worktree, where a builder writes.
@@ -191,9 +191,8 @@ function command(plan: ProofPlan, worktree: string, repoRoot: string, env: NodeJ
       },
     };
   }
-  const own = path.join(repoRoot, "node_modules", ".bin", "gdp-wired");
-  const tool = executable(own) ? own : resolveTools(["gdp-wired"], searchPath).pins[0]?.path;
-  if (!tool) return { missing: `gdp-wired not found in ${path.dirname(own)} or on PATH` };
+  const tool = gdpWiredTool(repoRoot, searchPath);
+  if (!tool) return { missing: `gdp-wired not found in ${path.dirname(repoGdpWired(repoRoot))} or on PATH` };
   const files = plan.files.map((f) => path.join(worktree, f));
   return { argv: [tool, "check", ...files, "--no-propose"], cwd: worktree, env };
 }
