@@ -94,6 +94,18 @@ describe("Captain risk classification and lens table", () => {
     }
   });
 
+  test("Captain's own gate code needs law-guard", () => {
+    const gateFiles = [
+      "src/captain/kernel.ts",
+      "src/captain/kernel/kernel.mjs",
+      "src/captain/kernel/kernel.d.mts",
+      "scripts/check-kernel.ts",
+      "src/captain/risk.ts",
+    ];
+    for (const file of gateFiles) expect(classifyRisk([file], 10).lenses).toContain("law-guard");
+    expect(classifyRisk(["src/app/main.ts"], 10).lenses).toEqual(["reviewer"]);
+  });
+
   test("refKind classifies git refs before any write", () => {
     const m = { slug: "ship", baseBranch: "develop", integrationBranch: "captain/ship/integration" };
     expect(refKind(m, "captain/ship/integration")).toBe("integration");
@@ -270,6 +282,125 @@ describe("Captain git Refinery on the kernel merge gate", () => {
       expect(head(repo, "captain/bin/integration")).toBe(merged.mergeSha as string);
       expect(head(repo, `${merged.mergeSha}^2`)).toBe(second.headSha);
       expect(head(repo)).toBe(mainBefore);
+    } finally {
+      store.close();
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("a whitespace-only change after review makes the review stale, and the merge takes the verified commit", () => {
+    const repo = initGitRepo();
+    const store = new CaptainStore(repo);
+    try {
+      store.initMission({ slug: "ws", goal: "Whitespace binds reviews" });
+      prepareBaseWorktree(store, "ws");
+      store.addSlice({ missionSlug: "ws", id: "w1", title: "Indent", scopeGlobs: ["src/**"] });
+      expect(store.claimSlice("ws", "w1").ok).toBe(true);
+      const wt = prepareSliceWorktree(store, "ws", "w1");
+
+      commitFile(wt.worktreePath, "src/app.py", "if x:\n    run()\nstop()\n", "stop after the if");
+      const first = verifySlice(store, "ws", "w1", { commands: ["true"] });
+      expect(first.passed).toBe(true);
+      store.markSliceCompleted("ws", "w1");
+      for (const lens of first.risk.lenses) store.recordReview("ws", "w1", pass(lens, first.patchId));
+
+      commitFile(wt.worktreePath, "src/app.py", "if x:\n    run()\n    stop()\n", "stop inside the if");
+      const second = verifySlice(store, "ws", "w1", { commands: ["true"] });
+      expect(second.passed).toBe(true);
+      expect(second.patchId).not.toBe(first.patchId);
+      const stale = integrateSlice(store, "ws", "w1", { postMergeCommands: ["true"] });
+      expect(stale.ok).toBe(false);
+      expect(stale.reason).toContain("Missing a passing reviewer review of this change (patch-id changed)");
+
+      for (const lens of second.risk.lenses) store.recordReview("ws", "w1", pass(lens, second.patchId));
+      const branch = store.getSlice("ws", "w1")?.branchName as string;
+      execFileSync("git", ["switch", "-q", "--detach"], { cwd: wt.worktreePath, stdio: "ignore" });
+      execFileSync("git", ["branch", "-f", branch, first.headSha], { cwd: wt.worktreePath, stdio: "ignore" });
+      const merged = integrateSlice(store, "ws", "w1", { postMergeCommands: ["true"] });
+      expect(merged.ok).toBe(true);
+      expect(head(repo, `${merged.mergeSha}^2`)).toBe(second.headSha);
+    } finally {
+      store.close();
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("a renamed or oddly named law file still needs the law card, and a rename counts its lines", () => {
+    const repo = initGitRepo();
+    commitFile(repo, "laws/slice.laws.ts", "export const law = 1;\n".repeat(5), "law file");
+    commitFile(repo, "src/auth/token.ts", "export const token = 1;\n", "auth file");
+    const store = new CaptainStore(repo);
+    try {
+      store.initMission({ slug: "rn", goal: "Law renames" });
+      prepareBaseWorktree(store, "rn");
+      store.addSlice({
+        missionSlug: "rn",
+        id: "r1",
+        title: "Move the law",
+        scopeGlobs: ["laws/**", "src/**"],
+      });
+      expect(store.claimSlice("rn", "r1").ok).toBe(true);
+      const wt = prepareSliceWorktree(store, "rn", "r1");
+      execFileSync("git", ["mv", "laws/slice.laws.ts", "laws/slice-old.ts"], {
+        cwd: wt.worktreePath,
+        stdio: "ignore",
+      });
+      fs.mkdirSync(path.join(wt.worktreePath, "src/util"));
+      execFileSync("git", ["mv", "src/auth/token.ts", "src/util/helper.ts"], {
+        cwd: wt.worktreePath,
+        stdio: "ignore",
+      });
+      execFileSync("git", ["commit", "-m", "move the law and the auth file away"], {
+        cwd: wt.worktreePath,
+        stdio: "ignore",
+      });
+      commitFile(wt.worktreePath, "laws/\u00e4.laws.ts", "export const law = 2;\n", "odd name");
+
+      const receipt = verifySlice(store, "rn", "r1", { commands: ["true"] });
+      expect(receipt.passed).toBe(true);
+      expect([...receipt.risk.lawPaths].sort()).toEqual(["laws/slice.laws.ts", "laws/\u00e4.laws.ts"].sort());
+      expect(receipt.risk.securityPaths).toContain("src/auth/token.ts");
+      expect(receipt.risk.lenses).toContain("security-reviewer");
+      expect(receipt.risk.lines).toBe(13);
+      store.markSliceCompleted("rn", "r1");
+      for (const lens of receipt.risk.lenses) store.recordReview("rn", "r1", pass(lens, receipt.patchId));
+      const refused = integrateSlice(store, "rn", "r1", { postMergeCommands: ["true"] });
+      expect(refused.ok).toBe(false);
+      expect(refused.reason).toContain("Edits law files");
+    } finally {
+      store.close();
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("a mode change after review makes the review stale", () => {
+    const repo = initGitRepo();
+    const store = new CaptainStore(repo);
+    try {
+      store.initMission({ slug: "md", goal: "Modes bind reviews" });
+      prepareBaseWorktree(store, "md");
+      store.addSlice({ missionSlug: "md", id: "m1", title: "Script", scopeGlobs: ["bin/**"] });
+      expect(store.claimSlice("md", "m1").ok).toBe(true);
+      const wt = prepareSliceWorktree(store, "md", "m1");
+
+      commitFile(wt.worktreePath, "bin/run.sh", "echo hi\n", "script");
+      const first = verifySlice(store, "md", "m1", { commands: ["true"] });
+      expect(first.passed).toBe(true);
+      store.markSliceCompleted("md", "m1");
+      for (const lens of first.risk.lenses) store.recordReview("md", "m1", pass(lens, first.patchId));
+
+      fs.chmodSync(path.join(wt.worktreePath, "bin/run.sh"), 0o755);
+      execFileSync("git", ["commit", "-qam", "make it executable"], {
+        cwd: wt.worktreePath,
+        stdio: "ignore",
+      });
+      const second = verifySlice(store, "md", "m1", { commands: ["true"] });
+      expect(second.passed).toBe(true);
+      expect(second.patchId).toMatch(/^[0-9a-f]{40}$/);
+      expect(second.patchId).not.toBe(first.patchId);
+      const stale = integrateSlice(store, "md", "m1", { postMergeCommands: ["true"] });
+      expect(stale.ok).toBe(false);
+      expect(stale.reason).toContain("of this change (patch-id changed)");
     } finally {
       store.close();
       fs.rmSync(repo, { recursive: true, force: true });

@@ -1,10 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { SPAWN_FENCE_FILE } from "../herdr/spawn-fence.js";
 import { DEFAULT_CAPS, startRefusal } from "./caps.js";
 import { LENSES, MAX_NAT } from "./kernel.js";
 import { findScopeConflicts } from "./scope.js";
 import {
+  checkBaseBranch,
+  checkSliceId,
   openCaptainDb,
   rowToDecision,
   rowToMission,
@@ -52,6 +55,11 @@ function resolveCaps(input: Partial<Caps> = {}): Caps {
     if (v === null && (key === "tokens" || key === "minutes" || key === "dollarCents")) caps[key] = null;
     else (caps as Record<keyof Caps, number | null>)[key] = wholeNumber(`caps.${key}`, v);
   }
+  try {
+    startRefusal({ caps, spend: { tokens: 0, workerSeconds: 0, dollarCents: 0 } });
+  } catch (err) {
+    throw new RangeError(`caps are too large for the kernel once scaled: ${(err as Error).message}`);
+  }
   return caps;
 }
 
@@ -68,6 +76,9 @@ export interface AddSliceInput {
   parentSliceId?: string;
 }
 
+const FENCE_REASON =
+  "Captain mission folder: only the Captain service (pi-fabric-captain@<repo>.service) starts workers here.\n";
+
 export class CaptainStore {
   readonly repoRoot: string;
   readonly captainsRoot: string;
@@ -79,6 +90,8 @@ export class CaptainStore {
     this.repoRoot = path.resolve(repoRoot);
     this.captainsRoot = path.join(this.repoRoot, ".pi", "captains");
     fs.mkdirSync(this.captainsRoot, { recursive: true });
+    const fence = path.join(this.captainsRoot, SPAWN_FENCE_FILE);
+    if (!fs.existsSync(fence)) fs.writeFileSync(fence, FENCE_REASON);
     this.dbPath = path.join(this.captainsRoot, dbFileName);
     this.db = new DatabaseSync(this.dbPath);
     try {
@@ -130,7 +143,7 @@ export class CaptainStore {
     }
 
     const now = Date.now();
-    const baseBranch = input.baseBranch ?? "main";
+    const baseBranch = checkBaseBranch(input.baseBranch ?? "main");
     const integrationBranch = `captain/${slug}/integration`;
     const driveDir = path.join(this.captainsRoot, slug);
     const integrationDir = path.join(driveDir, "integration");
@@ -186,6 +199,7 @@ export class CaptainStore {
   }
 
   addSlice(input: AddSliceInput): SliceRecord {
+    checkSliceId(input.id);
     const mission = this.getMission(input.missionSlug);
     if (!mission) throw new Error(`Unknown mission: ${input.missionSlug}`);
     const now = Date.now();

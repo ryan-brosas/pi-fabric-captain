@@ -175,6 +175,13 @@ const DESCRIPTOR_MAP = new Map(DESCRIPTORS.map((d) => [d.name, d]));
 /** Loop actions only the Captain service runs. Pi sessions plan and steer; they never drive. */
 const SERVICE_ONLY = new Set(["slice_claim", "slice_update", "verify", "integrate"]);
 
+function serviceOnlyMessage(actionName: string): string {
+  return `captain.${actionName} is run only by the Captain service (pi-fabric-captain@<repo>.service), the only driver of a repo's missions. From Pi, use captain.status, captain.slice_add and captain.decision_record.`;
+}
+
+/** `notPermitted` is how pi-fabric names a refused action when `describe` misses, instead of "Unknown Fabric action". */
+export type CaptainProvider = FabricProvider & { notPermitted(actionName: string): string | undefined };
+
 function str(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
 }
@@ -191,7 +198,7 @@ function strArr(value: unknown): string[] | undefined {
   return Array.isArray(value) ? value.map(String) : undefined;
 }
 
-export function createCaptainProvider(options: CaptainProviderOptions = {}): FabricProvider {
+export function createCaptainProvider(options: CaptainProviderOptions = {}): CaptainProvider {
   const herdrClient = options.herdrClient ?? new CliHerdrClient();
 
   function openStore(repoRoot: string): CaptainStore {
@@ -219,6 +226,10 @@ export function createCaptainProvider(options: CaptainProviderOptions = {}): Fab
 
     async describe(actionName: string): Promise<FabricActionDescriptor | undefined> {
       return DESCRIPTOR_MAP.get(actionName);
+    },
+
+    notPermitted(actionName: string): string | undefined {
+      return SERVICE_ONLY.has(actionName) ? serviceOnlyMessage(actionName) : undefined;
     },
 
     async invoke(
@@ -268,9 +279,7 @@ export function createCaptainProvider(options: CaptainProviderOptions = {}): Fab
       }
 
       if (SERVICE_ONLY.has(actionName)) {
-        throw new Error(
-          `captain.${actionName} is run only by the Captain service (pi-fabric-captain@<repo>.service), the only driver of ${repoRoot}. From Pi, use captain.status, captain.slice_add and captain.decision_record.`,
-        );
+        throw new Error(serviceOnlyMessage(actionName));
       }
 
       const store = openStore(repoRoot);
