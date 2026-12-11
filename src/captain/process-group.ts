@@ -67,10 +67,11 @@ export function runInGroup(cmd: GroupCommand, o: GroupLimits): Promise<GroupRun>
       if (stopped) return;
       stopped = why;
       signalGroup(child.pid, "SIGTERM");
+      // Ref'd: the caller awaits this result, and once the group has died nothing else may hold the loop.
       setTimeout(() => {
         signalGroup(child.pid, "SIGKILL");
         finish(null);
-      }, o.killGraceMs).unref();
+      }, o.killGraceMs);
     };
     const timer = setTimeout(() => stop(`timed out after ${o.timeoutMs} ms`), o.timeoutMs);
     const take = (chunk: Buffer): void => {

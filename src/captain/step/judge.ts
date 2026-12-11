@@ -252,10 +252,11 @@ export class PiFabricJudgeHost implements JudgeHost {
         const id = sessionId(Buffer.concat(chunks.slice(0, 16)).toString("utf8"));
         if (id) abortRun(command, id, cwd, grace);
         else signalGroup(child.pid, "SIGTERM");
+        // Ref'd: the answer may wait on this timer, so it must hold the loop (as in `runInGroup`).
         setTimeout(() => {
           signalGroup(child.pid, "SIGKILL");
           finish(why);
-        }, grace).unref();
+        }, grace);
       };
       const timer = setTimeout(() => stop(`timed out after ${timeout} ms`), timeout);
       child.stdout.on("data", (chunk: Buffer) => {
