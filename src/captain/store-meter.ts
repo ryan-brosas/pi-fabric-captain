@@ -122,8 +122,9 @@ export class MeterTable {
    * Raises a worker's charged totals to `totals`, adds the difference to the mission's spend in the
    * same transaction, and returns what that adds. A total below what is already charged adds nothing,
    * so charging the same totals twice adds them once. `final`: the tokens read was after the worker
-   * settled, so it leaves `tokensPending`. `failedReads`: the worker's failed reads in a row; it replaces the
-   * stored count, so 0 after a good read resets it.
+   * settled, so it leaves `tokensPending`. `tokenRead`: this step read the worker's tokens; `failed` adds
+   * one to its failed reads in a row in SQL, `ok` resets them to 0, absent keeps them. Adding in SQL, not
+   * writing a count from a snapshot, means two overlapping steps never lower the count.
    */
   charge(
     missionSlug: string,
@@ -131,10 +132,10 @@ export class MeterTable {
     totals: Charged,
     at: number,
     final = false,
-    failedReads = 0,
+    tokenRead?: "ok" | "failed",
   ): Charged {
     return this.store.transaction(() => {
-      const added = this.raise(missionSlug, workerId, totals, at, final, failedReads);
+      const added = this.raise(missionSlug, workerId, totals, at, final, tokenRead);
       if (added.seconds > 0 || added.tokens > 0) {
         this.store.addSpend(missionSlug, { workerSeconds: added.seconds, tokens: added.tokens });
       }
@@ -148,7 +149,7 @@ export class MeterTable {
     totals: Charged,
     at: number,
     final: boolean,
-    failedReads: number,
+    tokenRead: "ok" | "failed" | undefined,
   ): Charged {
     const seconds = this.wholeNumber("meter.seconds", totals.seconds);
     const tokens = this.wholeNumber("meter.tokens", totals.tokens);
@@ -168,7 +169,7 @@ export class MeterTable {
            seconds = max(seconds, excluded.seconds),
            tokens = max(tokens, excluded.tokens),
            tokens_final = max(tokens_final, excluded.tokens_final),
-           token_failures = excluded.token_failures,
+           token_failures = CASE ? WHEN 'failed' THEN token_failures + 1 WHEN 'ok' THEN 0 ELSE token_failures END,
            metered_at = excluded.metered_at`,
       )
       .run(
@@ -177,8 +178,9 @@ export class MeterTable {
         seconds,
         tokens,
         final ? 1 : 0,
-        this.wholeNumber("meter.failedReads", failedReads),
+        tokenRead === "failed" ? 1 : 0,
         this.wholeNumber("meter.at", at),
+        tokenRead ?? null,
       );
     return added;
   }

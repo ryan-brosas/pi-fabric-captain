@@ -80,7 +80,19 @@ export function meterPhase(s: Snapshot, live: readonly WorkerRecord[]): CapsGate
     const same = seconds === before.seconds && tokens === before.tokens;
     if (same && !final && failedReads === failedBefore) return;
     const meter = { kind: "meter" as const, sliceId: w.sliceId, workerId: w.id, seconds, tokens };
-    effects.push({ ...meter, ...(final ? { final } : {}), ...(failedReads ? { failedReads } : {}) });
+    const tokenRead = !read
+      ? null
+      : readFailed
+        ? ("failed" as const)
+        : failedBefore > 0
+          ? ("ok" as const)
+          : null;
+    effects.push({
+      ...meter,
+      ...(final ? { final } : {}),
+      ...(failedReads ? { failedReads } : {}),
+      ...(tokenRead ? { tokenRead } : {}),
+    });
     spend.workerSeconds += seconds - before.seconds;
     spend.tokens += tokens - before.tokens;
   };

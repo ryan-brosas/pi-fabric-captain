@@ -270,7 +270,7 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
         totals,
         ctx.now(),
         effect.final,
-        effect.failedReads,
+        effect.tokenRead,
       );
       return { ok: true, addedSeconds: added.seconds, addedTokens: added.tokens };
     }

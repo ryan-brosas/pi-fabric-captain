@@ -134,8 +134,13 @@ export type Effect =
       seconds: number;
       tokens: number;
       final?: true;
-      /** The settled worker's token reads failed this many times in a row. */
+      /** The worker's token reads failed this many times in a row, as this step saw it (for the trace). */
       failedReads?: number;
+      /**
+       * This step read the worker's tokens: `failed` adds one to its stored count, `ok` resets it to 0.
+       * The store does the arithmetic, so overlapping steps add up instead of overwriting each other.
+       */
+      tokenRead?: "ok" | "failed";
     }
   /** Pauses the active mission: no worker starts until it resumes. */
   | { kind: "pause"; cause: PauseCause; reason: string };

@@ -311,6 +311,46 @@ describe("Captain caps metering, 4.3a follow-up", () => {
     }),
   );
 
+  test(
+    "SF2 (probe Q2): overlapping steps add their failed reads: a slow step that snapshots 0 lands on 4 and gives 5",
+    withRepo(async (_repo, store) => {
+      let t = 1_000_000;
+      store.initMission({ slug: "m", goal: "m" });
+      store.addSlice({ missionSlug: "m", id: "s0", title: "S0", scopeGlobs: ["s0/**"] });
+      const host = new ClockHost(() => t, 60 * 60_000);
+      let release: () => void = () => {};
+      let first = true;
+      const source: TokenSource = {
+        name: "ledger",
+        read: () => {
+          if (!first) return Promise.reject(new Error("ledger down"));
+          first = false;
+          return new Promise((_, reject) => {
+            release = () => reject(new Error("late fail"));
+          });
+        },
+      };
+      const opts = { host, ...fast, now: () => t, tokenSources: [source], tokenReadTimeoutMs: 2_000_000_000 };
+      await runStep(store, "m", { host, ...fast, now: () => t });
+      const id = host.started[0] ?? "";
+      t += 60_000;
+      const slow = runStep(store, "m", opts);
+      const seconds: number[] = [];
+      for (let i = 0; i < 4; i += 1) {
+        await new Promise((r) => setTimeout(r, 5));
+        t += 60_000;
+        await runStep(store, "m", opts);
+        seconds.push(store.getMission("m")?.spend.workerSeconds ?? -1);
+      }
+      expect(store.meter.tokenFailures("m")).toEqual({ [id]: 4 });
+      release();
+      await slow;
+      seconds.push(store.getMission("m")?.spend.workerSeconds ?? -1);
+      expect(store.meter.tokenFailures("m")).toEqual({ [id]: 5 });
+      expect(seconds).toEqual([120, 180, 240, 300, 300]);
+    }),
+  );
+
   test("N1 (P4): a token read timeout outside 1..2^31-1 ms is refused", async () => {
     const src: TokenSource = { name: "s", read: async () => new Map([["wa", 1]]) };
     const ws = [worker("wa", "a", "builder", null)];
