@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const BEND_VERSION = "2.0.37";
+const BEND_VERSION = "2.0.41";
 const KERNEL = path.resolve(import.meta.dir, "../src/captain/kernel");
 const FILES = ["SPEC.bend", "LAWS.bend", "main.bend", "PROOF.bend"];
 
@@ -85,7 +85,10 @@ function run(tmp: string): void {
   if (version !== `bend ${BEND_VERSION}`) throw new Error(`need bend ${BEND_VERSION}, found "${version}"`);
 
   const verdict = bend(KERNEL, "PROOF.bend", "--verdict");
-  if (!verdict.includes("ALL PROOFS CHECK")) throw new Error(`PROOF.bend --verdict failed:\n${verdict}`);
+  if (!verdict.includes("ALL PROOFS CHECK"))
+    throw new Error(
+      `PROOF.bend --verdict failed (it needs Lean 4.34.0, see .github/actions/setup-bend):\n${verdict}`,
+    );
   console.log("check:kernel: PROOF.bend --verdict: ALL PROOFS CHECK");
 
   const built = path.join(tmp, "kernel.mjs");

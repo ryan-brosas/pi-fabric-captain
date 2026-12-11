@@ -7,7 +7,7 @@ Read `README.md` for the goal and architecture of `pi-fabric-captain`.
 Run all commands from `/mnt/hdd2/projects/pi-fabric-captain`.
 
 - Install dependencies: `bun install`
-- Full check (typecheck, lint, format, line-limit guard, kernel proof gate, build; needs Bend 2.0.37 on `PATH`): `bun run check`
+- Full check (typecheck, lint, format, line-limit guard, kernel proof gate, build; needs Bend 2.0.41 on `PATH`, and for `--verdict` the Lean 4.34.0 toolchain, `elan toolchain install leanprover/lean4:v4.34.0`): `bun run check`
 - Kernel proof gate only (`--verdict`, `kernel.mjs` rebuild diff, broken-kernel mutants): `bun run check:kernel`
 - Rebuild `src/captain/kernel/kernel.mjs` after editing `main.bend`: `bun run build:kernel`
 - Typecheck only: `bun run typecheck`

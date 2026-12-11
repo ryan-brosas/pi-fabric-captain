@@ -86,10 +86,14 @@ const k = Object.fromEntries(
   }),
 ) as Record<(typeof NAMES)[number], KernelFn>;
 
-const tag = (name: string, fields: Record<string, unknown> = {}): Tagged => ({
-  $: `SPEC.${name}`,
-  ...fields,
-});
+const tag = (name: string, fields: Record<string, unknown> = {}): Tagged => ({ $: name, ...fields });
+
+// Bend 2.0.38 renamed compiled constructors ("SPEC.Off" became "Off"). An input with a stale name
+// falls silently into another match arm, so refuse to load a kernel.mjs that names them differently.
+const sample = (k.merge_target() as Tagged | null)?.$;
+if (sample !== "Integration" || k.caps_set(tag("Off"), tag("Off")) !== false) {
+  throw new Error(`kernel.mjs names constructors differently from kernel.ts (got ${JSON.stringify(sample)})`);
+}
 
 function nat(what: string, n: number): number {
   if (!Number.isInteger(n) || n < 0 || n > MAX_NAT) {
@@ -140,14 +144,10 @@ const REF_TAGS: Record<RefKind, string> = {
   slice: "SliceBranch",
   other: "Other",
 };
-const NEXT: Record<string, Next> = {
-  "SPEC.Retry": "retry",
-  "SPEC.Split": "split",
-  "SPEC.Escalate": "escalate",
-};
-const REBASE: Record<string, Rebase> = { "SPEC.Reverify": "reverify", "SPEC.Rebuild": "rebuild" };
+const NEXT: Record<string, Next> = { Retry: "retry", Split: "split", Escalate: "escalate" };
+const REBASE: Record<string, Rebase> = { Reverify: "reverify", Rebuild: "rebuild" };
 const REF_KINDS: Record<string, RefKind> = Object.fromEntries(
-  Object.entries(REF_TAGS).map(([kind, t]) => [`SPEC.${t}`, kind as RefKind]),
+  Object.entries(REF_TAGS).map(([kind, t]) => [t, kind as RefKind]),
 );
 
 const lens = (l: Lens): Tagged => tag(pick("lens", l, LENS_TAGS));
