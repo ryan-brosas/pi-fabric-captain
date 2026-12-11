@@ -1,12 +1,17 @@
 import { describe, expect, test } from "bun:test";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { SliceFrozenError } from "../src/captain/frozen.js";
-import { undoMerge } from "../src/captain/git-merge-undo.js";
+import { recoverMerges, undoMerge } from "../src/captain/git-merge-undo.js";
 import { prepareBaseWorktree } from "../src/captain/git-refinery.js";
+import { type MergeWriter, readWriter } from "../src/captain/merge-writer.js";
 import { runStep } from "../src/captain/step/runner.js";
 import type { AppliedEffect } from "../src/captain/step/types.js";
 import type { CaptainStore } from "../src/captain/store.js";
+import { MergeLostError } from "../src/captain/store-merges.js";
 import { commitFile, FakeHost, fast, git, withRepo } from "./step-fixtures.js";
 
 function sql(store: CaptainStore, statement: string): void {
@@ -17,6 +22,16 @@ function sql(store: CaptainStore, statement: string): void {
     db.close();
   }
 }
+
+/** A merges_in_flight row of mission m, written by this process unless `writer` says otherwise. */
+const inFlight = (sliceId: string, preHead: string, sliceHead: string, writer = readWriter(process.pid)) => ({
+  missionSlug: "m",
+  sliceId,
+  preHead,
+  sliceHead,
+  startedAt: 1,
+  writer,
+});
 
 const mission = (store: CaptainStore) => {
   const m = store.initMission({ slug: "m", goal: "Race", caps: { tokens: 10_000, minutes: 1000 } });
@@ -47,7 +62,8 @@ describe("End from an overlapping run: no slice write lands after it (Q45 review
       sql(store, "UPDATE slices SET status = 'completed' WHERE id = 'b'");
       const writes = (id: string) => {
         expect(() => store.markSliceCompleted("m", id)).toThrow(SliceFrozenError);
-        expect(() => store.markSliceIntegrated("m", id, "sha")).toThrow(SliceFrozenError);
+        const heads = { preHead: "pre", sliceHead: "head" };
+        expect(() => store.markSliceIntegrated("m", id, "sha", heads)).toThrow(SliceFrozenError);
         expect(store.releaseSlice("m", id, "why", "blocked").ok).toBe(false);
         const e = store.failures.escalate(
           "m",
@@ -56,7 +72,7 @@ describe("End from an overlapping run: no slice write lands after it (Q45 review
           1,
         );
         expect(e.ok).toBe(false);
-        expect(() => store.merges.begin("m", id, "pre", "head", 1)).toThrow(SliceFrozenError);
+        expect(() => store.merges.begin(inFlight(id, "pre", "head"))).toThrow(SliceFrozenError);
         expect(store.merges.list("m")).toHaveLength(0);
       };
       writes("a");
@@ -212,7 +228,7 @@ describe("a merge made and never recorded (re-check 2 must-fix)", () => {
       const real = store.markSliceIntegrated.bind(store);
       const refusedThenCrash = (): never => {
         expect(store.meter.end("m", "another run", Date.now())).toBe(true);
-        expect(() => real("m", "a", "sha")).toThrow(SliceFrozenError);
+        expect(() => real("m", "a", "sha", { preHead: "pre", sliceHead: "head" })).toThrow(SliceFrozenError);
         return crash();
       };
       const { m, pre } = await crashAfterMerge(store, host, refusedThenCrash, "dropped");
@@ -269,7 +285,7 @@ describe("a merge made and never recorded (re-check 2 must-fix)", () => {
       expect(store.getSlice("m", "a")?.headSha).toBe(tip);
       expect(store.merges.list("m")).toHaveLength(0);
       // A recorded merge is never undone, even with a stray row for it.
-      store.merges.begin("m", "a", pre, git(m.repoRoot, ["rev-parse", `${tip}^2`]), 1);
+      store.merges.begin(inFlight("a", pre, git(m.repoRoot, ["rev-parse", `${tip}^2`])));
       expect((await runStep(store, "m", { host, ...fast })).merges).toEqual([
         { sliceId: "a", outcome: "nothing" },
       ]);
@@ -284,7 +300,7 @@ describe("a merge made and never recorded (re-check 2 must-fix)", () => {
       prepareBaseWorktree(store, "m");
       commitFile(m.integrationDir, "y/earlier.txt", "an earlier merge\n");
       const pre = git(m.repoRoot, ["rev-parse", m.integrationBranch]);
-      const row = { missionSlug: "m", sliceId: "a", preHead: pre, sliceHead: pre, startedAt: 1 };
+      const row = inFlight("a", pre, pre);
       // "Already up to date": the merge made no commit, so the earlier history must stay.
       expect(undoMerge(m, row)).toEqual({ outcome: "nothing" });
       expect(git(m.repoRoot, ["rev-parse", m.integrationBranch])).toBe(pre);
@@ -292,6 +308,234 @@ describe("a merge made and never recorded (re-check 2 must-fix)", () => {
       const other = git(m.repoRoot, ["rev-parse", m.integrationBranch]);
       expect(undoMerge(m, row).outcome).toBe("left");
       expect(git(m.repoRoot, ["rev-parse", m.integrationBranch])).toBe(other);
+    }),
+  );
+});
+
+const fixture = (name: string) => JSON.stringify(path.join(import.meta.dir, "fixtures", name));
+const bun = JSON.stringify(process.execPath);
+
+/** Runs `fn` with a live helper process (`sleep`), as a second run still merging would be. */
+async function withLiveProcess(fn: (child: ChildProcess & { pid: number }) => Promise<void>): Promise<void> {
+  const child = spawn("sleep", ["60"], { stdio: "ignore" });
+  try {
+    if (child.pid === undefined) throw new Error("sleep did not start");
+    await fn(child as ChildProcess & { pid: number });
+  } finally {
+    child.kill("SIGKILL");
+  }
+}
+
+/** A stray merge of slice a (its record crashed) whose row names `writer` as the process merging it. */
+async function strayMergeBy(store: CaptainStore, writer: MergeWriter) {
+  const stray = await crashAfterMerge(store, new FakeHost(), crash);
+  const w = `writer_pid = ${writer.pid}, writer_boot = '${writer.bootId}', writer_start = ${writer.startTicks}`;
+  sql(store, `UPDATE merges_in_flight SET ${w} WHERE slice_id = 'a'`);
+  expect(store.merges.list("m")[0]?.writer).toEqual(writer);
+  return stray;
+}
+
+const tipOf = (m: { repoRoot: string; integrationBranch: string }) =>
+  git(m.repoRoot, ["rev-parse", m.integrationBranch]);
+
+describe("one run never undoes another run's live merge (re-check 3 must-fix)", () => {
+  test(
+    "a second run's step start during the post-merge checks never undoes the live merge",
+    withRepo(async (repo, store) => {
+      const m = mission(store);
+      prepareBaseWorktree(store, "m");
+      const pre = tipOf(m);
+      const seen = path.join(os.tmpdir(), `captain-other-run-${process.pid}-${Date.now()}.json`);
+      // The post-merge check is a separate process running a step start's recovery on the same store.
+      const other = `${bun} ${fixture("recover-merges.ts")} ${JSON.stringify(repo)} m > ${JSON.stringify(seen)}`;
+      const host = new FakeHost();
+      try {
+        for (let i = 0; i < 12 && store.getSlice("m", "a")?.status !== "integrated"; i += 1)
+          await runStep(store, "m", { host, ...fast, postMergeCommands: [other] });
+        expect(store.getSlice("m", "a")?.status).toBe("integrated");
+        const tip = tipOf(m);
+        expect(tip).not.toBe(pre);
+        expect(store.getSlice("m", "a")?.headSha).toBe(tip);
+        expect(git(repo, ["rev-parse", `${tip}^1`])).toBe(pre);
+        const found = JSON.parse(fs.readFileSync(seen, "utf8"));
+        expect(found).toEqual([
+          { sliceId: "a", outcome: "skipped", reason: expect.stringContaining("still running") },
+        ]);
+        expect(store.merges.list("m")).toHaveLength(0);
+      } finally {
+        fs.rmSync(seen, { force: true });
+      }
+    }),
+  );
+
+  test(
+    "a row whose writer still runs on this boot is kept, and the branch keeps its merge",
+    withRepo(async (_repo, store) => {
+      mission(store);
+      await withLiveProcess(async (child) => {
+        const { m, stray } = await strayMergeBy(store, readWriter(child.pid));
+        const r = recoverMerges(store, "m", Date.now());
+        expect(r).toEqual([
+          { sliceId: "a", outcome: "skipped", reason: expect.stringContaining(`pid ${child.pid}`) },
+        ]);
+        expect(tipOf(m)).toBe(stray);
+        expect(store.merges.list("m")).toHaveLength(1);
+      });
+    }),
+  );
+
+  test(
+    "a row whose writer pid is dead is recovered",
+    withRepo(async (_repo, store) => {
+      mission(store);
+      const done = spawnSync("true");
+      const writer = { ...readWriter(process.pid), pid: done.pid ?? 0 };
+      expect(fs.existsSync(`/proc/${writer.pid}`)).toBe(false);
+      const { m, pre } = await strayMergeBy(store, writer);
+      expect(recoverMerges(store, "m", Date.now())).toEqual([{ sliceId: "a", outcome: "undone" }]);
+      expect(tipOf(m)).toBe(pre);
+      expect(store.merges.list("m")).toHaveLength(0);
+    }),
+  );
+
+  test(
+    "a row whose pid was reused by another process (other start time) is recovered",
+    withRepo(async (_repo, store) => {
+      mission(store);
+      await withLiveProcess(async (child) => {
+        const live = readWriter(child.pid);
+        const { m, pre } = await strayMergeBy(store, { ...live, startTicks: live.startTicks + 1 });
+        expect(recoverMerges(store, "m", Date.now())).toEqual([{ sliceId: "a", outcome: "undone" }]);
+        expect(tipOf(m)).toBe(pre);
+      });
+    }),
+  );
+
+  test(
+    "a row written on another boot is recovered, even when its pid and start time match a live process",
+    withRepo(async (_repo, store) => {
+      mission(store);
+      await withLiveProcess(async (child) => {
+        const { m, pre } = await strayMergeBy(store, { ...readWriter(child.pid), bootId: "an-earlier-boot" });
+        expect(recoverMerges(store, "m", Date.now())).toEqual([{ sliceId: "a", outcome: "undone" }]);
+        expect(tipOf(m)).toBe(pre);
+      });
+    }),
+  );
+
+  test(
+    "when /proc can't be read the writer counts as alive: the row is kept and reported, never undone",
+    withRepo(async (_repo, store) => {
+      mission(store);
+      const { m, stray } = await strayMergeBy(store, { ...readWriter(process.pid), pid: 1 });
+      const noProc = fs.mkdtempSync(path.join(os.tmpdir(), "captain-noproc-"));
+      try {
+        const r = recoverMerges(store, "m", Date.now(), noProc);
+        expect(r).toEqual([
+          { sliceId: "a", outcome: "skipped", reason: expect.stringContaining("can't read") },
+        ]);
+        expect(tipOf(m)).toBe(stray);
+        expect(store.merges.list("m")).toHaveLength(1);
+      } finally {
+        fs.rmSync(noProc, { recursive: true, force: true });
+      }
+    }),
+  );
+
+  test(
+    "markSliceIntegrated refuses when the slice's merge row is gone or names another merge",
+    withRepo(async (_repo, store) => {
+      mission(store);
+      sql(store, "UPDATE slices SET status = 'completed' WHERE id = 'a'");
+      const heads = { preHead: "pre", sliceHead: "head" };
+      expect(() => store.markSliceIntegrated("m", "a", "sha", heads)).toThrow(MergeLostError);
+      store.merges.begin(inFlight("a", "pre", "head"));
+      expect(() => store.markSliceIntegrated("m", "a", "sha", { ...heads, preHead: "other" })).toThrow(
+        MergeLostError,
+      );
+      expect(() => store.markSliceIntegrated("m", "a", "sha", { ...heads, sliceHead: "other" })).toThrow(
+        MergeLostError,
+      );
+      expect(store.getSlice("m", "a")?.status).toBe("completed");
+      expect(store.merges.list("m")).toHaveLength(1);
+      expect(store.markSliceIntegrated("m", "a", "sha", heads).status).toBe("integrated");
+      expect(store.merges.list("m")).toHaveLength(0);
+    }),
+  );
+
+  test(
+    "integrateSlice refuses to record when the tip moved back during the checks: nothing stays, the refused merge escalates",
+    withRepo(async (repo, store) => {
+      const m = mission(store);
+      prepareBaseWorktree(store, "m");
+      const pre = tipOf(m);
+      const host = new FakeHost();
+      const options = { host, ...fast, postMergeCommands: ["git reset -q --hard HEAD^1"] };
+      const applied: AppliedEffect[] = [];
+      for (let i = 0; i < 12 && !resultOf(applied, "merge"); i += 1)
+        applied.push(...(await runStep(store, "m", options)).applied);
+      const merge = resultOf(applied, "merge");
+      expect(merge).toMatchObject({ ok: false });
+      expect(merge && !merge.ok ? merge.reason : "").toContain("the integration branch no longer holds it");
+      expect(tipOf(m)).toBe(pre);
+      // Released to completed, then the step's refused-merge follow-up escalates it, as for any refused merge.
+      expect(store.getSlice("m", "a")?.status).toBe("blocked");
+      expect(store.cards.open("m")).toHaveLength(1);
+      expect(store.getSlice("m", "a")?.lastError).toMatch(/is at [0-9a-f]+, not merge [0-9a-f]+/);
+      expect(store.merges.list("m")).toHaveLength(0);
+      expect(git(repo, ["log", "--format=%s", m.integrationBranch])).not.toContain("integrate a");
+    }),
+  );
+
+  test(
+    "integrateSlice refuses to record when the tip moved on past the merge: the slice blocks with a card",
+    withRepo(async (_repo, store) => {
+      const m = mission(store);
+      prepareBaseWorktree(store, "m");
+      const host = new FakeHost();
+      const options = { host, ...fast, postMergeCommands: ["git commit -q --allow-empty -m on-top"] };
+      const applied: AppliedEffect[] = [];
+      for (let i = 0; i < 12 && !resultOf(applied, "merge"); i += 1)
+        applied.push(...(await runStep(store, "m", options)).applied);
+      expect(resultOf(applied, "merge")).toMatchObject({ ok: false });
+      expect(store.getSlice("m", "a")?.status).toBe("blocked");
+      expect(store.getSlice("m", "a")?.lastError).toContain("may stay on the branch");
+      expect(store.cards.open("m")).toHaveLength(1);
+      expect(git(m.repoRoot, ["log", "-1", "--format=%s", m.integrationBranch])).toBe("on-top");
+      expect(store.merges.list("m")).toHaveLength(0);
+      const events = new DatabaseSync(store.dbPath, { readOnly: true });
+      try {
+        expect(events.prepare("SELECT kind FROM events WHERE kind LIKE 'merge.%'").all()).toEqual([
+          { kind: "merge.left" },
+        ]);
+      } finally {
+        events.close();
+      }
+    }),
+  );
+
+  test(
+    "End during a failing post-merge check: the merge is undone, its row cleared and merge.undone recorded",
+    withRepo(async (repo, store) => {
+      const m = mission(store);
+      prepareBaseWorktree(store, "m");
+      const pre = tipOf(m);
+      const end = `${bun} ${fixture("end-mission.ts")} ${JSON.stringify(repo)} m`;
+      const host = new FakeHost();
+      const options = { host, ...fast, postMergeCommands: [end, "false"] };
+      for (let i = 0; i < 12 && store.getMission("m")?.status === "active"; i += 1)
+        await runStep(store, "m", options);
+      expect(store.getMission("m")?.status).toBe("aborted");
+      expect(tipOf(m)).toBe(pre);
+      expect(store.merges.list("m")).toHaveLength(0);
+      const events = new DatabaseSync(store.dbPath, { readOnly: true });
+      try {
+        expect(events.prepare("SELECT kind FROM events WHERE kind LIKE 'merge.%'").all()).toEqual([
+          { kind: "merge.undone" },
+        ]);
+      } finally {
+        events.close();
+      }
     }),
   );
 });

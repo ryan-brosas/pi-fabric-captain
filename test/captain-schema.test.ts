@@ -16,7 +16,7 @@ const SCHEMA_HASHES: Record<number, string> = {
   4: "c816f6f8a2767afac8c0c8f531c53f5cc8b7a02ff08c877a7a85b703aed586d6",
   5: "6e712ddf97a3b74a78add601b059000c516bc87690498951e0b73e37b7eec011",
   6: "ce5479e15e993e81b260ba49f13894313b15b7deb42b3a9e61ef69246e94d1f3",
-  7: "fffc9e6701ebe7ba6befde5225bc5c0978b55fd02c3d396c16f92d0488ef33b2",
+  7: "3c2ebf595c4e58f77a610ca17501d657ce005d4df7e1a31278371e46e0a3b335",
 };
 
 function withTemp<T>(fn: (repo: string) => T): T {

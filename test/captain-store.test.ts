@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { meters } from "../src/captain/caps.js";
+import { readWriter } from "../src/captain/merge-writer.js";
 import { scopesOverlap } from "../src/captain/scope.js";
 import { CaptainStore } from "../src/captain/store.js";
 import { refuseFencedCwd } from "../src/herdr/spawn-fence.js";
@@ -190,7 +191,10 @@ describe("CaptainStore (SQLite WAL + Capy Drive + kernel caps + scope leases)", 
       store.addSpend("alpha", { tokens: 999 });
       expect(store.claimSlice("alpha", "s3").ok).toBe(true);
 
-      store.markSliceIntegrated("alpha", "s1", "abc123");
+      const heads = { preHead: "pre", sliceHead: "abc123" };
+      const writer = readWriter(process.pid);
+      store.merges.begin({ missionSlug: "alpha", sliceId: "s1", ...heads, startedAt: 1, writer });
+      store.markSliceIntegrated("alpha", "s1", "abc123", heads);
       const spent = store.addSpend("alpha", { tokens: 1, workerSeconds: 90 });
       expect(spent.spend).toEqual({ tokens: 1000, workerSeconds: 90, dollarCents: 0 });
       const capBlocked = store.claimSlice("alpha", "s4");

@@ -8,7 +8,7 @@ import { LENSES } from "./kernel.js";
 import { doneSliceIds, findScopeConflicts } from "./scope.js";
 import { CardTable, type NoteInput } from "./store-cards.js";
 import { FailureTable } from "./store-failures.js";
-import { MergeTable } from "./store-merges.js";
+import { type MergeHeads, MergeTable } from "./store-merges.js";
 import { MeterTable } from "./store-meter.js";
 import { type RebaseEnd, RebaseTable } from "./store-rebases.js";
 import {
@@ -492,19 +492,20 @@ export class CaptainStore {
     return { ok: true, slice: updated };
   }
 
-  markSliceIntegrated(missionSlug: string, sliceId: string, mergeSha: string): SliceRecord {
+  markSliceIntegrated(slug: string, sliceId: string, mergeSha: string, heads: MergeHeads): SliceRecord {
     this.transaction(() => {
-      refuseFrozen(this.db, missionSlug, sliceId);
+      refuseFrozen(this.db, slug, sliceId);
+      this.merges.refuseLost(slug, sliceId, heads);
       this.db
         .prepare(
           "UPDATE slices SET status = 'integrated', head_sha = ?, last_error = NULL, updated_at = ? WHERE mission_slug = ? AND id = ?",
         )
-        .run(mergeSha, Date.now(), missionSlug, sliceId);
-      this.recordEvent(missionSlug, "slice.integrated", { mergeSha }, sliceId);
-      this.merges.clear(missionSlug, sliceId);
+        .run(mergeSha, Date.now(), slug, sliceId);
+      this.recordEvent(slug, "slice.integrated", { mergeSha }, sliceId);
+      this.merges.clear(slug, sliceId);
     });
-    this.writeSnapshot(missionSlug);
-    const updated = this.getSlice(missionSlug, sliceId);
+    this.writeSnapshot(slug);
+    const updated = this.getSlice(slug, sliceId);
     if (!updated) throw new Error(`Failed to reload slice ${sliceId}`);
     return updated;
   }

@@ -3,11 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { SliceFrozenError } from "./frozen.js";
 import { unsafeBelow } from "./fs-paths.js";
-import { type MergeUndo, undoMerge } from "./git-merge-undo.js";
+import { type MergeUndo, releaseLostMerge, undoMerge } from "./git-merge-undo.js";
 import { LENSES, mayMerge, mayWrite, mergeTarget, type RefKind } from "./kernel.js";
+import { type MergeWriter, readWriter } from "./merge-writer.js";
 import { classifyRisk } from "./risk.js";
 import { fileList } from "./step/rebase.js";
 import type { CaptainStore } from "./store.js";
+import { MergeLostError } from "./store-merges.js";
 import type { CommandReceipt, IntegrateResult, MissionRecord, SliceRecord, VerifyReceipt } from "./types.js";
 
 function git(cwd: string, args: string[]): string {
@@ -512,15 +514,24 @@ export function integrateSlice(
 
   // Recorded before the merge, in a transaction that refuses a dropped slice or an ended mission, so a crash
   // anywhere up to the record or release leaves a row the next step undoes (recoverMerges).
+  // Its writer (this process) is recorded so another run's recovery skips it while this process lives.
+  let writer: MergeWriter;
+  try {
+    writer = readWriter(process.pid);
+  } catch (err) {
+    return refuse(`Can't read this process's identity from /proc, so a merge could not be recovered: ${err}`);
+  }
+  const preHead = git(mission.integrationDir, ["rev-parse", "HEAD"]);
   const inFlight = {
     missionSlug: slug,
     sliceId,
-    preHead: git(mission.integrationDir, ["rev-parse", "HEAD"]),
+    preHead,
     sliceHead: liveHead,
     startedAt: Date.now(),
+    writer,
   };
   try {
-    store.merges.begin(slug, sliceId, inFlight.preHead, liveHead, inFlight.startedAt);
+    store.merges.begin(inFlight);
   } catch (err) {
     if (!(err instanceof SliceFrozenError)) throw err;
     return refuse(err.message);
@@ -557,9 +568,14 @@ export function integrateSlice(
     if (receipt.exitCode !== 0) {
       // Only this slice's own merge commit is undone: an "Already up to date" merge made none.
       const undo = undoMerge(mission, inFlight);
-      if (undo.outcome === "left") store.merges.settle(inFlight, undo, Date.now());
       const what = revertText(undo, mergeSha);
-      store.releaseSlice(slug, sliceId, `Post-merge check failed (${cmd}); ${what}`, "reverted");
+      const released = store.releaseSlice(
+        slug,
+        sliceId,
+        `Post-merge check failed (${cmd}); ${what}`,
+        "reverted",
+      );
+      if (undo.outcome === "left" || !released.ok) store.merges.settle(inFlight, undo, Date.now());
       return {
         ok: false,
         reverted: true,
@@ -571,9 +587,21 @@ export function integrateSlice(
 
   // Another run can end the mission while this merge runs. markSliceIntegrated re-checks the mission and the
   // slice in the transaction that records the merge; if End won, the merge commit is undone, not kept.
+  // Another run's recovery may have reset the branch under the checks: record only a merge the branch holds,
+  // and only while its row is still this merge (markSliceIntegrated checks that in its transaction).
+  const tip = tryGit(mission.integrationDir, [
+    "rev-parse",
+    "--verify",
+    `refs/heads/${mission.integrationBranch}`,
+  ]);
   try {
-    store.markSliceIntegrated(slug, sliceId, mergeSha);
+    if (tip.stdout !== mergeSha)
+      throw new MergeLostError(
+        `${mission.integrationBranch} is at ${tip.stdout || "?"}, not merge ${mergeSha}`,
+      );
+    store.markSliceIntegrated(slug, sliceId, mergeSha, inFlight);
   } catch (err) {
+    if (err instanceof MergeLostError) return refuse(releaseLostMerge(store, mission, inFlight, err.message));
     if (!(err instanceof SliceFrozenError)) throw err;
     const undo = undoMerge(mission, inFlight);
     store.merges.settle(inFlight, undo, Date.now());

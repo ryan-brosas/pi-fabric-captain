@@ -209,6 +209,8 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
         for (const m of r.merges) {
           if (m.outcome === "left")
             err(`step ${r.step} MERGE LEFT - slice ${m.sliceId}'s unrecorded merge stays: ${m.reason}`);
+          else if (m.outcome === "skipped")
+            err(`step ${r.step} merge - kept slice ${m.sliceId}'s merge in flight, not undone: ${m.reason}`);
           else if (m.outcome === "undone")
             out(`step ${r.step} merge - undid slice ${m.sliceId}'s unrecorded merge`);
         }
