@@ -6,8 +6,15 @@ import { DatabaseSync } from "node:sqlite";
 import { RUN_EXIT } from "../src/captain/service/types.js";
 import { runStep } from "../src/captain/step/runner.js";
 import type { WorkerHost } from "../src/captain/step/types.js";
-import { main } from "../src/cli.js";
+import { type CliDeps, main as cliMain } from "../src/cli.js";
 import { FakeHost, fast, git, kinds, withRepo } from "./step-fixtures.js";
+
+/** A missing env file: a developer's real ~/.config/pi-fabric-captain/env must not change these tests. */
+const NO_ENV_FILE = path.join(os.tmpdir(), `captain-run-no-env-${process.pid}`, "env");
+
+/** `main` with the env file defaulted to NO_ENV_FILE; a test that sets `envFile` still wins. */
+const main = (argv: readonly string[], deps: CliDeps = {}) =>
+  cliMain(argv, { envFile: NO_ENV_FILE, ...deps });
 
 /**
  * A `wait` that fails the run after 100 idle waits, so a run that never ends (for example a regression in
