@@ -54,11 +54,16 @@ const marks = (store: CaptainStore) =>
   count(store, "SELECT count(*) AS n FROM events WHERE kind = 'mission.manual'");
 
 /** A manual `run <repo> m` whose builder of slice a hangs, ended unfinished (as by a failure or Ctrl-C). */
-async function manualRun(repo: string, host: FakeHost, errs: string[] = []): Promise<number> {
+async function manualRun(
+  repo: string,
+  host: FakeHost,
+  errs: string[] = [],
+  out: string[] = [],
+): Promise<number> {
   return main(["run", repo, "m"], {
     host,
     envFile: NO_ENV_FILE,
-    out: () => {},
+    out: (l) => out.push(l),
     err: (l) => errs.push(l),
     wait: async () => {
       throw new Error("interrupted");
@@ -66,15 +71,36 @@ async function manualRun(repo: string, host: FakeHost, errs: string[] = []): Pro
   });
 }
 
-const unitRun = (repo: string, host: FakeHost, lines: string[] = []) =>
-  main(["run", "--unit", UNIT, repo], {
+/** Effect lines plus waits a `unitRun` may take; every test here needs far fewer (n4). */
+const UNIT_RUN_BOUND = 500;
+
+/**
+ * `run --unit` over the repo, bounded: a drive still going after UNIT_RUN_BOUND effect lines and waits
+ * fails with that message instead of hanging (its waits resolve at once, so a test timeout never fires).
+ */
+async function unitRun(repo: string, host: FakeHost, lines: string[] = []): Promise<number> {
+  let ticks = 0;
+  const over = new Error(
+    `unitRun: the unit still drove after ${UNIT_RUN_BOUND} effect lines and waits; does a watched mission start work?`,
+  );
+  const tick = () => {
+    ticks += 1;
+    if (ticks > UNIT_RUN_BOUND) throw over;
+  };
+  const code = await main(["run", "--unit", UNIT, repo], {
     host,
     run: quiet,
     envFile: NO_ENV_FILE,
-    wait: async () => {},
-    out: (l) => lines.push(l),
+    wait: async () => tick(),
+    out: (l) => {
+      tick();
+      lines.push(l);
+    },
     err: (l) => lines.push(l),
   });
+  if (ticks > UNIT_RUN_BOUND) throw over;
+  return code;
+}
 
 /** Finishes a hanging builder as its agent would: commits its file and writes its report with its token. */
 function finishBuilder(host: FakeHost, sliceId: string): void {
@@ -140,7 +166,11 @@ describe("Q50: a mission run by hand stays yours until start", () => {
       markStarted(store, "m");
       const host = new FakeHost({ a: { hang: true } });
       const errs: string[] = [];
-      expect(await manualRun(repo, host, errs)).toBe(RUN_EXIT.error);
+      const out: string[] = [];
+      expect(await manualRun(repo, host, errs, out)).toBe(RUN_EXIT.error);
+      // N4's note is on stdout: neither stream says a started mission is yours.
+      expect(errs).toEqual(["run m failed: interrupted"]);
+      expect(out.join("\n")).not.toContain("run by hand");
       expect(errs.join("\n")).not.toContain("run by hand");
       expect(store.meter.manualMissions()).toEqual(new Set());
       expect(marks(store)).toBe(0);
@@ -161,7 +191,11 @@ describe("Q50: a mission run by hand stays yours until start", () => {
       await runMission(store, "m", { host, ...fast, maxSteps: 1, wait: async () => {} }).catch(() => {});
       expect(store.listUnsettledWorkers("m").length).toBe(1);
       expect(store.meter.startedMissions().has("m")).toBe(true);
-      expect(await manualRun(repo, host)).toBe(RUN_EXIT.error);
+      const errs: string[] = [];
+      const out: string[] = [];
+      expect(await manualRun(repo, host, errs, out)).toBe(RUN_EXIT.error);
+      expect(errs).toEqual(["run m failed: interrupted"]);
+      expect(out.join("\n")).not.toContain("run by hand");
       expect(marks(store)).toBe(0);
       expect(serviceDrive(store, "m")).toBe("drives");
     }),
@@ -443,7 +477,11 @@ describe("Q50: a mission run by hand stays yours until start", () => {
       expect(await unitRun(repo, host)).toBe(RUN_EXIT.merged);
       expect(store.merges.list("m").length).toBe(0);
       expect(statuses(store, "m")).toEqual(["integrated"]);
-      expect(git(m.integrationDir, "log", "--format=%s", "-3")).not.toContain("half\n");
+      // The half-done merge commit is on the integration branch no more (exit 1: not an ancestor).
+      const onBranch = spawnSync("git", ["merge-base", "--is-ancestor", mergeSha, m.integrationBranch], {
+        cwd: m.integrationDir,
+      });
+      expect(onBranch.status).toBe(1);
     }),
     60_000,
   );
