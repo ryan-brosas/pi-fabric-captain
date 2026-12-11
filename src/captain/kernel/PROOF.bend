@@ -324,3 +324,72 @@ def Laws.cleanup_rule(a, contained):
 
 def Laws.landed_needs_main():
   {==}
+
+# x && True is x.
+def and_true_r(x: Bool) -> {(x && True{}) == x : Bool}:
+  match x:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+# x && y implies x.
+def and_implies(x: Bool, y: Bool) -> {Spec.implies(x && y, x) == True{} : Bool}:
+  match x:
+    case True{}:
+      match y:
+        case True{}:
+          {==}
+        case False{}:
+          {==}
+    case False{}:
+      {==}
+
+# ---- Unknown token spend ----
+# These theorems have no law in LAWS.bend. `bend PROOF.bend --verdict` still type-checks every def
+# in this file, so a kernel that breaks one fails the gate; check:kernel has a broken kernel for each.
+
+# may_start_read, stated in SPEC terms: start_rule, minus a failed read under a token cap.
+def may_start_read_eq(+t: Spec.Meter, +m: Spec.Meter, +d: Spec.Meter, +rf: Bool) -> {K.may_start_read(t, m, d, rf) == ((Spec.room(t) && Spec.room(m) && Spec.room(d)) && Bool.not(Spec.is_on(t) && rf)) : Bool}:
+  %room_eq(t) : {K.may_start_read(t, m, d, rf) == ((_ && Spec.room(m) && Spec.room(d)) && Bool.not(Spec.is_on(t) && rf)) : Bool}
+  %room_eq(m) : {K.may_start_read(t, m, d, rf) == ((K.room(t) && _ && Spec.room(d)) && Bool.not(Spec.is_on(t) && rf)) : Bool}
+  %room_eq(d) : {K.may_start_read(t, m, d, rf) == ((K.room(t) && K.room(m) && _) && Bool.not(Spec.is_on(t) && rf)) : Bool}
+  %set_eq(t) : {K.may_start_read(t, m, d, rf) == ((K.room(t) && K.room(m) && K.room(d)) && Bool.not(_ && rf)) : Bool}
+  {==}
+
+# Never more permissive than start_rule: may_start_read implies may_start.
+def may_start_read_implies_may_start(+t: Spec.Meter, +m: Spec.Meter, +d: Spec.Meter, +rf: Bool) -> {Spec.implies(K.may_start_read(t, m, d, rf), K.may_start(t, m, d)) == True{} : Bool}:
+  and_implies(K.may_start(t, m, d), Bool.not(K.set(t) && rf))
+
+# no_start_at_token_cap still binds it.
+def may_start_read_at_token_cap(+s: Nat, +c: Nat, +g: Nat, +m: Spec.Meter, +d: Spec.Meter, +rf: Bool, e: {(s < c : Nat) == False{} : Bool}) -> {K.may_start_read(Spec.On{s, c, g}, m, d, rf) == False{} : Bool}:
+  and_false(K.may_start(Spec.On{s, c, g}, m, d), Bool.not(K.set(Spec.On{s, c, g}) && rf), Laws.no_start_at_token_cap(s, c, g, m, d, e))
+
+# A failed read under a token cap never starts a worker.
+def failed_read_blocks_capped(+s: Nat, +c: Nat, +g: Nat, +m: Spec.Meter, +d: Spec.Meter) -> {K.may_start_read(Spec.On{s, c, g}, m, d, True{}) == False{} : Bool}:
+  and_false_r(K.may_start(Spec.On{s, c, g}, m, d), False{}, {==})
+
+# Without a failed read it is exactly may_start.
+def good_read_is_may_start(+t: Spec.Meter, +m: Spec.Meter, +d: Spec.Meter) -> {K.may_start_read(t, m, d, False{}) == K.may_start(t, m, d) : Bool}:
+  match t:
+    case Spec.Off{}:
+      and_true_r(K.may_start(Spec.Off{}, m, d))
+    case Spec.On{spent, cap, grace}:
+      and_true_r(K.may_start(Spec.On{spent, cap, grace}, m, d))
+
+# With no token cap an unknown spend never blocks: it is exactly may_start.
+def uncapped_read_is_may_start(+m: Spec.Meter, +d: Spec.Meter, +rf: Bool) -> {K.may_start_read(Spec.Off{}, m, d, rf) == K.may_start(Spec.Off{}, m, d) : Bool}:
+  and_true_r(K.may_start(Spec.Off{}, m, d))
+
+# blind_pause, stated in SPEC terms.
+def blind_pause_eq(+t: Spec.Meter, +b: Bool) -> {K.blind_pause(t, b) == (Spec.is_on(t) && b) : Bool}:
+  %set_eq(t) : {K.blind_pause(t, b) == (_ && b) : Bool}
+  {==}
+
+# A blind worker never pauses a mission with no token cap.
+def blind_pause_uncapped(b: Bool) -> {K.blind_pause(Spec.Off{}, b) == False{} : Bool}:
+  {==}
+
+# With a token cap a blind worker pauses it.
+def blind_pause_capped(s: Nat, c: Nat, g: Nat) -> {K.blind_pause(Spec.On{s, c, g}, True{}) == True{} : Bool}:
+  {==}

@@ -12,7 +12,8 @@ const BEND_VERSION = "2.0.41";
 const KERNEL = path.resolve(import.meta.dir, "../src/captain/kernel");
 const FILES = ["SPEC.bend", "LAWS.bend", "main.bend", "PROOF.bend"];
 
-// Each mutant breaks one agreed rule in main.bend. If main.bend changes so an anchor no longer
+// Each mutant breaks one agreed rule in main.bend. --verdict type-checks every def in PROOF.bend, so a
+// mutant may be caught by a law or by a PROOF.bend theorem with no law (the unknown-token-spend gate). If main.bend changes so an anchor no longer
 // matches, move the anchor to the new code; never delete a mutant to make this check pass.
 const MUTANTS: Array<{ name: string; from: string; to: string }> = [
   {
@@ -67,6 +68,26 @@ const MUTANTS: Array<{ name: string; from: string; to: string }> = [
     name: "treats a failed security review as retryable",
     from: "    case Spec.SecurityReviewer{}:\n      True{}",
     to: "    case Spec.SecurityReviewer{}:\n      False{}",
+  },
+  {
+    name: "starts on an unknown token spend under a token cap",
+    from: "may_start(t, m, d) && Bool.not(set(t) && read_failed)",
+    to: "may_start(t, m, d) && Bool.not(False{} && read_failed)",
+  },
+  {
+    name: "blocks starts on an unknown token spend with no token cap",
+    from: "Bool.not(set(t) && read_failed)",
+    to: "Bool.not(True{} && read_failed)",
+  },
+  {
+    name: "pauses a mission with no token cap on a blind worker",
+    from: "  set(t) && blind\n",
+    to: "  True{} && blind\n",
+  },
+  {
+    name: "never pauses on a blind worker",
+    from: "  set(t) && blind\n",
+    to: "  set(t) && False{}\n",
   },
   {
     name: "cleans up before main has the work",
