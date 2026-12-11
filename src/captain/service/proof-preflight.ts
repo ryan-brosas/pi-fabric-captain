@@ -218,12 +218,21 @@ function alive(pid: number): boolean {
   }
 }
 
-/** The checkout's git died by a stop signal (a terminal's Ctrl-C reaches it too): start ends by that signal. */
+/** The checkout's git died by a stop signal: a terminal's Ctrl-C to start's group, or a `kill` of git alone. */
 class StoppedBySignal extends Error {
-  constructor(readonly signal: NodeJS.Signals) {
-    super(`git was stopped by ${signal}`);
+  constructor(
+    readonly signal: NodeJS.Signals,
+    what: string,
+  ) {
+    super(`git ${what} was killed by ${signal}, which this process did not get; start stopped`);
   }
 }
+
+/**
+ * How long a start whose git died by a stop signal waits for that signal to reach its own handler. While git
+ * ran (`spawnSync`) the event loop was blocked, so a signal this process got too is still pending.
+ */
+const OWN_SIGNAL_WAIT_MS = 200;
 
 /**
  * Nit 2, 3: the files of `sha` in `dir`, written by the repo's own git with its own config and filters (as
@@ -241,7 +250,7 @@ function checkOut(root: string, sha: string, tmp: string, dir: string, deps: Pro
   ]) {
     const r = deps.run(deps.git, args, { timeoutMs: 600_000, env });
     const stop = STOP_SIGNALS.find((s) => s === r.signal);
-    if (stop) throw new StoppedBySignal(stop);
+    if (stop) throw new StoppedBySignal(stop, args.slice(5).join(" "));
     if (r.status !== 0) throw new Error(`git ${args.slice(5).join(" ")} failed: ${firstLine(r)}`);
   }
 }
@@ -268,7 +277,6 @@ export async function checkProofsAtStart(
   running.add(tmp);
   const dir = path.join(tmp, "repo");
   let keep = false;
-  let stopped: NodeJS.Signals | undefined;
   const unhook = onStopSignal(() => fs.rmSync(tmp, { recursive: true, force: true }));
   try {
     const plans = plansFor(scope.proofs, scope.laws.some(lawSource) ? scope.laws : []);
@@ -295,15 +303,16 @@ export async function checkProofsAtStart(
     if (failed.length === 0) deps.out(`proofs at ${scope.ref} checked in ${took} s`);
     return [...refusals, ...failed];
   } catch (e) {
-    if (e instanceof StoppedBySignal) stopped = e.signal;
+    // Re-check 2 (a): a terminal's Ctrl-C reached this process too, and its handler (still hooked) ends start by
+    // that signal (130) once the loop delivers it. A signal to git alone (`pkill git` beside Pi hosting
+    // `/captain start`) never fires it, so start fails with the line (exit 2) and the host lives on.
+    if (e instanceof StoppedBySignal) await new Promise((r) => setTimeout(r, OWN_SIGNAL_WAIT_MS));
     throw e;
   } finally {
     unhook();
     running.delete(tmp);
     fs.rmSync(keep ? dir : tmp, { recursive: true, force: true });
     if (keep) fs.rmSync(path.join(tmp, "index"), { force: true });
-    // Re-check nit 1: end by the signal that stopped git, as a stop signal during a check does (128 + n).
-    if (stopped) process.kill(process.pid, stopped);
   }
 }
 
