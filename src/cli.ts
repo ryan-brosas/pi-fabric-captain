@@ -17,6 +17,7 @@ import {
   closeOnSignal,
   driveRepo,
   missionExit,
+  serviceDrive,
   sweepAtBoot,
   UNIT_NAME,
 } from "./captain/service/lifecycle.js";
@@ -311,10 +312,18 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
       err(`No mission ${slug} in ${root}`);
       return RUN_EXIT.error;
     }
+    store.meter.markManual(slug, { pid: process.pid, at: Date.now() });
     await runMission(store, slug, options);
+    stillYours(store, root, slug, out);
     return missionExit(store, slug, out);
   } catch (e) {
     err(`run ${what} failed: ${e instanceof Error ? e.message : String(e)}`);
+    // N4: a run ended by an error leaves its mission yours too; a store that can't be read says nothing more.
+    if (store && args.unit === undefined && args.slug !== undefined) {
+      try {
+        stillYours(store, root, args.slug, out);
+      } catch {}
+    }
     return RUN_EXIT.error;
   } finally {
     unhook();
@@ -323,6 +332,20 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     ownPool?.close();
     lock?.release();
   }
+}
+
+/**
+ * Q50: a mission you run by hand that the service doesn't drive yet stays yours (`mission.manual`, which
+ * `run` writes before its first step) until `start`. One the service drives (started, or a 4.5a one with
+ * worker records) gets no mark, and the service takes it back when this run ends. When the run ends with the
+ * mission still yours and unfinished, this says so on stdout, just before where the mission stands, or after
+ * the error that ended the run.
+ */
+function stillYours(store: CaptainStore, root: string, slug: string, out: (l: string) => void): void {
+  if (serviceDrive(store, slug) === "manual")
+    out(
+      `${slug} is run by hand, so it stays yours: the service drives it only after pi-fabric-captain start ${root} ${slug}`,
+    );
 }
 
 /** The step loop's options for `run`; under the unit each effect line names its mission. */

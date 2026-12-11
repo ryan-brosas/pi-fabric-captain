@@ -149,7 +149,7 @@ export function takeDriverLock(repoRoot: string, role: DriverRole, opts: TakeOpt
     // process (Pi, for captain.start) would hold the repo's lock until it exits.
     held.delete(file);
     db.close();
-    throw err;
+    throw cannotWriteInfo(infoPath(file), err);
   }
   return { ok: true, lock: { path: file, holder, release: once(file) } };
 }
@@ -159,6 +159,14 @@ function cannotLock(file: string, err: unknown): Error {
   const why = err instanceof Error ? err.message : String(err);
   return new Error(
     `can't take the driver lock ${file}: ${why}; make sure this user can read and write it and its folder`,
+  );
+}
+
+/** 4.5d re-check 3 N1: a failed driver.json write names its folder and what to do, like `cannotLock`. */
+function cannotWriteInfo(info: string, err: unknown): Error {
+  const why = err instanceof Error ? err.message : String(err);
+  return new Error(
+    `can't write the driver info file ${info}: ${why}; make sure this user can write its folder ${path.dirname(info)}`,
   );
 }
 
