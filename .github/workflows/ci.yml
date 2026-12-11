@@ -20,6 +20,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Lint workflow files (actionlint, with shellcheck on run steps)
+        uses: docker://rhysd/actionlint:1.7.12
+        with:
+          args: -color
+
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0
