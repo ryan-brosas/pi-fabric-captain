@@ -160,6 +160,32 @@ describe("Q50: a mission run by hand stays yours until start", () => {
   );
 
   test(
+    "markManual writes the mark only when the mission doesn't count for the service and has none",
+    withRepo(async (_repo, store) => {
+      plan(store);
+      store.initMission({ slug: "s", goal: "started" });
+      markStarted(store, "s");
+      store.initMission({ slug: "w", goal: "4.5a, a worker record" });
+      store.addSlice({ missionSlug: "w", id: "x", title: "X", scopeGlobs: ["x/**"] });
+      await runMission(store, "w", {
+        host: new FakeHost({ x: { hang: true } }),
+        ...fast,
+        maxSteps: 1,
+        wait: async () => {},
+      }).catch(() => {});
+      expect(store.meter.markManual("s", { pid: 1, at: 1 })).toBe(false);
+      expect(store.meter.markManual("w", { pid: 1, at: 1 })).toBe(false);
+      expect(marks(store)).toBe(0);
+      expect(store.meter.markManual("m", { pid: 1, at: 1 })).toBe(true);
+      expect(store.meter.markManual("m", { pid: 1, at: 2 })).toBe(false);
+      expect(marks(store)).toBe(1);
+      expect(store.meter.startedMissions()).toEqual(new Set(["s", "w"]));
+      expect(store.meter.manualMissions()).toEqual(new Set(["m"]));
+    }),
+    60_000,
+  );
+
+  test(
     "the unit only watches a manual mission's live worker: metered, held to its caps (pause, then stop at cap + grace), nothing starts",
     withRepo(async (repo, store) => {
       plan(store, { minutes: 1 });

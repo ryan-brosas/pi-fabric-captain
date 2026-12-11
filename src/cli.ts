@@ -330,8 +330,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
  * service takes it back when this run ends. The note goes to stderr, beside the effect lines on stdout.
  */
 function manualMark(store: CaptainStore, root: string, slug: string, note: (l: string) => void): void {
-  if (serviceDrive(store, slug) === "not-started")
-    store.meter.markManual(slug, { pid: process.pid, at: Date.now() });
+  store.meter.markManual(slug, { pid: process.pid, at: Date.now() });
   if (serviceDrive(store, slug) === "manual")
     note(
       `${slug} is run by hand, so it stays yours: the service drives it only after pi-fabric-captain start ${root} ${slug}`,
