@@ -41,11 +41,12 @@ export interface CliDeps {
 }
 
 /**
- * The judge `run` hands to `runMission`: `PiFabricJudgeHost` with the default worker host. A caller that
+ * The judge `run` hands to `runMission`: `PiFabricJudgeHost` with the default worker host, starting the
+ * pi-fabric daemon before each judge when it is down. A caller that
  * brings its own worker host brings its own judge, or none, so its failures escalate.
  */
 export function judgeFor(deps: Pick<CliDeps, "host" | "judge">): JudgeHost | undefined {
-  return deps.host ? deps.judge : (deps.judge ?? new PiFabricJudgeHost());
+  return deps.host ? deps.judge : (deps.judge ?? new PiFabricJudgeHost({ ensureDaemon: true }));
 }
 
 interface RunArgs {
