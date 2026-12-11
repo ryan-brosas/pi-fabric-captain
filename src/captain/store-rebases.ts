@@ -27,7 +27,8 @@ function rowToRebase(row: Record<string, unknown>): RebaseRecord {
     rebasing: Number(row.rebasing) === 1,
     rebuilds: Number(row.rebuilds),
     conflictFiles: files,
-    conflictOnto: row.conflict_onto === null || row.conflict_onto === undefined ? null : String(row.conflict_onto),
+    conflictOnto:
+      row.conflict_onto === null || row.conflict_onto === undefined ? null : String(row.conflict_onto),
     updatedAt: Number(row.updated_at),
   };
 }

@@ -95,7 +95,11 @@ export function recoverRebase(worktree: string, branch: string): boolean {
 
 /** The integration branch's head commit, or null when it can't be read. Reads only. */
 export function integrationHead(mission: MissionRecord): string | null {
-  const res = run(mission.repoRoot, ["rev-parse", "--verify", `refs/heads/${mission.integrationBranch}^{commit}`]);
+  const res = run(mission.repoRoot, [
+    "rev-parse",
+    "--verify",
+    `refs/heads/${mission.integrationBranch}^{commit}`,
+  ]);
   return res.ok ? res.stdout.trim() : null;
 }
 

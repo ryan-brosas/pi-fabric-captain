@@ -17,7 +17,16 @@ import { runMission } from "../src/captain/step/runner.js";
 import type { Snapshot } from "../src/captain/step/types.js";
 import type { CaptainStore } from "../src/captain/store.js";
 import type { MissionRecord, RebaseRecord } from "../src/captain/types.js";
-import { commitFile, FakeHost, fast, git, missionFixture, receipt, slice, withRepo } from "./step-fixtures.js";
+import {
+  commitFile,
+  FakeHost,
+  fast,
+  git,
+  missionFixture,
+  receipt,
+  slice,
+  withRepo,
+} from "./step-fixtures.js";
 
 /** One completed, verified slice `a` that adds `a/file.txt`, with a passing review per required lens. */
 function completedSlice(store: CaptainStore, slug: string): { mission: MissionRecord; wt: string } {

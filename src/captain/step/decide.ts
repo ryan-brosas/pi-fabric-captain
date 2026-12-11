@@ -231,7 +231,13 @@ function mergePhase(st: Step, ready: string[], awaiting: readonly SliceRecord[])
   const leased = st.s.slices.filter((x) => st.status.get(x.id) === "in_progress");
   const waiting = new Set(
     awaiting
-      .filter((a) => findScopeConflicts(a.scopeGlobs, leased.filter((x) => x.id !== a.id)).length > 0)
+      .filter(
+        (a) =>
+          findScopeConflicts(
+            a.scopeGlobs,
+            leased.filter((x) => x.id !== a.id),
+          ).length > 0,
+      )
       .map((a) => a.id),
   );
   for (const sliceId of ready) if (!waiting.has(sliceId)) st.effects.push({ kind: "merge", sliceId });
