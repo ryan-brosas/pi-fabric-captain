@@ -4,11 +4,11 @@ import type { FabricInvocationContext } from "pi-fabric/protocol";
 import { createCaptainProvider } from "../src/captain/provider.js";
 import { partScopeRefusal, sliceOutcomes } from "../src/captain/scope.js";
 import { decide } from "../src/captain/step/decide.js";
+import { runMission } from "../src/captain/step/drive.js";
 import { resolveFailure } from "../src/captain/step/failure.js";
-import { runMission } from "../src/captain/step/runner.js";
 import type { SplitPart } from "../src/captain/store-failures.js";
-import { main } from "../src/cli.js";
 import type { HerdrClient } from "../src/herdr/types.js";
+import { main } from "./cli-harness.js";
 import {
   commitFile,
   FakeHost,

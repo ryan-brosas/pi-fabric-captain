@@ -29,6 +29,13 @@ export interface HerdrLocator {
 }
 
 export interface HerdrTerminalInfo {
+  /** The terminal's root program, as `hc get` reports it (after `--keep` recovery: what replaced it). */
+  argv?: string[];
+  /**
+   * The template hc started the terminal from (`"direct"` for a raw command); null once `--keep` recovery
+   * replaced the program with a shell (hc 0.1.23). Absent when hc did not say.
+   */
+  template?: string | null;
   address: string;
   id: string;
   name?: string;

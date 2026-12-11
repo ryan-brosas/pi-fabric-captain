@@ -4,8 +4,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { verifySlice } from "../src/captain/git-refinery.js";
 import { decide } from "../src/captain/step/decide.js";
-import { runMission, runStep, tracePath } from "../src/captain/step/runner.js";
+import { runMission } from "../src/captain/step/drive.js";
+import { runStep, tracePath } from "../src/captain/step/runner.js";
 import type { Snapshot } from "../src/captain/step/types.js";
+import { repoLabel } from "../src/captain/step/wake.js";
 import {
   commitFile,
   FakeHost,
@@ -80,6 +82,7 @@ describe("Captain step: claim to merge against fake workers", () => {
           slice: r.sliceId,
           role: r.role,
           worker: expect.any(String),
+          repo: repoLabel(store.repoRoot),
         });
         expect(r.readOnly).toBe(r.role !== "builder");
         expect(r.template).toBe(r.role === "builder" ? "builder" : "reviewer");

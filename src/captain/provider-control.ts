@@ -197,7 +197,8 @@ function capsChange(args: Record<string, unknown>): CapsChange {
  * (a Captain worker's own session; slice worktrees sit under `.pi/captains/`) is refused, and so is a
  * repoRoot other than the git toplevel of the caller's cwd. Returns that toplevel. It stops a worker's own
  * session only: a child agent the worker spawns with its cwd in the main repo passes, and so do the CLI
- * and the store from bash, since they run as the same user.
+ * (whose `start`, `run` and `cards answer` check only the process cwd) and the store from bash, since they
+ * run as the same user.
  */
 export function controlRoot(cwd: string, repoRoot: string | undefined): string {
   refuseMissionFolder(cwd);

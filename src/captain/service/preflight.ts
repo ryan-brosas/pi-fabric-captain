@@ -34,9 +34,15 @@ export function findCycle(slices: readonly Pick<SliceRecord, "id" | "dependsOn">
   return null;
 }
 
-/** The plan rules: no cycle, no unknown dependency, every slice scoped, token and minute caps set. */
+/** The plan rules: some slice, no cycle, no unknown dependency, every slice scoped, token and minute caps set. */
 export function checkPlan(mission: MissionRecord, slices: readonly SliceRecord[]): Refusal[] {
   const out: Refusal[] = [];
+  // An empty mission would read as merged and the unit would disable itself before any slice arrives.
+  if (slices.length === 0)
+    out.push({
+      rule: "no-slices",
+      reason: `mission ${mission.slug} has no slices; add its slices, then start it`,
+    });
   const cycle = findCycle(slices);
   if (cycle)
     out.push({ rule: "cyclic-graph", reason: `slice dependencies form a cycle: ${cycle.join(" -> ")}` });

@@ -9,11 +9,12 @@ import { commandNotifier, NOTIFY_ENV } from "../src/captain/notify.js";
 import { createCaptainProvider } from "../src/captain/provider.js";
 import type { CommandRunner } from "../src/captain/service/exec.js";
 import { systemdWake, type WakeResult } from "../src/captain/service/wake.js";
-import { runMission, runStep } from "../src/captain/step/runner.js";
+import { runMission } from "../src/captain/step/drive.js";
+import { runStep } from "../src/captain/step/runner.js";
 import type { CaptainStore } from "../src/captain/store.js";
 import type { DecisionCard, MissionRecord } from "../src/captain/types.js";
-import { main } from "../src/cli.js";
 import { registerCaptainUi } from "../src/tui/captain-ui.js";
+import { main } from "./cli-harness.js";
 import { FakeHost, fast, withRepo } from "./step-fixtures.js";
 
 const tmp = (p: string) => fs.mkdtempSync(path.join(os.tmpdir(), p));
@@ -262,6 +263,14 @@ describe("wake", () => {
     );
     expect(wake(dir, "m")).toMatchObject({ woke: true, unit: "pi-fabric-captain@r.service" });
     expect(f.calls.at(-1)).toEqual(["systemctl", "--user", "start", "pi-fabric-captain@r.service"]);
+    // The current unit names no mission: it drives every started mission of its repo (4.5c).
+    fs.writeFileSync(
+      path.join(dir, "pi-fabric-captain@r.service"),
+      'ExecStart="/n" "/cli.js" "run" "--unit" "pi-fabric-captain@r.service" "--interval" "60" "/r"\n',
+    );
+    f.calls.length = 0;
+    expect(wake(dir, "m")).toMatchObject({ woke: true, unit: "pi-fabric-captain@r.service" });
+    expect(f.calls.at(-1)).toEqual(["systemctl", "--user", "start", "pi-fabric-captain@r.service"]);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });
@@ -288,7 +297,12 @@ describe("answering from the CLI and from Pi", () => {
       await blocked(store);
       const out: string[] = [];
       const err: string[] = [];
-      const io = { out: (l: string) => out.push(l), err: (l: string) => err.push(l), wake, cwd: repo };
+      const io = {
+        out: (l: string) => out.push(l),
+        err: (l: string) => err.push(l),
+        serviceWake: wake,
+        cwd: repo,
+      };
       expect(await main(["cards", "list", repo, "m"], io)).toBe(0);
       expect(out[0]).toBe("m c1 [slice, open] slice a: Slice a is blocked");
       expect(await main(["cards", "list", repo, "m", "--json"], io)).toBe(0);

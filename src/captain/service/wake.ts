@@ -22,7 +22,8 @@ export interface WakeDeps {
 }
 
 /**
- * `systemctl --user start <unit>` on the repo's unit, when its file is installed and it drives `slug`.
+ * `systemctl --user start <unit>` on the repo's unit, when its file is installed and it drives `slug`: the
+ * current unit names no mission and drives every started mission of its repo; a 4.5a unit names one.
  * Starting a running unit is a no-op. A unit that exited on a blocked slice (exit 1) or a pause (exit 3)
  * is not restarted by systemd, so this is what brings it back.
  */
@@ -46,7 +47,7 @@ export function systemdWake(deps: WakeDeps = {}): Wake {
       };
     }
     const drives = unitSlug(fs.readFileSync(file, "utf8"));
-    if (drives !== slug) {
+    if (drives !== null && drives !== slug) {
       return {
         woke: false,
         unit: name,

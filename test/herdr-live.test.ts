@@ -164,6 +164,7 @@ describe("live isolated hc 0.1.23 integration", () => {
 
       const cli = path.join(import.meta.dir, "..", "src", "cli.ts");
       const run = spawnSync(process.execPath, [cli, "run", toy, "live", "--interval", "1"], {
+        cwd: toy, // the CLI refuses a fenced cwd; the test's own cwd may be a slice worktree
         env,
         encoding: "utf8",
         timeout: 150_000,

@@ -7,10 +7,11 @@ import type { Notifier } from "../src/captain/notify.js";
 import { createCaptainProvider } from "../src/captain/provider.js";
 import type { WakeResult } from "../src/captain/service/wake.js";
 import { reconcileCards } from "../src/captain/step/cards.js";
-import { runMission, runStep } from "../src/captain/step/runner.js";
+import { runMission } from "../src/captain/step/drive.js";
+import { runStep } from "../src/captain/step/runner.js";
 import type { CaptainStore } from "../src/captain/store.js";
 import type { DecisionCard } from "../src/captain/types.js";
-import { main } from "../src/cli.js";
+import { main } from "./cli-harness.js";
 import { FakeHost, fast, withRepo } from "./step-fixtures.js";
 
 const answer = (store: CaptainStore, cardId: string, option: string, values = {}) =>
@@ -119,7 +120,12 @@ describe("cards answer from the CLI", () => {
       await blockedA(store);
       wakes.length = 0;
       const err: string[] = [];
-      const io = (cwd: string) => ({ out: () => {}, err: (l: string) => err.push(l), wake, cwd });
+      const io = (cwd: string) => ({
+        out: () => {},
+        err: (l: string) => err.push(l),
+        serviceWake: wake,
+        cwd,
+      });
       const argv = ["cards", "answer", repo, "m", "c1", "--option", "retry"];
       for (const cwd of [path.join(repo, ".pi", "captains"), path.join(repo, ".pi", "captains", "m", "x")]) {
         expect(await main(argv, io(cwd))).toBe(1);

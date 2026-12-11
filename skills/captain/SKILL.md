@@ -19,7 +19,7 @@ The Captain service is the only driver of a repo. From Pi you plan and steer; th
 - From a shell: `pi-fabric-captain cards list <repo> [<slug>] [--json]` and `pi-fabric-captain cards answer <repo> <slug> <card-id> --option <id> [--tokens N] [--minutes N] [--dollars N] [--answered-by <name>] [--json]`. Exit 0 ok, 1 refused, 2 usage error.
 - `captain.herdr_templates({ installMissing? })`, `captain.herdr_keep({ terminal, place? })`, `captain.herdr_park({ terminal })` and `captain.herdr_peek({ terminal })` list templates and move worker terminals in and out of view.
 
-Pi sessions can't call `captain.slice_claim`, `slice_update`, `verify` or `integrate`, or start a `herdr.*` worker inside a mission worktree. Captain writes a `.herdr-spawn-fence` file in `.pi/captains/`, and `herdr.*` runners refuse any cwd at or below a fence, symlinks resolved. The error names the service. The controls (`start`, `pause`, `resume`, `set_caps`, `card_answer`, `decision_record`) and `pi-fabric-captain cards answer` refuse a caller whose cwd is at or below a fence too, so a worker can't answer its own card.
+Pi sessions can't call `captain.slice_claim`, `slice_update`, `verify` or `integrate`, or start a `herdr.*` worker inside a mission worktree. Captain writes a `.herdr-spawn-fence` file in `.pi/captains/`, and `herdr.*` runners refuse any cwd at or below a fence, symlinks resolved. The error names the service. The controls (`start`, `pause`, `resume`, `set_caps`, `card_answer`, `decision_record`), `pi-fabric-captain cards answer`, and the CLI's `pi-fabric-captain start` and `run` refuse a caller whose cwd is at or below a fence too, so a worker can't answer its own card.
 
 ## Rules
 

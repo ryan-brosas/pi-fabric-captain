@@ -109,7 +109,13 @@ describe("restart limits", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "captain-limit-"));
     try {
       const env = { workingDirectory: dir, envFile: path.join(dir, "env"), pathEnv: "/usr/bin:/bin" };
-      const text = renderUnit({ repoRoot: "/srv/repo", slug: "m", node: NODE, releaseDir: dir, env });
+      const text = renderUnit({
+        repoRoot: "/srv/repo",
+        unit: "pi-fabric-captain@x.service",
+        node: NODE,
+        releaseDir: dir,
+        env,
+      });
       const setting = (key: string) => {
         const line = text.split("\n").find((l) => l.startsWith(`${key}=`));
         return Number(line?.slice(key.length + 1));
@@ -137,7 +143,13 @@ describe("restart limits", () => {
       const node = path.join(bin, "node");
       fs.symlinkSync(NODE, node);
       const env = { workingDirectory: dir, envFile: path.join(dir, "env"), pathEnv: "/usr/bin:/bin" };
-      const text = renderUnit({ repoRoot: "/srv/a$B", slug: "m", node, releaseDir: dir, env });
+      const text = renderUnit({
+        repoRoot: "/srv/a$B",
+        unit: "pi-fabric-captain@x.service",
+        node,
+        releaseDir: dir,
+        env,
+      });
       const exec = text.split("\n").find((l) => l.startsWith("ExecStart=")) ?? "";
       expect(exec.startsWith(`ExecStart="${bin.replace("%", "%%")}/node" `)).toBe(true);
       expect(exec).toContain('"/srv/a$$B"');

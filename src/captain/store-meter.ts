@@ -366,6 +366,29 @@ export class MeterTable {
     };
   }
 
+  /**
+   * Records that `start` launched the mission (`mission.started`): its pre-flight passed and the unit was
+   * written. Only such missions are driven by the repo's unit; one Pi created but never started stays untouched.
+   */
+  markStarted(missionSlug: string, info: { release: string; unit: string; at: number }): void {
+    const at = this.wholeNumber("start.at", info.at);
+    this.store.recordEvent(missionSlug, "mission.started", { release: info.release, unit: info.unit, at });
+  }
+
+  /**
+   * The slugs of every mission started, at any time: `start` launched it (`markStarted`), or it has a worker
+   * record. Only a driver creates a worker (a 4.5a unit, which wrote no `mission.started`, or a foreground
+   * `run`), so a mission one was driving before an upgrade stays the unit's (re-check MF1).
+   */
+  startedMissions(): Set<string> {
+    const rows = this.db
+      .prepare(
+        "SELECT mission_slug FROM events WHERE kind = 'mission.started' UNION SELECT mission_slug FROM workers",
+      )
+      .all() as { mission_slug: string }[];
+    return new Set(rows.map((r) => String(r.mission_slug)));
+  }
+
   /** Records a slot pool event for the mission (the slot pool lives in its own file, outside this store). */
   slotEvent(missionSlug: string, kind: SlotEventKind, payload: Record<string, unknown>): void {
     this.store.recordEvent(missionSlug, kind, payload);
