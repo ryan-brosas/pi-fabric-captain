@@ -192,7 +192,14 @@ function planUnit(run: StartRun, root: string, ready: Ready): UnitPlan | StartRe
   const node = ready.pins.find((p) => p.name === "node")?.path as string;
   const git = ready.pins.find((p) => p.name === "git")?.path as string;
   const name = unitName(root, deps.run);
-  const text = renderUnit({ repoRoot: root, slug, node, releaseDir: ready.release.dir, env: ready.env });
+  const text = renderUnit({
+    repoRoot: root,
+    slug,
+    node,
+    releaseDir: ready.release.dir,
+    env: ready.env,
+    unit: name,
+  });
   const invalid = verifyUnit(name, text, deps.run);
   if (invalid) return refuse(run, [{ rule: "unit-invalid", reason: invalid }]);
   warnEnvFile(deps.paths.envFile, deps.err);

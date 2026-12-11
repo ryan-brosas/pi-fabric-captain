@@ -21,7 +21,15 @@ export interface UnitSpec {
   /** The release snapshot folder; the unit runs `<releaseDir>/dist/cli.js` from there. */
   releaseDir: string;
   env: UnitEnv;
+  /**
+   * The unit's own name. When set, `run` gets `--unit <name>`, so it can disable the unit once the repo
+   * has no unfinished mission, and `--interval` `BACKUP_INTERVAL_SEC`: worker events wake it sooner.
+   */
+  unit?: string;
 }
+
+/** Seconds between steps under the unit when no worker event wakes it first (plan: a 60 s backup timer). */
+export const BACKUP_INTERVAL_SEC = 60;
 
 function noNewline(value: string): string {
   if (/[\r\n]/.test(value)) throw new Error(`unit value holds a newline: ${JSON.stringify(value)}`);
@@ -63,7 +71,15 @@ export function renderUnit(spec: UnitSpec): string {
   const cli = path.join(spec.releaseDir, "dist", "cli.js");
   const exec = [
     quoted(spec.node),
-    ...[cli, "run", "--env-file", spec.env.envFile, spec.repoRoot, spec.slug].map(execWord),
+    ...[
+      cli,
+      "run",
+      ...(spec.unit === undefined ? [] : ["--unit", spec.unit, "--interval", String(BACKUP_INTERVAL_SEC)]),
+      "--env-file",
+      spec.env.envFile,
+      spec.repoRoot,
+      spec.slug,
+    ].map(execWord),
   ].join(" ");
   return [
     "# Written by pi-fabric-captain start; the next start overwrites edits.",

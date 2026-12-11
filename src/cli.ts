@@ -4,7 +4,8 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { sliceOutcomes } from "./captain/scope.js";
-import { runCommand } from "./captain/service/exec.js";
+import { type CommandRunner, runCommand } from "./captain/service/exec.js";
+import { disableWhenDone, UNIT_NAME } from "./captain/service/lifecycle.js";
 import { defaultServicePaths } from "./captain/service/paths.js";
 import { checkEnvFile } from "./captain/service/preflight.js";
 import { type StartDeps, startMission } from "./captain/service/start.js";
@@ -18,7 +19,7 @@ import { CaptainStore } from "./captain/store.js";
 import { CliHerdrClient } from "./herdr/hc-client.js";
 
 const USAGE =
-  "usage: pi-fabric-captain run [--env-file <path>] <repo> <slug> [--interval <seconds>]\n       pi-fabric-captain start <repo> <slug> [--yes]";
+  "usage: pi-fabric-captain run [--env-file <path>] <repo> <slug> [--interval <seconds>]\n       pi-fabric-captain start <repo> <slug> [--yes]\n       (run also takes --unit <name> and --interval <seconds> before <repo>; the unit passes them)";
 
 export interface CliDeps {
   /** Default: `hc` through `CliHerdrClient`. */
@@ -35,6 +36,8 @@ export interface CliDeps {
   start?: Partial<StartDeps>;
   /** The env file `run` re-checks at boot when no `--env-file` is given. Default: `defaultServicePaths().envFile`. */
   envFile?: string;
+  /** Runs `systemctl` for `run --unit`. Default: `runCommand`; tests stub it. */
+  run?: CommandRunner;
 }
 
 /**
@@ -51,16 +54,32 @@ interface RunArgs {
   intervalMs: number;
   /** `--env-file <path>`: the file the unit loads, which start wrote into `ExecStart`. */
   envFile?: string;
+  /** `--unit <name>`: the unit runs this; `run` disables it once the repo has no unfinished mission. */
+  unit?: string;
 }
 
-/** `run [--env-file <path>] <repo> <slug> [--interval <seconds>]`; null on a usage error. */
+const RUN_FLAGS = ["--env-file", "--unit", "--interval"];
+
+/**
+ * `run [--env-file <path>] [--unit <name>] [--interval <seconds>] <repo> <slug>`, flags in any order
+ * before the repo; `--interval` may also follow the slug. Null on a usage error.
+ */
 function parseRun(args: readonly string[]): RunArgs | null {
-  const flagged = args[0] === "--env-file";
-  if (flagged && !args[1]) return null;
-  const [repo, slug, ...rest] = flagged ? args.slice(2) : args;
-  const seconds = rest.length === 0 ? 5 : rest.length === 2 && rest[0] === "--interval" ? Number(rest[1]) : 0;
-  if (!repo || !slug || !(seconds > 0)) return null;
-  return { repo, slug, intervalMs: seconds * 1000, envFile: flagged ? args[1] : undefined };
+  const flags = new Map<string, string>();
+  let i = 0;
+  for (; args[i]?.startsWith("--"); i += 2) {
+    const [name, value] = [args[i] as string, args[i + 1]];
+    if (!RUN_FLAGS.includes(name) || !value || flags.has(name)) return null;
+    flags.set(name, value);
+  }
+  const [repo, slug, ...rest] = args.slice(i);
+  if (rest.length === 2 && rest[0] === "--interval" && !flags.has("--interval"))
+    flags.set("--interval", rest[1] as string);
+  else if (rest.length > 0) return null;
+  const seconds = Number(flags.get("--interval") ?? 5);
+  const unit = flags.get("--unit");
+  if (!repo || !slug || !(seconds > 0) || (unit !== undefined && !UNIT_NAME.test(unit))) return null;
+  return { repo, slug, intervalMs: seconds * 1000, envFile: flags.get("--env-file"), unit };
 }
 
 /**
@@ -191,16 +210,40 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     }
     const unmerged = slices.filter((s) => s.status !== "split" && outcome.get(s.id) !== "done");
     for (const s of unmerged) out(`${s.status} ${s.id}: ${s.lastError ?? "no reason recorded"}`);
-    if (slices.every((s) => outcome.get(s.id) === "done")) return RUN_EXIT.merged;
-    if (store.getMission(slug)?.status !== "paused") return RUN_EXIT.blocked;
-    out(`paused ${slug}: ${store.meter.lastPause(slug)?.reason ?? "no reason recorded"}`);
-    return RUN_EXIT.paused;
+    let code: number = RUN_EXIT.merged;
+    if (!slices.every((s) => outcome.get(s.id) === "done")) {
+      code = store.getMission(slug)?.status === "paused" ? RUN_EXIT.paused : RUN_EXIT.blocked;
+      if (code === RUN_EXIT.paused)
+        out(`paused ${slug}: ${store.meter.lastPause(slug)?.reason ?? "no reason recorded"}`);
+    }
+    return args.unit === undefined ? code : afterUnitRun(store, args.unit, code, deps, out, err);
   } catch (e) {
     err(`run ${slug} failed: ${e instanceof Error ? e.message : String(e)}`);
     return RUN_EXIT.error;
   } finally {
     store?.close();
   }
+}
+
+/**
+ * Under the unit: disables it when the repo has no unfinished mission (plan: the service disables
+ * itself), else leaves it enabled and names what is left. A failed disable exits `RUN_EXIT.error`, so the
+ * unit restarts and tries again, bounded by its start limit.
+ */
+function afterUnitRun(
+  store: CaptainStore,
+  unit: string,
+  code: number,
+  deps: CliDeps,
+  out: (l: string) => void,
+  err: (l: string) => void,
+): number {
+  const done = disableWhenDone(store, unit, deps.run ?? runCommand);
+  if (done.kind === "kept") out(`${unit} stays enabled: unfinished missions ${done.unfinished.join(", ")}`);
+  if (done.kind === "disabled") out(`no unfinished missions left; disabled ${unit}`);
+  if (done.kind !== "failed") return code;
+  err(done.reason);
+  return RUN_EXIT.error;
 }
 
 /**
