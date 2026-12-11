@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { FailureCause, JudgeAnswer } from "./kernel.js";
+import { partScopeRefusal } from "./scope.js";
 import { checkSliceId, rowToSlice } from "./store-schema.js";
 import type { SliceRecord, SliceStatus } from "./types.js";
 
@@ -20,7 +21,7 @@ export interface Escalation {
 
 export type EscalationInput = Omit<Escalation, "sliceId" | "at">;
 
-/** One part of a split slice, as the judge proposed it. Empty `scopeGlobs` inherit the parent's. */
+/** One part of a split slice, as the judge proposed it. Empty `scopeGlobs` inherit the parent's; others must sit inside them. */
 export interface SplitPart {
   title: string;
   description: string;
@@ -47,7 +48,7 @@ type WholeNumber = (what: string, n: unknown) => number;
 const ACTIVE: readonly SliceStatus[] = ["in_progress", "completed"];
 const ANSWERS: readonly string[] = ["retry", "split", "escalate", "malformed"];
 
-/** Where a failed slice goes: back to pending, into parts, or blocked for a human. `CaptainStore` calls these in a transaction. */
+/** Where a failed slice goes: back to pending, into parts, or blocked for a human. Call these in a `CaptainStore` transaction. */
 export class FailureTable {
   constructor(
     private readonly db: DatabaseSync,
@@ -97,6 +98,10 @@ export class FailureTable {
     const parent = this.active(slug, id);
     if (typeof parent === "string") return { ok: false, reason: parent };
     if (parts.length < 2) return { ok: false, reason: "A split needs at least two parts" };
+    for (const part of parts) {
+      const refused = partScopeRefusal(parent.scopeGlobs, part.scopeGlobs);
+      if (refused) return { ok: false, reason: refused };
+    }
     const ids = parts.map((_, i) => `${id}.${i + 1}`);
     for (const child of ids) {
       checkSliceId(child);

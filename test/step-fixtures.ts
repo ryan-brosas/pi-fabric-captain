@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { classifyRisk } from "../src/captain/risk.js";
+import type { JudgeHost, JudgeReply, JudgeRequest } from "../src/captain/step/judge.js";
 import { hashToken, readWorkerReport, settlingReport } from "../src/captain/step/report.js";
 import type { StepResult } from "../src/captain/step/runner.js";
 import type { Observation, WorkerHost, WorkerStartRequest } from "../src/captain/step/types.js";
@@ -137,6 +138,18 @@ export class FakeHost implements WorkerHost {
     const token = /"token":"([0-9a-f]+)"/.exec(req.prompt)?.[1];
     if (token && !(plan.forged && req.role !== "builder")) report.token = token;
     fs.writeFileSync(req.reportPath, JSON.stringify(report), "utf8");
+  }
+}
+
+/** Answers each ask from a list (the last answer repeats), or throws. */
+export class FakeJudge implements JudgeHost {
+  readonly asked: JudgeRequest[] = [];
+  constructor(private readonly replies: (Partial<JudgeReply> | Error)[]) {}
+  async ask(req: JudgeRequest): Promise<JudgeReply> {
+    this.asked.push(req);
+    const r = this.replies[Math.min(this.asked.length, this.replies.length) - 1];
+    if (r instanceof Error) throw r;
+    return { answer: "retry", reason: "", parts: [], tokens: 7, error: null, ...r };
   }
 }
 

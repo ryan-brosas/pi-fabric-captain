@@ -164,17 +164,16 @@ function withSnapshot(ctx: Ctx, result: EffectResult): EffectResult {
 }
 
 /**
- * Applies a write that acts on a settled worker's result, and marks the worker applied in the same
- * transaction. A refused write rolls back and leaves the result for the next step.
+ * Applies a write in one transaction and, when it acts on a settled worker's result, marks the worker
+ * applied in that transaction. A refused write rolls back and leaves the result for the next step.
  */
 function consume(ctx: Ctx, workerId: string | undefined, write: () => EffectResult): EffectResult {
-  if (workerId === undefined) return write();
   let result: EffectResult = { ok: true };
   try {
     ctx.store.transaction(() => {
       result = write();
       if (!result.ok) throw new Refused();
-      ctx.store.markWorkerApplied(workerId, ctx.now());
+      if (workerId !== undefined) ctx.store.markWorkerApplied(workerId, ctx.now());
     });
   } catch (err) {
     if (!(err instanceof Refused)) throw err;

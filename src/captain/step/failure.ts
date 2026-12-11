@@ -10,6 +10,15 @@ export type EscalateEffect = Extract<Effect, { kind: "escalate" }>;
 
 const ACTIVE: readonly SliceStatus[] = ["in_progress", "completed"];
 
+/** The most characters of any one text, written by a worker, planner or judge, that go into a judge prompt. */
+export const MAX_PROMPT_TEXT = 8 * 1024;
+
+/** The end of `text`, at most `MAX_PROMPT_TEXT` characters, saying how much was cut. */
+export const clip = (text: string): string =>
+  text.length <= MAX_PROMPT_TEXT
+    ? text
+    : `[${text.length - MAX_PROMPT_TEXT} characters cut] ${text.slice(-MAX_PROMPT_TEXT)}`;
+
 /** How many splits deep a slice is: 0 for a planned slice, 1 for a part of one, and so on. */
 export function splitDepth(slices: readonly SliceRecord[], slice: SliceRecord): number {
   const byId = new Map(slices.map((s) => [s.id, s]));
@@ -31,11 +40,12 @@ function judgePrompt(
       ? "the build or its verify failed"
       : `the ${effect.cause.lens} review failed`;
   return [
-    `You judge one failed slice of Captain mission ${mission.slug} (goal: ${mission.goal}).`,
+    `You judge one failed slice of Captain mission ${mission.slug} (goal: ${clip(mission.goal)}).`,
     `Slice ${slice.id}: ${slice.title}`,
-    slice.description,
-    `Scope: ${slice.scopeGlobs.join(", ") || "(none)"}`,
-    `It failed because ${cause}: ${effect.reason}`,
+    clip(slice.description),
+    `Scope: ${clip(slice.scopeGlobs.join(", ")) || "(none)"}`,
+    "A split part's scopeGlobs must sit inside this scope; leave them out to keep the whole scope.",
+    `It failed because ${cause}: ${clip(effect.reason)}`,
     `Retries used: ${facts.retries} of ${facts.maxRetries}. Split depth: ${facts.depth} of ${facts.maxDepth}.`,
     "Read the worktree if it helps; do not change anything. Answer retry when another attempt can fix it,",
     "split when the slice is too big for one attempt, and escalate when a human must decide.",

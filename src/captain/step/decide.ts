@@ -1,7 +1,7 @@
 import { meters } from "../caps.js";
 import { mayStart, requiredLenses } from "../kernel.js";
 import { LENS_TEMPLATES } from "../risk.js";
-import { findScopeConflicts } from "../scope.js";
+import { doneSliceIds, findScopeConflicts } from "../scope.js";
 import type {
   ReviewVerdict,
   SliceRecord,
@@ -149,15 +149,15 @@ function outcomePhase(st: Step): void {
   }
 }
 
-/** Claims every ready pending slice: dependencies integrated, no scope overlap with an active slice. */
+/** Claims every ready pending slice: dependencies done (`doneSliceIds`), no scope overlap with an active slice. */
 function claimPhase(st: Step): Set<string> {
   const claimed = new Set<string>();
   if (!st.canStart) return claimed;
-  const integrated = new Set(st.s.slices.filter((x) => x.status === "integrated").map((x) => x.id));
+  const done = doneSliceIds(st.s.slices);
   const active: SliceRecord[] = st.s.slices.filter((x) => x.status === "in_progress");
   for (const slice of st.s.slices) {
     if (slice.status !== "pending") continue;
-    if (!slice.dependsOn.every((d) => integrated.has(d))) continue;
+    if (!slice.dependsOn.every((d) => done.has(d))) continue;
     if (findScopeConflicts(slice.scopeGlobs, active).length > 0) continue;
     st.effects.push({ kind: "claim", sliceId: slice.id });
     st.status.set(slice.id, "in_progress");

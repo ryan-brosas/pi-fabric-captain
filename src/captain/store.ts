@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { SPAWN_FENCE_FILE } from "../herdr/spawn-fence.js";
 import { DEFAULT_CAPS, startRefusal } from "./caps.js";
 import { LENSES, MAX_NAT } from "./kernel.js";
-import { findScopeConflicts } from "./scope.js";
+import { doneSliceIds, findScopeConflicts } from "./scope.js";
 import { FailureTable } from "./store-failures.js";
 import {
   checkBaseBranch,
@@ -258,7 +258,7 @@ export class CaptainStore {
 
   listReadySlices(missionSlug: string): SliceRecord[] {
     const all = this.listSlices(missionSlug);
-    const doneIds = new Set(all.filter((s) => s.status === "integrated").map((s) => s.id));
+    const doneIds = doneSliceIds(all);
     const activeSlices = all.filter((s) => s.status === "in_progress");
     return all.filter((slice) => {
       if (slice.status !== "pending") return false;
@@ -313,7 +313,7 @@ export class CaptainStore {
       }
 
       const all = this.listSlices(missionSlug);
-      const doneIds = new Set(all.filter((s) => s.status === "integrated").map((s) => s.id));
+      const doneIds = doneSliceIds(all);
       const missingDeps = slice.dependsOn.filter((d) => !doneIds.has(d));
       if (missingDeps.length > 0) {
         this.db.exec("ROLLBACK");

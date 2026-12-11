@@ -5,7 +5,6 @@ import os from "node:os";
 import path from "node:path";
 import { decide } from "../src/captain/step/decide.js";
 import { resolveFailure, splitDepth } from "../src/captain/step/failure.js";
-import type { JudgeHost, JudgeReply, JudgeRequest } from "../src/captain/step/judge.js";
 import {
   hashToken,
   MAX_REPORT_BYTES,
@@ -15,19 +14,7 @@ import {
 import { runMission, runStep, tracePath } from "../src/captain/step/runner.js";
 import type { WorkerStartRequest } from "../src/captain/step/types.js";
 import type { SplitPart } from "../src/captain/store-failures.js";
-import { FakeHost, fast, missionFixture, slice, withRepo, worker } from "./step-fixtures.js";
-
-/** Answers each ask from a list (the last answer repeats), or throws. */
-class FakeJudge implements JudgeHost {
-  readonly asked: JudgeRequest[] = [];
-  constructor(private readonly replies: (Partial<JudgeReply> | Error)[]) {}
-  async ask(req: JudgeRequest): Promise<JudgeReply> {
-    this.asked.push(req);
-    const r = this.replies[Math.min(this.asked.length, this.replies.length) - 1];
-    if (r instanceof Error) throw r;
-    return { answer: "retry", reason: "", parts: [], tokens: 7, error: null, ...r };
-  }
-}
+import { FakeHost, FakeJudge, fast, missionFixture, slice, withRepo, worker } from "./step-fixtures.js";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "captain-report-"));
 const tokenOf = (prompt: string) => /"token":"([0-9a-f]+)"/.exec(prompt)?.[1] ?? "";
@@ -306,8 +293,8 @@ describe("failures go through the judge and kernel.afterFailure", () => {
     }),
   );
 
-  test("a reviewer that settles after its slice blocked, merged or went back to pending is discarded, not recorded", () => {
-    for (const status of ["blocked", "integrated", "pending"] as const) {
+  test("a reviewer that settles after its slice blocked, merged, went back to pending or is building again is discarded, not recorded", () => {
+    for (const status of ["blocked", "integrated", "pending", "in_progress"] as const) {
       const done = worker("wr", "b", "reviewer", "p1", {
         endedAt: 5,
         outcome: "completed",
@@ -325,14 +312,15 @@ describe("failures go through the judge and kernel.afterFailure", () => {
       // A pending slice may be claimed again in the same step; only the reviewer's own effects matter here.
       const mine = effects.filter((e) => "workerId" in e && e.workerId === "wr");
       expect(effects.some((e) => e.kind === "recordReview")).toBe(false);
-      expect(mine).toEqual([
-        {
-          kind: "discard",
-          sliceId: "b",
-          workerId: "wr",
-          reason: `Reviewer completed, but slice b is ${status}`,
-        },
-      ]);
+      const discard = {
+        kind: "discard",
+        sliceId: "b",
+        workerId: "wr",
+        reason: `Reviewer completed, but slice b is ${status}`,
+      };
+      expect(mine).toEqual([discard]);
+      // A blocked or merged slice gets nothing else this step: the discard is the whole effect list.
+      if (status === "blocked" || status === "integrated") expect(effects).toEqual([discard]);
     }
   });
 });
