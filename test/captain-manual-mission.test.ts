@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { answerCard } from "../src/captain/cards.js";
+import { readWriter } from "../src/captain/merge-writer.js";
 import type { CommandRunner } from "../src/captain/service/exec.js";
 import {
   driveRepo,
@@ -26,6 +28,11 @@ const CHILD = path.join(import.meta.dir, "fixtures", "driver-child.ts");
 const NO_ENV_FILE = path.join(os.tmpdir(), `captain-manual-no-env-${process.pid}`, "env");
 const quiet: CommandRunner = () => ({ status: 0, stdout: "", stderr: "" });
 const statuses = (store: CaptainStore, slug: string) => store.listSlices(slug).map((s) => s.status);
+const git = (cwd: string, ...args: string[]) => {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+};
 
 afterEach(endAll);
 
@@ -374,6 +381,73 @@ describe("Q50: a mission run by hand stays yours until start", () => {
         w.cleanup();
         await end(holder);
         await end(unit);
+      }
+    }),
+    60_000,
+  );
+
+  test(
+    "N2: a manual mission's half-done merge waits under watch mode, harms no started mission, and start then recovers it",
+    withRepo(async (repo, store) => {
+      plan(store);
+      const host = new FakeHost({ a: { hang: true } });
+      expect(await manualRun(repo, host)).toBe(RUN_EXIT.error);
+      finishBuilder(host, "a");
+      const m = store.getMission("m");
+      if (!m) throw new Error("no mission m");
+      // A merge of slice a left on m's integration branch by a writer that died before recording it.
+      const preHead = git(m.integrationDir, "rev-parse", "HEAD");
+      git(m.integrationDir, "checkout", "-q", "-b", "half");
+      commitFile(m.integrationDir, "a/half.txt", "half\n");
+      const sliceHead = git(m.integrationDir, "rev-parse", "HEAD");
+      git(m.integrationDir, "checkout", "-q", m.integrationBranch);
+      git(m.integrationDir, "merge", "-q", "--no-ff", "-m", "half", "half");
+      const mergeSha = git(m.integrationDir, "rev-parse", "HEAD");
+      const dead = { ...readWriter(process.pid), pid: 2_000_000_000 };
+      store.merges.begin({ missionSlug: "m", sliceId: "a", preHead, sliceHead, startedAt: 1, writer: dead });
+      // A started mission beside it, whose slice has m's scope.
+      store.initMission({ slug: "n", goal: "n", caps: { tokens: 1000, minutes: 60 } });
+      store.addSlice({ missionSlug: "n", id: "b", title: "B", scopeGlobs: ["a/**"] });
+      markStarted(store, "n");
+      expect(await unitRun(repo, host)).toBe(RUN_EXIT.merged);
+      expect(statuses(store, "n")).toEqual(["integrated"]);
+      // Watch mode recovers no merge: m's half-done merge and its row wait for m's next driver.
+      expect(store.merges.list("m").length).toBe(1);
+      expect(git(m.integrationDir, "rev-parse", "HEAD")).toBe(mergeSha);
+      expect(statuses(store, "m")).toEqual(["in_progress"]);
+      const h = harness();
+      try {
+        expect((await startMission(repo, "m", h.deps)).code).toBe(0);
+      } finally {
+        h.cleanup();
+      }
+      expect(await unitRun(repo, host)).toBe(RUN_EXIT.merged);
+      expect(store.merges.list("m").length).toBe(0);
+      expect(statuses(store, "m")).toEqual(["integrated"]);
+      expect(git(m.integrationDir, "log", "--format=%s", "-3")).not.toContain("half\n");
+    }),
+    60_000,
+  );
+
+  test(
+    "N5: beside a live manual run of the same mission, a done or ended mission's note says only that nothing is left",
+    withRepo(async (repo, store) => {
+      missions(store);
+      const w = unitWake();
+      let holder: Child | undefined;
+      try {
+        holder = await holding(repo);
+        const note = (drive: Parameters<typeof w.wake>[2]) => w.wake(repo, "m", drive).reason;
+        const started = `started ${UNIT} (a no-op if it was running)`;
+        expect(note("done")).toBe(`${started}; every slice of m is done, so the service has nothing left to drive`);
+        expect(note("ended")).toBe(`${started}; mission m has ended, so the service has nothing left to drive`);
+        // A started mission keeps its note: the run drives it now, and the service waits.
+        expect(note("drives")).toBe(
+          `${started}; the manual run (pid ${holder.pid}) drives m now and picks this up itself, and the service waits until it ends`,
+        );
+      } finally {
+        w.cleanup();
+        await end(holder);
       }
     }),
     60_000,
