@@ -75,6 +75,8 @@ type KernelFn = (...args: unknown[]) => unknown;
 const NAMES = [
   "caps_set",
   "may_start",
+  "may_start_read",
+  "blind_pause",
   "must_stop",
   "grace_for",
   "may_take_slot",
@@ -233,6 +235,25 @@ export const mayStart = (tokens: Meter, minutes: Meter, dollars: Meter): boolean
     "may_start",
     k.may_start(meter("tokens", tokens), meter("minutes", minutes), meter("dollars", dollars)),
   );
+
+/**
+ * A worker may start this step: `mayStart`, and no token read failed this step while the mission has a
+ * token cap (an unknown token spend). With no token cap a failed read never blocks a start.
+ */
+export const mayStartRead = (tokens: Meter, minutes: Meter, dollars: Meter, readFailed: boolean): boolean =>
+  answer(
+    "may_start_read",
+    k.may_start_read(
+      meter("tokens", tokens),
+      meter("minutes", minutes),
+      meter("dollars", dollars),
+      flag("readFailed", readFailed),
+    ),
+  );
+
+/** A worker blind past the failed-read limit pauses the mission: only when it has a token cap. */
+export const blindPause = (tokens: Meter, blind: boolean): boolean =>
+  answer("blind_pause", k.blind_pause(meter("tokens", tokens), flag("blind", blind)));
 
 /** Running workers must be hard-stopped now: some meter reached cap plus grace. */
 export const mustStop = (tokens: Meter, minutes: Meter, dollars: Meter): boolean =>

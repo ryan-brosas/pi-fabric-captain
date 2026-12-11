@@ -36,6 +36,16 @@ def caps_set(t: Spec.Meter, m: Spec.Meter) -> Bool:
 def may_start(t: Spec.Meter, m: Spec.Meter, d: Spec.Meter) -> Bool:
   room(t) && room(m) && room(d)
 
+# A worker may start this step. read_failed: a token read failed this step, so the token spend
+# is unknown. With a token cap that blocks the start; with no token cap there is nothing to protect.
+def may_start_read(+t: Spec.Meter, m: Spec.Meter, d: Spec.Meter, read_failed: Bool) -> Bool:
+  may_start(t, m, d) && Bool.not(set(t) && read_failed)
+
+# A worker whose token reads keep failing pauses the mission, only when it has a token cap.
+# blind: some worker reached the failed-read limit this step.
+def blind_pause(t: Spec.Meter, blind: Bool) -> Bool:
+  set(t) && blind
+
 # Running workers must be hard-stopped now.
 def must_stop(t: Spec.Meter, m: Spec.Meter, d: Spec.Meter) -> Bool:
   over(t) || over(m) || over(d)

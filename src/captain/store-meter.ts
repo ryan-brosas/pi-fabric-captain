@@ -6,7 +6,7 @@ import type { Spend, WorkerRecord } from "./types.js";
  * Tables for 4.3 metering. `createSchema` runs this on a new database only, so any change here bumps
  * `SCHEMA_VERSION` (nothing migrates while v0.2 is a pre-release). `tokens_final`: a token read
  * succeeded after the worker settled, so its tokens are fully charged. `token_failures`: token reads in a
- * row that failed since the worker settled (see `TOKEN_READ_FAILURE_LIMIT`).
+ * row that failed for the worker, running or settled (see `TOKEN_READ_FAILURE_LIMIT`).
  */
 export const METER_SCHEMA = `
     CREATE TABLE worker_meter (
@@ -77,7 +77,7 @@ export class MeterTable {
     );
   }
 
-  /** Failed token reads in a row since each settled worker settled, by worker id. Absent: none. */
+  /** Failed token reads in a row of each worker, running or settled, by worker id. Absent: none. */
   tokenFailures(missionSlug: string): Record<string, number> {
     const rows = this.db
       .prepare(
@@ -103,10 +103,28 @@ export class MeterTable {
   }
 
   /**
+   * Settled workers charged fewer whole seconds than they ran, from `started_at` to `ended_at`: a stop
+   * that took time after the last charge, or a step that crashed between settling and metering.
+   */
+  secondsOwed(missionSlug: string): WorkerRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT w.* FROM workers w LEFT JOIN worker_meter m ON m.worker_id = w.id
+         WHERE w.mission_slug = ? AND w.ended_at IS NOT NULL
+           AND coalesce(m.seconds, 0) < (w.ended_at - w.started_at) / 1000
+         ORDER BY w.started_at, w.id`,
+      )
+      .all(missionSlug) as Record<string, unknown>[];
+    return rows.map((r) => this.store.toWorker(r));
+  }
+
+  /**
    * Raises a worker's charged totals to `totals`, adds the difference to the mission's spend in the
    * same transaction, and returns what that adds. A total below what is already charged adds nothing,
    * so charging the same totals twice adds them once. `final`: the tokens read was after the worker
-   * settled, so it leaves `tokensPending`. `failedReads`: the worker's failed reads in a row since it settled.
+   * settled, so it leaves `tokensPending`. `tokenRead`: this step read the worker's tokens; `failed` adds
+   * one to its failed reads in a row in SQL, `ok` resets them to 0, absent keeps them. Adding in SQL, not
+   * writing a count from a snapshot, means two overlapping steps never lower the count.
    */
   charge(
     missionSlug: string,
@@ -114,10 +132,10 @@ export class MeterTable {
     totals: Charged,
     at: number,
     final = false,
-    failedReads = 0,
+    tokenRead?: "ok" | "failed",
   ): Charged {
     return this.store.transaction(() => {
-      const added = this.raise(missionSlug, workerId, totals, at, final, failedReads);
+      const added = this.raise(missionSlug, workerId, totals, at, final, tokenRead);
       if (added.seconds > 0 || added.tokens > 0) {
         this.store.addSpend(missionSlug, { workerSeconds: added.seconds, tokens: added.tokens });
       }
@@ -131,7 +149,7 @@ export class MeterTable {
     totals: Charged,
     at: number,
     final: boolean,
-    failedReads: number,
+    tokenRead: "ok" | "failed" | undefined,
   ): Charged {
     const seconds = this.wholeNumber("meter.seconds", totals.seconds);
     const tokens = this.wholeNumber("meter.tokens", totals.tokens);
@@ -151,7 +169,7 @@ export class MeterTable {
            seconds = max(seconds, excluded.seconds),
            tokens = max(tokens, excluded.tokens),
            tokens_final = max(tokens_final, excluded.tokens_final),
-           token_failures = max(token_failures, excluded.token_failures),
+           token_failures = CASE ? WHEN 'failed' THEN token_failures + 1 WHEN 'ok' THEN 0 ELSE token_failures END,
            metered_at = excluded.metered_at`,
       )
       .run(
@@ -160,8 +178,9 @@ export class MeterTable {
         seconds,
         tokens,
         final ? 1 : 0,
-        this.wholeNumber("meter.failedReads", failedReads),
+        tokenRead === "failed" ? 1 : 0,
         this.wholeNumber("meter.at", at),
+        tokenRead ?? null,
       );
     return added;
   }
