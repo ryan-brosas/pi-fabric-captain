@@ -25,6 +25,9 @@
     "node": ">=24"
   },
   "main": "./dist/index.js",
+  "bin": {
+    "pi-fabric-captain": "./dist/cli.js"
+  },
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {

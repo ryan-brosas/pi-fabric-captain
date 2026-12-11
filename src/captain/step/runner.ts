@@ -35,6 +35,8 @@ export interface MissionRunOptions extends StepOptions {
   intervalMs?: number;
   /** Throws past this many steps. Default: no limit. */
   maxSteps?: number;
+  /** Called after each step, before any wait. */
+  onStep?: (result: StepResult) => void;
 }
 
 interface Ctx {
@@ -304,6 +306,7 @@ export async function runMission(
   while (results.length < maxSteps) {
     const r = await runStep(store, slug, options);
     results.push(r);
+    options.onStep?.(r);
     if (r.progressed) continue;
     if (r.live === 0) return results;
     await wait(intervalMs);
