@@ -371,8 +371,9 @@ describe("Captain caps metering (4.3a)", () => {
       let hang = true;
       const source: TokenSource = {
         name: "slow",
-        read(ws) {
-          if (hang) return new Promise(() => {});
+        read(ws, signal) {
+          // A hung read that honors its signal, as `TokenSource` requires.
+          if (hang) return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
           return Promise.resolve(new Map(ws.map((w) => [w.id, 300])));
         },
       };
@@ -389,6 +390,51 @@ describe("Captain caps metering (4.3a)", () => {
       expect(store.getMission("m")?.spend.tokens).toBe(300);
     }),
   );
+
+  test("S3 fix2: a timed-out token read has its AbortSignal aborted", async () => {
+    const seen: unknown[] = [];
+    const source: TokenSource = {
+      name: "cli",
+      read(_ws, signal) {
+        return new Promise((_, reject) => {
+          signal.addEventListener("abort", () => {
+            seen.push(signal.reason instanceof Error ? signal.reason.message : signal.reason);
+            reject(signal.reason);
+          });
+        });
+      },
+    };
+    const { errors } = await readTokens([source], [worker("wa", "a", "builder", null)], 20);
+    expect(errors).toEqual([{ source: "cli", error: "read timed out after 20 ms" }]);
+    expect(seen).toEqual(["read timed out after 20 ms"]);
+  });
+
+  test("S3 fix2: a source that hangs and ignores its signal holds at most one read; later steps skip it", async () => {
+    let calls = 0;
+    let finish: (m: ReadonlyMap<string, number>) => void = () => {};
+    const source: TokenSource = {
+      name: "stuck",
+      read() {
+        calls += 1;
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      },
+    };
+    const ws = [worker("wa", "a", "builder", null)];
+    const first = await readTokens([source], ws, 20);
+    expect(first.errors).toEqual([{ source: "stuck", error: "read timed out after 20 ms" }]);
+    for (let step = 0; step < 3; step += 1) {
+      const r = await readTokens([source], ws, 20);
+      expect(r.errors).toEqual([{ source: "stuck", error: "skipped: its previous read is still running" }]);
+    }
+    expect(calls).toBe(1);
+    finish(new Map([["wa", 7]]));
+    await new Promise((r) => setTimeout(r, 0));
+    const after = await readTokens([source], ws, 20);
+    expect(calls).toBe(2);
+    expect(after.errors).toEqual([{ source: "stuck", error: "read timed out after 20 ms" }]);
+  });
 
   test("security nit: token error text is cut to TOKEN_ERROR_MAX before it is returned or stored", async () => {
     const long = `/home/secret/${"x".repeat(5_000)}`;

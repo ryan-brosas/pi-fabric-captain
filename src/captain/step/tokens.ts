@@ -11,7 +11,12 @@ import type { WorkerRecord } from "../types.js";
  */
 export interface TokenSource {
   readonly name: string;
-  read(workers: readonly WorkerRecord[]): Promise<ReadonlyMap<string, number>>;
+  /**
+   * `signal` aborts when the read times out (`TOKEN_READ_TIMEOUT_MS`). A source must honor it: stop its
+   * work and kill any process it started. Until a read settles, later steps skip this source (and count
+   * the skip as a failed read), so a source holds at most one read at a time.
+   */
+  read(workers: readonly WorkerRecord[], signal: AbortSignal): Promise<ReadonlyMap<string, number>>;
 }
 
 /**
@@ -32,12 +37,28 @@ export const TOKEN_READ_TIMEOUT_MS = 10_000;
 /** Longest error text kept from a source. */
 export const TOKEN_ERROR_MAX = 200;
 
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+/** Sources with a read still running, from this step or an earlier one. */
+const running = new WeakSet<TokenSource>();
+
+/** One read of `s`, aborted and failed after `ms`; refused while the source's last read still runs. */
+function readOnce(s: TokenSource, workers: readonly WorkerRecord[], ms: number) {
+  if (running.has(s)) return Promise.reject(new Error("skipped: its previous read is still running"));
+  running.add(s);
+  const abort = new AbortController();
+  const read = Promise.resolve().then(() => s.read(workers, abort.signal));
+  read.then(
+    () => running.delete(s),
+    () => running.delete(s),
+  );
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`read timed out after ${ms} ms`)), ms);
+    timer = setTimeout(() => {
+      const err = new Error(`read timed out after ${ms} ms`);
+      abort.abort(err);
+      reject(err);
+    }, ms);
   });
-  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+  return Promise.race([read, timeout]).finally(() => clearTimeout(timer));
 }
 
 /**
@@ -53,12 +74,7 @@ export async function readTokens(
   const errors: TokenReadError[] = [];
   if (workers.length === 0) return { usage, errors };
   const reads = await Promise.allSettled(
-    sources.map((s) =>
-      withTimeout(
-        Promise.resolve().then(() => s.read(workers)),
-        timeoutMs,
-      ),
-    ),
+    sources.map((s) => readOnce(s, workers, timeoutMs)),
   );
   const fail = (source: string, error: string) =>
     errors.push({ source, error: error.slice(0, TOKEN_ERROR_MAX) });
