@@ -195,6 +195,7 @@ export class FailureTable {
    * Records a judge run and charges it to the mission's spend in one transaction: whole seconds from
    * `startedAt` to `endedAt`, rounded down like `secondsRun`, and its tokens. The run id is the primary
    * key, so a run is charged once; a crash before the commit leaves neither the run nor its charge.
+   * A judge cut off by that crash spent for nothing that is ever charged: at most one judge per crash.
    */
   recordJudgeRun(run: JudgeRunRecord): JudgeRunRecord {
     if (!ANSWERS.includes(run.answer)) throw new TypeError(`Unknown judge answer: ${String(run.answer)}`);

@@ -4,6 +4,7 @@ import path from "node:path";
 import type { JudgeHost, JudgeReply, JudgeRequest } from "../src/captain/step/judge.js";
 import { PiFabricJudgeHost } from "../src/captain/step/judge.js";
 import { runStep, type StepOptions } from "../src/captain/step/runner.js";
+import type { TokenSource } from "../src/captain/step/tokens.js";
 import type { CaptainStore } from "../src/captain/store.js";
 import { type CliDeps, main as cliMain, judgeFor } from "../src/cli.js";
 import { FakeHost, FakeJudge, fast, kinds, withRepo } from "./step-fixtures.js";
@@ -271,6 +272,31 @@ describe("a judge's cap check counts this step's metered spend and earlier judge
       expect(judge.asked.length).toBe(1);
       const errors = store.listSlices("m").map((s) => s.lastError ?? "");
       expect(errors.filter((e) => e.endsWith("(no judge: Cap reached: minutes 1/1)")).length).toBe(1);
+    }),
+  );
+});
+
+describe("a judge's cap check adds this step's metered tokens to earlier judge runs", () => {
+  test(
+    "60 tokens metered this step plus a 50-token judge reach the 100-token cap: the second failure starts no judge",
+    withRepo(async (_repo, store) => {
+      store.initMission({ slug: "m", goal: "Tokens", caps: { tokens: 100 } });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      store.addSlice({ missionSlug: "m", id: "b", title: "B", scopeGlobs: ["b/**"] });
+      let per = 0;
+      const source: TokenSource = { name: "t", read: async (ws) => new Map(ws.map((w) => [w.id, per])) };
+      const judge = new FakeJudge([{ answer: "escalate", tokens: 50 }]);
+      const host = new FakeHost({ a: { builder: "failed" }, b: { builder: "failed" } });
+      const opts: StepOptions = { host, judge, ...fast, tokenSources: [source] };
+      await runStep(store, "m", opts);
+      await runStep(store, "m", opts);
+      // Both builders settle failed in the next step, which reads 30 tokens each: 60, under the cap.
+      per = 30;
+      const step = await runStep(store, "m", opts);
+      expect(kinds(step).filter((k) => k === "fail").length).toBe(2);
+      expect(judge.asked.length).toBe(1);
+      const errors = store.listSlices("m").map((s) => s.lastError ?? "");
+      expect(errors.filter((e) => e.includes("(no judge: Cap reached")).length).toBe(1);
     }),
   );
 });

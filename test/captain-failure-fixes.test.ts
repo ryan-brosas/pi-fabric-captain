@@ -238,6 +238,18 @@ describe("split and failure writes", () => {
   );
 
   test(
+    "a split with one part is refused and inserts nothing",
+    withRepo(async (_repo, store) => {
+      store.initMission({ slug: "m", goal: "One" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      store.claimSlice("m", "a");
+      const r = store.transaction(() => store.failures.split("m", "a", parts([]), "big", 5));
+      expect(r).toEqual({ ok: false, reason: "A split needs at least two parts" });
+      expect(store.listSlices("m").map((s) => [s.id, s.status])).toEqual([["a", "in_progress"]]);
+    }),
+  );
+
+  test(
     "a split whose part id is taken is refused and inserts nothing",
     withRepo(async (_repo, store) => {
       store.initMission({ slug: "m", goal: "Collide" });
