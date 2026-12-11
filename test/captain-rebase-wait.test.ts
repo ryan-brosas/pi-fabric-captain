@@ -13,7 +13,7 @@ import {
 import { mergeConflicts, prepareSliceWorktree, verifySlice } from "../src/captain/git-refinery.js";
 import { decide } from "../src/captain/step/decide.js";
 import { fileList } from "../src/captain/step/rebase.js";
-import { runMission } from "../src/captain/step/runner.js";
+import { runMission, runStep } from "../src/captain/step/runner.js";
 import type { Snapshot } from "../src/captain/step/types.js";
 import type { CaptainStore } from "../src/captain/store.js";
 import type { MissionRecord, RebaseRecord } from "../src/captain/types.js";
@@ -66,7 +66,11 @@ const setBranch = (store: CaptainStore, slug: string, id: string, branch: string
 };
 
 /** A completed slice `a` whose last rebase conflicted on head `h`, with no rebuild yet. */
-function awaitingSnapshot(extra: Snapshot["slices"], head = "h"): Snapshot {
+function awaitingSnapshot(
+  extra: Snapshot["slices"],
+  head = "h",
+  rebase: Partial<RebaseRecord> = {},
+): Snapshot {
   const record: RebaseRecord = {
     missionSlug: "p",
     sliceId: "a",
@@ -75,6 +79,7 @@ function awaitingSnapshot(extra: Snapshot["slices"], head = "h"): Snapshot {
     conflictFiles: ["a/file.txt"],
     conflictOnto: "h",
     updatedAt: 1,
+    ...rebase,
   };
   const a = slice("a", "completed", { verifyReceipt: receipt(["a/file.txt"]), worktreePath: "/wt/a" });
   const reviews = receipt(["a/file.txt"]).risk.lenses.map((lens) => ({
@@ -159,9 +164,55 @@ describe("Captain rebase path: a rebuild waiting on the scope lease (4.4a fix re
     expect(effects).not.toContainEqual({ kind: "claim", sliceId: "c" });
     expect(effects).toContainEqual({ kind: "claim", sliceId: "d" });
     expect(effects).toContainEqual({ kind: "merge", sliceId: "a" });
-    // Once the head moves, a may rebase clean, so it no longer holds c back.
-    expect(decide(awaitingSnapshot([c, d], "moved"))).toContainEqual({ kind: "claim", sliceId: "c" });
+    // Even once the head moves (an unrelated merge), a may still need its rebuild, so it keeps holding c back.
+    const moved = decide(awaitingSnapshot([c, d], "moved"));
+    expect(moved).not.toContainEqual({ kind: "claim", sliceId: "c" });
+    expect(moved).toContainEqual({ kind: "merge", sliceId: "a" });
   });
+
+  test("a slice that used its rebuild, is mid-rebase, or is blocked holds no scope and does not wait", () => {
+    const b = slice("b", "in_progress", { scopeGlobs: ["a/sub/**"], worktreePath: "/wt/b" });
+    const c = slice("c", "pending", { scopeGlobs: ["a/**"] });
+    // Rebuild used: a merges (and blocks on a second conflict) instead of waiting behind b, and c is claimed.
+    const used = decide(awaitingSnapshot([c], "h", { rebuilds: 1 }));
+    expect(used).toContainEqual({ kind: "claim", sliceId: "c" });
+    expect(decide(awaitingSnapshot([b], "h", { rebuilds: 1 }))).toContainEqual({
+      kind: "merge",
+      sliceId: "a",
+    });
+    // Mid-rebase (mark still set): rebasePhase recovers it; it holds nothing meanwhile.
+    const marked = decide(awaitingSnapshot([c], "h", { rebasing: true }));
+    expect(marked).toContainEqual({ kind: "claim", sliceId: "c" });
+    expect(marked).toContainEqual({ kind: "rebase", sliceId: "a" });
+    // Blocked (escalated as a card): it holds nothing.
+    const blocked = awaitingSnapshot([c]);
+    blocked.slices[0] = { ...blocked.slices[0], status: "blocked" };
+    expect(decide(blocked)).toContainEqual({ kind: "claim", sliceId: "c" });
+  });
+
+  test(
+    "an unrelated commit that moves the integration head does not let an overlapping pending slice claim ahead of a's rebuild (P2)",
+    withRepo(async (_repo, store) => {
+      const { mission } = completedSlice(store, "r");
+      commitFile(mission.integrationDir, "a/file.txt", "other\n");
+      store.addSlice({ missionSlug: "r", id: "b", title: "B", scopeGlobs: ["a/sub/**"] });
+      const host = new FakeHost({ a: { hang: true }, b: { hang: true }, c: { hang: true } });
+      await runStep(store, "r", { host, ...fast });
+      expect(store.getRebase("r", "a")?.conflictOnto).not.toBeNull();
+      store.addSlice({ missionSlug: "r", id: "c", title: "C", scopeGlobs: ["a/other/**"] });
+      await runStep(store, "r", { host, ...fast });
+      commitFile(mission.integrationDir, "d/x.txt", "unrelated\n");
+      const s3 = await runStep(store, "r", { host, ...fast });
+      expect(s3.applied.map((x) => x.effect)).not.toContainEqual({ kind: "claim", sliceId: "c" });
+      expect(store.getSlice("r", "c")?.status).toBe("pending");
+      // Once b ends, a gets its rebuild ahead of c, and the rebuild clears the head it conflicted on.
+      store.releaseSlice("r", "b", "done elsewhere", "blocked");
+      await runStep(store, "r", { host, ...fast });
+      expect(store.getSlice("r", "a")?.status).toBe("in_progress");
+      expect(store.getSlice("r", "c")?.status).toBe("pending");
+      expect(store.getRebase("r", "a")).toMatchObject({ rebuilds: 1, conflictOnto: null });
+    }),
+  );
 });
 
 describe("Captain rebase path: guards pinned by tests (4.4a fix review)", () => {

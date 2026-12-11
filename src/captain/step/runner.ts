@@ -335,7 +335,10 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
   store.meter.tokenErrors(slug, tokens.errors, now());
   const charged = store.meter.charged(slug);
   const rebases = store.listRebases(slug);
-  const head = rebases.some((r) => r.conflictOnto !== null) ? integrationHead(mission) : null;
+  // Only a completed slice whose rebase conflicted needs the head: once merged or blocked it is never read.
+  const completed = new Set(slices.filter((x) => x.status === "completed").map((x) => x.id));
+  const conflicted = rebases.some((r) => r.conflictOnto !== null && completed.has(r.sliceId));
+  const head = conflicted ? integrationHead(mission) : null;
   const snapshot: Snapshot = {
     mission,
     slices,

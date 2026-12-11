@@ -95,7 +95,8 @@ export class RebaseTable {
 
   /**
    * Sends a completed slice back to a builder to resolve a conflicted rebase: counts the rebuild, drops the
-   * verify receipt, and records the reason. Returns a refusal when the slice is no longer completed.
+   * verify receipt, clears the head its rebase conflicted on (the builder rebases it), and records the reason.
+   * Returns a refusal when the slice is no longer completed.
    */
   rebuild(missionSlug: string, sliceId: string, reason: string, at: number): string | null {
     const row = this.db
@@ -106,7 +107,8 @@ export class RebaseTable {
     this.db
       .prepare(
         `INSERT INTO rebases (mission_slug, slice_id, rebuilds, updated_at) VALUES (?, ?, 1, ?)
-         ON CONFLICT (mission_slug, slice_id) DO UPDATE SET rebuilds = rebuilds + 1, updated_at = excluded.updated_at`,
+         ON CONFLICT (mission_slug, slice_id) DO UPDATE SET rebuilds = rebuilds + 1, conflict_onto = NULL,
+         updated_at = excluded.updated_at`,
       )
       .run(missionSlug, sliceId, at);
     this.db

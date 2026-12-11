@@ -10,7 +10,7 @@ import type {
   WorkerVerdict,
 } from "../types.js";
 import { meterPhase } from "./meter.js";
-import { awaitingRebuild, rebaseFollowUp, rebaseMarked, rebasePhase } from "./rebase.js";
+import { awaitingRebuild, holdingScope, rebaseFollowUp, rebaseMarked, rebasePhase } from "./rebase.js";
 import type { Effect, EffectResult, Snapshot } from "./types.js";
 
 type ReviewFact = Pick<ReviewVerdict, "lens" | "passed" | "patchId" | "findings">;
@@ -141,13 +141,13 @@ function outcomePhase(st: Step): void {
 
 /**
  * Claims every ready pending slice: dependencies integrated, no scope overlap with an active slice or with
- * a slice awaiting its rebuild, which takes the lease first.
+ * a completed slice whose rebase conflicted and may still get a rebuild, which takes the lease first.
  */
-function claimPhase(st: Step, awaiting: readonly SliceRecord[]): Set<string> {
+function claimPhase(st: Step, holding: readonly SliceRecord[]): Set<string> {
   const claimed = new Set<string>();
   if (!st.canStart) return claimed;
   const integrated = new Set(st.s.slices.filter((x) => x.status === "integrated").map((x) => x.id));
-  const active: SliceRecord[] = [...st.s.slices.filter((x) => x.status === "in_progress"), ...awaiting];
+  const active: SliceRecord[] = [...st.s.slices.filter((x) => x.status === "in_progress"), ...holding];
   for (const slice of st.s.slices) {
     if (slice.status !== "pending") continue;
     if (!slice.dependsOn.every((d) => integrated.has(d))) continue;
@@ -273,11 +273,10 @@ export function decide(s: Snapshot): Effect[] {
   st.effects.push(...gate.effects);
   st.canStart = gate.canStart;
   st.live = gate.live;
-  const awaiting = awaitingRebuild(s);
-  const claimed = claimPhase(st, awaiting);
+  const claimed = claimPhase(st, holdingScope(s));
   buildPhase(st, claimed);
   st.rebasing = rebasePhase(s, st.effects);
-  mergePhase(st, reviewPhase(st), awaiting);
+  mergePhase(st, reviewPhase(st), awaitingRebuild(s));
   return st.effects;
 }
 

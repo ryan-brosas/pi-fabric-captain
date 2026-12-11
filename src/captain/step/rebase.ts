@@ -36,25 +36,38 @@ export function fileList(files: readonly string[]): string {
 export const rebaseMarked = (s: Snapshot): Set<string> =>
   new Set((s.rebases ?? []).filter((r) => r.rebasing).map((r) => r.sliceId));
 
-/**
- * Completed slices whose last rebase conflicted on the integration head as it still is, with a rebuild left:
- * the next merge would conflict the same way and send them to a builder. Until then they hold their scope
- * against pending slices, and while an overlapping slice is in progress they wait instead of merging and
- * rebasing again every step. A new integration head ends the wait: it may rebase clean.
- */
-export function awaitingRebuild(s: Snapshot): SliceRecord[] {
+/** Completed slices whose last rebase conflicted, with a rebuild left and no rebase of theirs in progress. */
+function conflicted(s: Snapshot): { slice: SliceRecord; onto: string }[] {
   const byId = new Map((s.rebases ?? []).map((r) => [r.sliceId, r]));
-  return s.slices.filter((slice) => {
+  return s.slices.flatMap((slice) => {
     const r = byId.get(slice.id);
-    return (
+    const may =
       slice.status === "completed" &&
       r !== undefined &&
       !r.rebasing &&
       r.rebuilds < MAX_REBUILDS &&
-      r.conflictOnto !== null &&
-      r.conflictOnto === (s.integrationHead ?? null)
-    );
+      r.conflictOnto !== null;
+    return may && r.conflictOnto !== null ? [{ slice, onto: r.conflictOnto }] : [];
   });
+}
+
+/**
+ * Completed slices whose last rebase conflicted, with a rebuild left: whatever the integration head is now,
+ * they may still need a builder, so they hold their scope against pending slices. This ends when the slice
+ * merges, is blocked, rebases clean, or uses its rebuild, so no scope is held forever.
+ */
+export const holdingScope = (s: Snapshot): SliceRecord[] => conflicted(s).map((c) => c.slice);
+
+/**
+ * The slices of `holdingScope` whose rebase conflicted on the integration head as it still is: the next merge
+ * would conflict the same way. While an overlapping slice is in progress they wait instead of merging and
+ * rebasing again every step. A new integration head ends the wait: it may rebase clean.
+ */
+export function awaitingRebuild(s: Snapshot): SliceRecord[] {
+  const head = s.integrationHead ?? null;
+  return conflicted(s)
+    .filter((c) => c.onto === head)
+    .map((c) => c.slice);
 }
 
 /** The reason a clean rebase that dropped every commit blocks: the change is already upstream. */
