@@ -120,6 +120,8 @@ export function formatEffect(step: number, { effect, result }: AppliedEffect): s
  * Returns `RUN_EXIT`: 0 when every slice merged, 1 when any slice ends blocked or unmerged, 2 on a usage
  * or run error, 3 when the mission ends paused (4.3 caps) with slices unmerged. The unit restarts on 2 and
  * on signals, not on 1 or 3: a restart would only find the same blocked slice or paused mission.
+ * A foreground run (outside the unit) is blocked too, with `RUN_EXIT.blocked`, by an env file that sets
+ * PATH or can't be read, even though only the unit loads that file.
  */
 export async function main(argv: readonly string[], deps: CliDeps = {}): Promise<number> {
   const out = deps.out ?? ((line: string) => console.log(line));
