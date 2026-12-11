@@ -26,7 +26,7 @@ import {
   toolHomeDirs,
 } from "./tools.js";
 import type { Refusal, ServicePaths, ToolPin, UnitEnv } from "./types.js";
-import { renderUnit, unitName, unitSlug, verifyUnit } from "./unit.js";
+import { renderUnit, unitName, verifyUnit } from "./unit.js";
 import { applyRecovery, type PlannedMove, planRecovery, type Recovery } from "./worktree-recovery.js";
 
 export interface StartDeps {
@@ -188,13 +188,12 @@ const isActive = (run: StartRun, name: string) => mayRun(run.systemctl("is-activ
 
 /** Renders and verifies the unit, then reads what is installed at its path. */
 function planUnit(run: StartRun, root: string, ready: Ready): UnitPlan | StartResult {
-  const { deps, slug } = run;
+  const { deps } = run;
   const node = ready.pins.find((p) => p.name === "node")?.path as string;
   const git = ready.pins.find((p) => p.name === "git")?.path as string;
   const name = unitName(root, deps.run);
   const text = renderUnit({
     repoRoot: root,
-    slug,
     node,
     releaseDir: ready.release.dir,
     env: ready.env,
@@ -207,29 +206,6 @@ function planUnit(run: StartRun, root: string, ready: Ready): UnitPlan | StartRe
   const unitPath = path.join(deps.paths.unitDir, name);
   const current = fs.existsSync(unitPath) ? fs.readFileSync(unitPath, "utf8") : null;
   return { ready, git, name, text, unitPath, current, changed: current !== text };
-}
-
-/** ADR 0001: one unit drives a repo. Never swap the mission under a unit that is running or starting. */
-function otherMissionRunning(run: StartRun, root: string, u: UnitPlan): StartResult | null {
-  const driving = u.current === null ? null : unitSlug(u.current);
-  if (driving === null || driving === run.slug) return null;
-  const r = run.systemctl("is-active", u.name);
-  const said = r.stdout.trim();
-  if (r.status !== 0 && r.status !== 3)
-    return refuse(run, [
-      {
-        rule: "other-mission-running",
-        reason: `mission ${driving} owns ${u.name}, and start could not tell whether it runs (${firstLine(r)}); check \`systemctl --user status ${u.name}\`, or remove ${u.unitPath} if it is stale, then start ${run.slug}`,
-      },
-    ]);
-  if (!mayRun(r)) return null;
-  const how = said || "active";
-  return refuse(run, [
-    {
-      rule: "other-mission-running",
-      reason: `mission ${driving} is driving ${root} through ${u.name} (${how}); one unit drives a repo, so stop it first with \`systemctl --user stop ${u.name}\`, then start ${run.slug}`,
-    },
-  ]);
 }
 
 /** How the unit may run, for the "left alone" line, or null when it is stopped. */
@@ -341,7 +317,10 @@ function activate(run: StartRun, u: UnitPlan): StartResult {
   }
   const failed = runSteps(run, name, changed);
   if (failed !== null) return run.undo ? rollback(run, failed) : fail(run, failed);
-  run.deps.out(`started ${name} for mission ${run.slug} from release ${u.ready.release.id}`);
+  // An active, unchanged unit keeps running: its next pass picks the mission up (start is a systemd no-op).
+  run.deps.out(
+    `started ${name} for mission ${run.slug} from release ${u.ready.release.id}; it drives every open mission of the repo`,
+  );
   return { code: 0, refusals: [], recovered: run.recovered, unitPath: u.unitPath };
 }
 
@@ -354,8 +333,6 @@ async function startIn(run: StartRun, root: string, store: CaptainStore): Promis
   if (refusals.length > 0 || !ready) return refuse(run, refusals);
   const u = planUnit(run, root, ready);
   if ("code" in u) return u;
-  const busy = otherMissionRunning(run, root, u);
-  if (busy) return busy;
   // An active, unchanged unit is not stopped, so its half-made worktrees stay: nothing to ask about.
   const left = ready.moves.length > 0 && !u.changed ? runsHow(run, u.name) : null;
   const leaveMoves = left !== null;

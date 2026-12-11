@@ -1,4 +1,14 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+
+/**
+ * The `repo` label value every worker of a repo carries: 16 hex digits of sha256 over the repo's real
+ * path, so a symlinked path labels the same and no path characters reach `hc`.
+ */
+export function repoLabel(repoRoot: string): string {
+  return createHash("sha256").update(fs.realpathSync(repoRoot)).digest("hex").slice(0, 16);
+}
 
 /** Why a wait between steps ended. */
 export type WakeReason = "woken" | "timer";
@@ -47,7 +57,7 @@ export function wakesStep(line: string): boolean {
 }
 
 export interface HcEventWakeOptions {
-  /** Only terminals with all these labels; Captain passes `{ mission: <slug> }`. */
+  /** Only terminals with all these labels: `{ mission: <slug> }` for one mission, `{ repo: repoLabel(root) }` under the unit. */
   labels: Record<string, string>;
   /** Default `hc`. */
   hcBin?: string;

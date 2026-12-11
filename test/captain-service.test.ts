@@ -266,7 +266,7 @@ describe("the generated unit", () => {
         const node = resolveTools(["node"], process.env.PATH ?? "").pins[0]?.path ?? "";
         const real = renderUnit({
           repoRoot: repo,
-          slug: "m",
+          unit: name,
           node,
           releaseDir,
           env: { workingDirectory: releaseDir, envFile: h.deps.paths.envFile, pathEnv: "/usr/bin:/bin" },

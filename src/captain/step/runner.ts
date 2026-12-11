@@ -16,7 +16,7 @@ import { applyRebase } from "./rebase-apply.js";
 import { newWorkerToken } from "./report.js";
 import { readTokens, type TokenReadError, type TokenSource } from "./tokens.js";
 import type { AppliedEffect, Effect, EffectResult, Snapshot, WorkerHost } from "./types.js";
-import type { Wake } from "./wake.js";
+import { repoLabel, type Wake } from "./wake.js";
 
 export interface StepOptions {
   host: WorkerHost;
@@ -68,8 +68,17 @@ export interface MissionRunOptions extends StepOptions {
   wake?: Wake;
   /** Throws past this many steps. Default: no limit. */
   maxSteps?: number;
-  /** Called after each step, before any wait. */
-  onStep?: (result: StepResult) => void;
+  /** Called after each step, before any wait, with the mission it stepped. */
+  onStep?: (result: StepResult, slug: string) => void;
+}
+
+/** Picks the missions one pass steps. `driveMissions` calls it again at the start of every pass. */
+export type MissionSelector = (store: CaptainStore) => readonly string[];
+
+export interface DriveResult {
+  results: StepResult[];
+  /** The missions the last pass stepped. */
+  stepped: string[];
 }
 
 interface Ctx {
@@ -182,7 +191,7 @@ async function startWorker(
         role === "builder" ? rebuildTask(mission, store.getRebase(mission.slug, slice.id)) : null,
       ),
       reportPath,
-      labels: { mission: mission.slug, slice: slice.id, role, worker: id },
+      labels: { mission: mission.slug, slice: slice.id, role, worker: id, repo: repoLabel(store.repoRoot) },
       readOnly: role !== "builder",
       token,
     }));
@@ -449,33 +458,55 @@ export async function runStep(store: CaptainStore, slug: string, options: StepOp
   };
 }
 
-/**
- * Runs steps until one makes no progress and no worker is live. Steps again at once after a step that
- * changed something; waits `intervalMs` after an idle step while workers run, or while an active
- * mission with a token cap has settled workers whose tokens are still pending a read: until a read
- * succeeds or `TOKEN_READ_FAILURE_LIMIT` failures pause it. With no token cap nothing pauses on failed
- * reads, so it does not wait for them: their tokens stay pending for a later run. A step whose effects all failed is idle, so a stuck
- * effect waits instead of spinning.
- */
+/** Runs steps for one mission until it has nothing left to do (`driveMissions` with that one slug). */
 export async function runMission(
   store: CaptainStore,
   slug: string,
   options: MissionRunOptions,
 ): Promise<StepResult[]> {
+  return (await driveMissions(store, () => [slug], options)).results;
+}
+
+/**
+ * The one step loop. Each pass re-reads `select` and runs one step for each mission it names, so
+ * one mission's live workers never hold another back. Passes again at once after a pass where any step
+ * changed something. After an idle pass it waits `intervalMs` (or the wake) while any mission has live
+ * workers, or is an active mission with a token cap whose settled workers' tokens are still pending a
+ * read: until a read succeeds or `TOKEN_READ_FAILURE_LIMIT` failures pause it. With no token cap nothing
+ * pauses on failed reads, so it does not wait for them: their tokens stay pending for a later run. A step
+ * whose effects all failed is idle, so a stuck effect waits instead of spinning. It returns after an idle
+ * pass with nothing to wait for, unless `select` now names a mission that pass did not step.
+ */
+export async function driveMissions(
+  store: CaptainStore,
+  select: MissionSelector,
+  options: MissionRunOptions,
+): Promise<DriveResult> {
   const wait = options.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const intervalMs = options.intervalMs ?? 60_000;
   const maxSteps = options.maxSteps ?? Number.POSITIVE_INFINITY;
   const results: StepResult[] = [];
-  while (results.length < maxSteps) {
-    const r = await runStep(store, slug, options);
-    results.push(r);
-    options.onStep?.(r);
-    if (r.progressed) continue;
-    if (r.live === 0 && !awaitingTokens(store, slug, options)) return results;
+  for (;;) {
+    const stepped = [...select(store)];
+    let progressed = false;
+    let busy = false;
+    for (const slug of stepped) {
+      if (results.length >= maxSteps)
+        throw new Error(`Mission ${slug} still had work after ${maxSteps} steps`);
+      const r = await runStep(store, slug, options);
+      results.push(r);
+      options.onStep?.(r, slug);
+      progressed ||= r.progressed;
+      busy ||= r.live > 0 || awaitingTokens(store, slug, options);
+    }
+    if (progressed) continue;
+    if (!busy) {
+      if (select(store).every((slug) => stepped.includes(slug))) return { results, stepped };
+      continue;
+    }
     if (options.wake) await options.wake.next(intervalMs);
     else await wait(intervalMs);
   }
-  throw new Error(`Mission ${slug} still had work after ${maxSteps} steps`);
 }
 
 /**

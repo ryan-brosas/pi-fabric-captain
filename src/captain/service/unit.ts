@@ -15,17 +15,17 @@ export function unitName(repoRoot: string, run: CommandRunner): string {
 
 export interface UnitSpec {
   repoRoot: string;
-  slug: string;
   /** The pinned `node` that runs the release's CLI. */
   node: string;
   /** The release snapshot folder; the unit runs `<releaseDir>/dist/cli.js` from there. */
   releaseDir: string;
   env: UnitEnv;
   /**
-   * The unit's own name. When set, `run` gets `--unit <name>`, so it can disable the unit once the repo
-   * has no unfinished mission, and `--interval` `BACKUP_INTERVAL_SEC`: worker events wake it sooner.
+   * The unit's own name. `run` gets `--unit <name>` and no slug: it drives every mission of the repo
+   * (ADR 0001) and disables the unit once none is unfinished; and `--interval` `BACKUP_INTERVAL_SEC`:
+   * worker events wake it sooner.
    */
-  unit?: string;
+  unit: string;
 }
 
 /** Seconds between steps under the unit when no worker event wakes it first (plan: a 60 s backup timer). */
@@ -64,8 +64,8 @@ const execWord = (value: string): string => quoted(value).replace(/\$/g, "$$$$")
  * `START_LIMIT.intervalSec` trips systemd's start limit, so a run that fails in under about 360 s
  * (1800 s / 5) stops after the sixth start. A run that lasts longer before each failure keeps restarting.
  * `run` gets the env file's path as `--env-file`, so it checks the file the unit loads, not a path it
- * would recompute from an `XDG_CONFIG_HOME` that the env file itself may set. The slug stays last for
- * `unitSlug`.
+ * would recompute from an `XDG_CONFIG_HOME` that the env file itself may set. `ExecStart` names no
+ * mission, so starting another mission of the repo leaves the unit text as it is.
  */
 export function renderUnit(spec: UnitSpec): string {
   const cli = path.join(spec.releaseDir, "dist", "cli.js");
@@ -74,11 +74,13 @@ export function renderUnit(spec: UnitSpec): string {
     ...[
       cli,
       "run",
-      ...(spec.unit === undefined ? [] : ["--unit", spec.unit, "--interval", String(BACKUP_INTERVAL_SEC)]),
+      "--unit",
+      spec.unit,
+      "--interval",
+      String(BACKUP_INTERVAL_SEC),
       "--env-file",
       spec.env.envFile,
       spec.repoRoot,
-      spec.slug,
     ].map(execWord),
   ].join(" ");
   return [
@@ -102,17 +104,6 @@ export function renderUnit(spec: UnitSpec): string {
     "WantedBy=default.target",
     "",
   ].join("\n");
-}
-
-/**
- * The mission an installed unit drives: the last word of its `ExecStart=` (as `renderUnit` writes it),
- * unescaped. Null when the text has no such line.
- */
-export function unitSlug(text: string): string | null {
-  const exec = /^ExecStart=(.*)$/m.exec(text)?.[1];
-  const last = exec === undefined ? undefined : /"((?:[^"\\]|\\.)*)"\s*$/.exec(exec)?.[1];
-  if (last === undefined) return null;
-  return last.replace(/\$\$/g, "$").replace(/%%/g, "%").replace(/\\(.)/g, "$1");
 }
 
 /** `systemd-analyze --user verify` on the text, written to a temp folder. Null when it passes. */

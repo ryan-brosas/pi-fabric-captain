@@ -22,8 +22,11 @@ export interface WorkerStartRequest {
   cwd: string;
   prompt: string;
   reportPath: string;
-  /** `worker` is the worker's id. A host finds a worker with no recorded terminal by these labels. */
-  labels: { mission: string; slice: string; role: Role; worker: string };
+  /**
+   * `worker` is the worker's id. A host finds a worker with no recorded terminal by these labels.
+   * `repo` (`repoLabel`) names the repo, so the unit's one `hc events` child wakes on any of its missions.
+   */
+  labels: { mission: string; slice: string; role: Role; worker: string; repo: string };
   /** Reviewers may not change the worktree. */
   readOnly: boolean;
   /** The worker's secret token, already in `prompt`. A host may keep it in memory only, to redact it. */

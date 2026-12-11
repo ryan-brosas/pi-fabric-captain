@@ -1,4 +1,5 @@
 import { sliceOutcomes } from "../scope.js";
+import { driveMissions, type MissionRunOptions } from "../step/runner.js";
 import type { CaptainStore } from "../store.js";
 import { type CommandRunner, firstLine } from "./exec.js";
 import { RUN_EXIT } from "./types.js";
@@ -70,4 +71,71 @@ export function disableWhenDone(store: CaptainStore, unit: string, run: CommandR
   const r = run("systemctl", ["--user", "disable", unit]);
   if (r.status === 0) return { kind: "disabled", unit };
   return { kind: "failed", reason: `systemctl --user disable ${unit} failed: ${firstLine(r)}` };
+}
+
+/**
+ * What the unit steps each pass (ADR 0001: one service drives every mission of its repo): every
+ * unfinished mission that is active, plus a paused one that still has unsettled workers, so its cap
+ * grace can stop them and the meter keeps counting them.
+ */
+export function repoMissions(store: CaptainStore): string[] {
+  return unfinishedMissions(store).filter(
+    (slug) => store.getMission(slug)?.status === "active" || store.listUnsettledWorkers(slug).length > 0,
+  );
+}
+
+/** The unit's exit over all its missions: blocked if any is, else paused if any is, else merged. */
+export function combineExits(codes: readonly RunExitCode[]): RunExitCode {
+  if (codes.includes(RUN_EXIT.blocked)) return RUN_EXIT.blocked;
+  if (codes.includes(RUN_EXIT.paused)) return RUN_EXIT.paused;
+  return RUN_EXIT.merged;
+}
+
+export interface DriveRepoOptions extends MissionRunOptions {
+  /** The unit's own name, for `disableWhenDone`. */
+  unit: string;
+  /** Runs `systemctl`. */
+  run: CommandRunner;
+  out: (line: string) => void;
+  err: (line: string) => void;
+}
+
+/**
+ * `run --unit <name> <repo>`: drives every mission of the repo through the one step loop
+ * (`driveMissions` over `repoMissions`), then prints each open mission and disables the unit when
+ * nothing is unfinished. Returns `RUN_EXIT`: `combineExits` over the active and paused missions, or
+ * `error` when the disable fails (the unit restarts and tries again, bounded by its start limit).
+ * A mission that appears after the last pass is not left behind: it drives on when the selector names
+ * a mission the last pass did not step, and when one appears just as it disables the unit, it enables
+ * the unit again and drives on (review nit: the start race).
+ */
+export async function driveRepo(store: CaptainStore, options: DriveRepoOptions): Promise<number> {
+  const { unit, run, out, err } = options;
+  for (;;) {
+    // driveMissions returns only once a pass has stepped every mission repoMissions names.
+    await driveMissions(store, repoMissions, options);
+    const open = store.listMissions().filter((m) => m.status === "active" || m.status === "paused");
+    const code = combineExits(open.map((m) => missionExit(store, m.slug, out)));
+    const done = disableWhenDone(store, unit, run);
+    if (done.kind === "failed") {
+      err(done.reason);
+      return RUN_EXIT.error;
+    }
+    if (done.kind === "disabled") {
+      const late = unfinishedMissions(store);
+      if (late.length === 0) {
+        out(`no unfinished missions left; disabled ${unit}`);
+        return code;
+      }
+      const again = run("systemctl", ["--user", "enable", unit]);
+      if (again.status !== 0) {
+        err(`systemctl --user enable ${unit} failed after ${late.join(", ")} appeared: ${firstLine(again)}`);
+        return RUN_EXIT.error;
+      }
+      out(`${late.join(", ")} appeared as ${unit} disabled; enabled it again`);
+      continue;
+    }
+    out(`${unit} stays enabled: unfinished missions ${done.unfinished.join(", ")}`);
+    return code;
+  }
 }
