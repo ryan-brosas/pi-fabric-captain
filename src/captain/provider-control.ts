@@ -1,5 +1,9 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { FabricActionDescriptor, FabricInvocationContext } from "pi-fabric/protocol";
+import { refuseFencedCwd } from "../herdr/spawn-fence.js";
 import { type PiConfirm, startFromPi } from "./service/pi-start.js";
 import type { StartDeps } from "./service/start.js";
 import { CaptainStore } from "./store.js";
@@ -136,22 +140,59 @@ function capsChange(args: Record<string, unknown>): CapsChange {
   if (args.minuteCap !== undefined) change.minutes = args.minuteCap as number;
   if (args.dollarCap !== undefined) {
     if (typeof args.dollarCap !== "number") throw new RangeError("dollarCap must be a number");
+    if (args.dollarCap < 0) throw new RangeError(`dollarCap must be at least 0, got ${args.dollarCap}`);
     change.dollarCents = Math.round(args.dollarCap * 100);
   }
   if (Object.keys(change).length === 0) throw new Error("set_caps needs tokenCap, minuteCap or dollarCap");
   return change;
 }
 
+/**
+ * The caller guard for every control action: a Captain worker, whose cwd sits at or under a
+ * `.herdr-spawn-fence` (slice worktrees sit under `.pi/captains/`), is refused, and so is a repoRoot
+ * other than the git toplevel of the caller's cwd, so a worker can't point at the main repo. Returns
+ * that toplevel. Defence in depth: a worker running as the same user can still edit the store.
+ */
+export function controlRoot(cwd: string, repoRoot: string | undefined): string {
+  try {
+    refuseFencedCwd(cwd);
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    throw new Error(`Captain controls are refused inside a Captain mission folder (${why})`);
+  }
+  let top: string;
+  try {
+    top = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      cwd,
+      encoding: "utf8",
+      stdio: "pipe",
+    }).trim();
+  } catch {
+    throw new Error(`Captain controls need a git repo: ${cwd} is not inside one`);
+  }
+  const real = (p: string) => (fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p));
+  if (repoRoot !== undefined && real(path.resolve(cwd, repoRoot)) !== real(top))
+    throw new Error(
+      `repoRoot ${repoRoot} is not this session's repo (${top}); Captain controls act only on it`,
+    );
+  return real(top);
+}
+
+/** Whether `repoRoot` already holds a Captain store; pause, resume and set_caps never create one. */
+export const hasStore = (repoRoot: string): boolean =>
+  fs.existsSync(path.join(repoRoot, ".pi", "captains", "captain.sqlite"));
+
 /** Runs one control action from Pi. `startOverrides` is the test seam for `start`. */
 export async function invokeControl(
   actionName: string,
   args: Record<string, unknown>,
   context: FabricInvocationContext,
-  repoRoot: string,
   startOverrides?: Partial<StartDeps>,
 ): Promise<unknown> {
   const slug = text(args.slug, "");
   if (slug === "") throw new Error(`captain.${actionName} needs a slug`);
+  const given = typeof args.repoRoot === "string" && args.repoRoot !== "" ? args.repoRoot : undefined;
+  const repoRoot = controlRoot(context.cwd, given);
   if (actionName === "start") {
     return startFromPi({
       repo: repoRoot,
@@ -162,6 +203,7 @@ export async function invokeControl(
     });
   }
   const by = piActor(context.extensionContext as Partial<ExtensionContext> | undefined);
+  if (!hasStore(repoRoot)) throw new Error(`No Captain store in ${repoRoot}: nothing to ${actionName}`);
   const store = new CaptainStore(repoRoot);
   try {
     if (actionName === "pause") return pauseFromPi(store, slug, by, text(args.reason, "no reason given"));

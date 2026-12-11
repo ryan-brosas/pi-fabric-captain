@@ -147,17 +147,25 @@ async function startWorker(
   fs.mkdirSync(path.dirname(reportPath), { recursive: true });
   const { role, patchId } = effect;
   const { token, hash } = newWorkerToken();
-  store.addWorker({
-    id,
-    missionSlug: mission.slug,
-    sliceId: slice.id,
-    role,
-    terminal: null,
-    reportPath,
-    tokenHash: hash,
-    patchId,
-    startedAt: ctx.now(),
+  // The status is read in the transaction that records the worker: a pause from Pi that lands after the
+  // step's snapshot still stops the start. A pause after this commit finds the worker running, as any pause.
+  const refused = store.transaction(() => {
+    const status = store.getMission(mission.slug)?.status ?? "gone";
+    if (status !== "active") return `Mission ${mission.slug} is ${status}, not active: no worker starts`;
+    store.addWorker({
+      id,
+      missionSlug: mission.slug,
+      sliceId: slice.id,
+      role,
+      terminal: null,
+      reportPath,
+      tokenHash: hash,
+      patchId,
+      startedAt: ctx.now(),
+    });
+    return null;
   });
+  if (refused !== null) return { ok: false, reason: refused };
   let terminal: string;
   try {
     ({ terminal } = await ctx.options.host.start({

@@ -287,8 +287,7 @@ export function createCaptainProvider(options: CaptainProviderOptions = {}): Cap
         throw new Error(serviceOnlyMessage(actionName));
       }
 
-      if (isControlAction(actionName))
-        return invokeControl(actionName, args, context, repoRoot, options.start);
+      if (isControlAction(actionName)) return invokeControl(actionName, args, context, options.start);
 
       const store = openStore(repoRoot);
       try {

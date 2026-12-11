@@ -294,6 +294,14 @@ export class CaptainStore {
         this.db.exec("ROLLBACK");
         return { ok: false, reason: `Unknown mission: ${missionSlug}` };
       }
+      // Read in this transaction: a pause from Pi that lands after the step's snapshot still stops the claim.
+      if (mission.status !== "active") {
+        this.db.exec("ROLLBACK");
+        return {
+          ok: false,
+          reason: `Mission ${missionSlug} is ${mission.status}, not active: no slice is claimed`,
+        };
+      }
       const slice = this.getSlice(missionSlug, sliceId);
       if (!slice) {
         this.db.exec("ROLLBACK");
