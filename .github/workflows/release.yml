@@ -4,10 +4,12 @@ on:
   push:
     tags:
       - "v*.*.*"
+      - "!v*-*"
   workflow_dispatch:
 
 permissions:
   contents: write
+  discussions: write
 
 jobs:
   release:
@@ -45,4 +47,6 @@ jobs:
           TARBALL=$(ls pi-fabric-captain-*.tgz | head -n 1)
           gh release create "${GITHUB_REF_NAME}" "${TARBALL}" \
             --title "${GITHUB_REF_NAME}" \
-            --generate-notes
+            --generate-notes \
+            --latest \
+            --discussion-category Announcements

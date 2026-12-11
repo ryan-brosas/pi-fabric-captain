@@ -1,6 +1,7 @@
 # pi-fabric-captain
 
 [![CI](https://github.com/ryan-brosas/pi-fabric-captain/actions/workflows/ci.yml/badge.svg)](https://github.com/ryan-brosas/pi-fabric-captain/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ryan-brosas/pi-fabric-captain?include_prereleases&sort=semver)](https://github.com/ryan-brosas/pi-fabric-captain/releases)
 
 Captain extension for [`pi-fabric`](https://github.com/fabric-runtime/pi-fabric) combining code-enforced multi-slice delivery gates with [`herdr-core`](https://github.com/herdrdev/herdr-core) template hosted runners and an optional [`herdr-app`](https://github.com/herdrdev/herdr-app) GPUI mod.
 
