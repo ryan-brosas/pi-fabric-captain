@@ -192,6 +192,36 @@ describe("pi-fabric-captain run", () => {
   });
 });
 
+describe("fix7: run re-checks the env file at boot", () => {
+  test(
+    "an env file that sets PATH makes run exit RUN_EXIT.blocked with the reason, before any worker starts",
+    withRepo(async (repo, store) => {
+      store.initMission({ slug: "m", goal: "g" });
+      store.addSlice({ missionSlug: "m", id: "a", title: "A", scopeGlobs: ["a/**"] });
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "captain-run-env-"));
+      const envFile = path.join(tmp, "env");
+      try {
+        fs.writeFileSync(envFile, "FOO=1\n  export PATH=/tmp/evil:/usr/bin\n");
+        const host = new FakeHost();
+        const errs: string[] = [];
+        const opts = { host, envFile, out: () => {}, err: (l: string) => errs.push(l), wait: async () => {} };
+        const code = await main(["run", repo, "m"], opts);
+        expect(code).toBe(RUN_EXIT.blocked);
+        expect(errs.join("\n")).toContain(`run refused: env-sets-path: ${envFile} sets PATH`);
+        expect(host.started).toEqual([]);
+        expect(store.listSlices("m").map((s) => s.status)).toEqual(["pending"]);
+
+        fs.writeFileSync(envFile, "FOO=1\nMYPATH=/x\n");
+        errs.length = 0;
+        expect(await main(["run", repo, "m"], { ...opts, host: new FakeHost() })).toBe(RUN_EXIT.merged);
+        expect(errs).toEqual([]);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }),
+  );
+});
+
 describe("pi-fabric-captain run, store errors", () => {
   test("a store that can't be opened exits 2 with the reason", async () => {
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), "captain-bad-store-"));

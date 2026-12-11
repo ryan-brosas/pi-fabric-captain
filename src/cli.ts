@@ -5,6 +5,7 @@ import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { runCommand } from "./captain/service/exec.js";
 import { defaultServicePaths } from "./captain/service/paths.js";
+import { checkEnvFile } from "./captain/service/preflight.js";
 import { type StartDeps, startMission } from "./captain/service/start.js";
 import { RUN_EXIT } from "./captain/service/types.js";
 import { HcWorkerHost } from "./captain/step/hc-host.js";
@@ -28,6 +29,19 @@ export interface CliDeps {
   /** Overrides for `start`; tests point every path at a temp dir and stub systemd. When set, `start`
    * never asks on the terminal unless it passes its own `confirm`. */
   start?: Partial<StartDeps>;
+  /** The env file the unit loads, re-checked by `run` at boot. Default: `defaultServicePaths().envFile`. */
+  envFile?: string;
+}
+
+/**
+ * systemd re-reads the env file at every (re)start, so a PATH line added after `start` would replace the
+ * pinned PATH. `run` re-checks it with start's own rule and says why; the caller exits `RUN_EXIT.blocked`,
+ * which the unit does not restart.
+ */
+function envFileRefused(deps: CliDeps, err: (l: string) => void): boolean {
+  const refusals = checkEnvFile(deps.envFile ?? defaultServicePaths().envFile);
+  for (const r of refusals) err(`run refused: ${r.rule}: ${r.reason}`);
+  return refusals.length > 0;
 }
 
 /** Asks one yes/no question on the terminal. */
@@ -99,6 +113,7 @@ export async function main(argv: readonly string[], deps: CliDeps = {}): Promise
     err(USAGE);
     return RUN_EXIT.error;
   }
+  if (envFileRefused(deps, err)) return RUN_EXIT.blocked;
   const root = path.resolve(repo);
   if (!fs.existsSync(path.join(root, ".pi", "captains", "captain.sqlite"))) {
     err(`No Captain store in ${root}`);
