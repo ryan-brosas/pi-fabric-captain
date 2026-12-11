@@ -4,6 +4,7 @@ import path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { FabricActionDescriptor, FabricInvocationContext } from "pi-fabric/protocol";
 import { refuseFencedCwd } from "../herdr/spawn-fence.js";
+import { driverHolder } from "./service/driver-lock.js";
 import { type PiConfirm, startFromPi } from "./service/pi-start.js";
 import type { StartDeps } from "./service/start.js";
 import { CaptainStore } from "./store.js";
@@ -129,9 +130,25 @@ export function resumeFromPi(store: CaptainStore, slug: string, by: string, reas
   const resumed = store.meter.resume(slug, by, reason, at);
   const status = store.getMission(slug)?.status ?? mission.status;
   const message = resumed
-    ? `resumed ${slug}; a cap still reached pauses it again at the next step. If its service stopped while paused, start it again (captain.start or /captain start ${slug}).`
+    ? `resumed ${slug}; a cap still reached pauses it again at the next step. ${whoDrives(store.repoRoot, slug)}`
     : `mission ${slug} is ${status}, not paused; nothing to resume`;
   return { resumed, status, message };
+}
+
+/**
+ * Resume never starts the unit. While a foreground `run` holds the repo's driver lock, say that it drives
+ * the repo (and picks the change up when it drives this mission); otherwise how to start the service.
+ */
+function whoDrives(repoRoot: string, slug: string): string {
+  const driver = driverHolder(repoRoot);
+  if (driver && !driver.unit) {
+    const tail =
+      driver.slug === slug
+        ? "it picks this up at its next step"
+        : `it drives only ${driver.slug ? `mission ${driver.slug}` : "its own mission"}; start ${slug} once it ends`;
+    return `A manual Captain run (pid ${driver.pid}) drives this repo: ${tail}.`;
+  }
+  return `If its service stopped while paused, start it again (captain.start or /captain start ${slug}).`;
 }
 
 function capsChange(args: Record<string, unknown>): CapsChange {

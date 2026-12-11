@@ -19,6 +19,8 @@ The Captain service is the only driver of a repo. From Pi you plan and steer; th
 
 Pi sessions can't call `captain.slice_claim`, `slice_update`, `verify` or `integrate`, or start a `herdr.*` worker inside a mission worktree. Captain writes a `.herdr-spawn-fence` file in `.pi/captains/`, and `herdr.*` runners refuse any cwd at or below a fence, symlinks resolved. The error names the service. Captain's Pi controls and the CLI's `pi-fabric-captain start` and `run` refuse the same cwds.
 
+One process drives a repo at a time. A second `pi-fabric-captain run` exits 1 with `another Captain is driving this repo (pid N)`. While a manual `run` drives the repo, `captain.start` and `/captain start` are refused and don't start the service. `captain.resume` says the manual run picks the change up, or, for another mission, to start it once that run ends. Don't kill the other driver to get around this.
+
 ## Rules
 
 1. Give every slice a file scope (`scopeGlobs`), and list its dependencies in `dependsOn`.

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { CaptainStore } from "../store.js";
 import type { MissionRecord, SliceRecord } from "../types.js";
+import { type DriverHolder, drivenBy, driverHolder } from "./driver-lock.js";
 import { type CommandRunner, firstLine } from "./exec.js";
 import { realish } from "./paths.js";
 import {
@@ -391,6 +392,9 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
   if (!fs.existsSync(path.join(given, ".pi", "captains", "captain.sqlite")))
     return fail(run, `No Captain store in ${given}`);
   const root = fs.realpathSync(given);
+  // Before the store opens or anything is written: a foreground run drives this repo, so don't start the unit.
+  const driver = driverHolder(root);
+  if (driver && !driver.unit) return refuse(run, [{ rule: "manual-run", reason: manualRun(driver) }]);
   const store = new CaptainStore(root);
   let result: StartResult;
   try {
@@ -403,6 +407,12 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
   }
   if (result.code !== 0 && run.marked) stillMarked(run);
   return result;
+}
+
+/** Why start leaves the unit alone while a foreground `run` holds the repo's driver lock. */
+export function manualRun(driver: DriverHolder): string {
+  const of = driver.slug ? ` of mission ${driver.slug}` : "";
+  return `${drivenBy(driver)}, a manual run${of}, so the unit was not started; that run picks up changes to its own mission itself. Start again once it ends, and the unit drives every open mission`;
 }
 
 /**

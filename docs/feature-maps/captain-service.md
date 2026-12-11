@@ -15,6 +15,7 @@ Interactions:
 - Writes `$XDG_RUNTIME_DIR/pi-fabric-captain/<repo>.status.json` for the Captain bar plugin.
 - Blocks `slice_claim`, `integrate` and worker spawns from Pi sessions.
 - Calls the Bend kernel (`kernel.mjs`) for every gate decision.
+- Holds the repo's driver lock, `<repo>/.pi/captains/driver.lock` (`src/captain/service/driver-lock.ts`), from its first step until it exits (4.5d). The lock is an exclusive SQLite lock, and the OS drops it when the process dies, SIGKILL included. The holder writes `driver.json` (pid, unit or not, slug) beside it, and `driverHolder(repoRoot)` reads the holder from `/proc/locks`. A foreground `run` that finds it held exits 1 with `another Captain is driving this repo (pid N)`. The unit waits for it, and `start` and `captain.start` refuse while a foreground run holds it.
 
 Verification:
 - `bun run check`: typecheck, lint, line guard, `bun run check:kernel` (`bend PROOF.bend --verdict`, kernel rebuild diff, broken-kernel mutants), build.
