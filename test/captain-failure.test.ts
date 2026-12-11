@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { decide } from "../src/captain/step/decide.js";
+import { runMission } from "../src/captain/step/drive.js";
 import { resolveFailure, splitDepth } from "../src/captain/step/failure.js";
 import {
   hashToken,
@@ -11,7 +12,7 @@ import {
   NOT_THIS_WORKER,
   readWorkerReport,
 } from "../src/captain/step/report.js";
-import { runMission, runStep, tracePath } from "../src/captain/step/runner.js";
+import { runStep, tracePath } from "../src/captain/step/runner.js";
 import type { WorkerStartRequest } from "../src/captain/step/types.js";
 import type { SplitPart } from "../src/captain/store-failures.js";
 import { FakeHost, FakeJudge, fast, missionFixture, slice, withRepo, worker } from "./step-fixtures.js";

@@ -6,7 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { RUN_EXIT } from "../src/captain/service/types.js";
 import { runStep } from "../src/captain/step/runner.js";
 import type { WorkerHost } from "../src/captain/step/types.js";
-import { type CliDeps, main as cliMain } from "../src/cli.js";
+import type { CliDeps } from "../src/cli.js";
+import { main as cliMain } from "./cli-harness.js";
 import { FakeHost, fast, git, kinds, withRepo } from "./step-fixtures.js";
 
 /** A missing env file: a developer's real ~/.config/pi-fabric-captain/env must not change these tests. */

@@ -6,7 +6,8 @@ import { PiFabricJudgeHost } from "../src/captain/step/judge.js";
 import { runStep, type StepOptions } from "../src/captain/step/runner.js";
 import type { TokenSource } from "../src/captain/step/tokens.js";
 import type { CaptainStore } from "../src/captain/store.js";
-import { type CliDeps, main as cliMain, judgeFor } from "../src/cli.js";
+import { type CliDeps, judgeFor } from "../src/cli.js";
+import { main as cliMain } from "./cli-harness.js";
 import { FakeHost, FakeJudge, fast, kinds, withRepo } from "./step-fixtures.js";
 
 const NO_ENV_FILE = path.join(os.tmpdir(), `captain-judge-meter-no-env-${process.pid}`, "env");

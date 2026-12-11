@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { graceFor } from "../src/captain/kernel.js";
 import { decide } from "../src/captain/step/decide.js";
-import { runMission, runStep } from "../src/captain/step/runner.js";
+import { runMission } from "../src/captain/step/drive.js";
+import { runStep } from "../src/captain/step/runner.js";
 import { readTokens, TOKEN_ERROR_MAX, type TokenSource } from "../src/captain/step/tokens.js";
 import type { Observation, Snapshot, WorkerHost, WorkerStartRequest } from "../src/captain/step/types.js";
 import type { CaptainStore } from "../src/captain/store.js";

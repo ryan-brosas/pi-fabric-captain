@@ -1,3 +1,4 @@
+import path from "node:path";
 import { evaluateSettlement } from "../../herdr/settlement.js";
 import type { HerdrClient, HerdrReportPayload, HerdrTerminalInfo } from "../../herdr/types.js";
 import type { WorkerOutcome, WorkerRecord } from "../types.js";
@@ -66,6 +67,49 @@ function observeTerminal(
       return settled(w.id, outcome, report, summary || decision.output);
     }
   }
+}
+
+/** Shells `hc --keep` may open in place of a program it could not resume. */
+const RECOVERY_SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "nu"]);
+
+/**
+ * Whether `hc --keep` could not resume a lost worker and opened a shell in its place. Probed on hc
+ * 0.1.23: after the loss `hc get` shows `argv: ["/usr/bin/bash"]` and `template: null` (it was the
+ * template's name, or `"direct"`). So it is a live terminal whose argv is one word naming a shell and
+ * whose template is null. A template (`["sh","-c",...]`), a resume command (`bash -ic ...`), a raw
+ * program (`["sleep","301"]`, `["/x/script"]`) or an hc that does not report `template` never counts.
+ */
+export function isRecoveryShell(terminal: HerdrTerminalInfo | null): boolean {
+  if (terminal?.state !== "live" || terminal.template !== null) return false;
+  const argv = terminal.argv ?? [];
+  return argv.length === 1 && RECOVERY_SHELLS.has(path.basename(argv[0] as string));
+}
+
+/**
+ * A worker whose terminal came back as a recovery shell: report.json, read again now, decides. A report
+ * the worker finished before the loss is trusted as any report is (the step then verifies git again);
+ * none means a failed attempt, which goes through retry and the judge.
+ */
+function unresumed(
+  w: WorkerRecord,
+  terminal: HerdrTerminalInfo,
+  report: HerdrReportPayload | null,
+  saysCompleted: boolean,
+): Observation {
+  if (!report) {
+    const shell = terminal.argv?.[0] ?? "a shell";
+    return settled(
+      w.id,
+      "failed",
+      null,
+      `Could not resume after a restart: hc --keep opened ${shell} in its place`,
+    );
+  }
+  const summary = report.summary ?? report.output ?? "";
+  if (report.status !== "completed") return settled(w.id, report.status, report, summary);
+  if (!saysCompleted)
+    return settled(w.id, "failed", report, 'report.json does not say "status": "completed"');
+  return settled(w.id, "completed", report, summary);
 }
 
 /** report.json text becomes the summary too: a worker that echoes its prompt there must not store its token. */
@@ -164,6 +208,13 @@ export class HcWorkerHost implements WorkerHost {
     const read = readWorkerReport(w.reportPath, w.tokenHash);
     const token = this.tokens.get(w.id);
     const report = cleanReport(settlingReport(read), token);
+    if (terminal !== null && isRecoveryShell(terminal)) {
+      // The shell would idle forever with no status: kill it, then settle on the report alone.
+      await this.stop(w.terminal);
+      this.doneSince.delete(w.id);
+      this.tokens.delete(w.id);
+      return unresumed(w, terminal, report, read.kind === "ok" && read.saysCompleted);
+    }
     const graceElapsed = this.doneGraceElapsed(w.id, terminal, report);
     const needsScreen =
       terminal !== null &&

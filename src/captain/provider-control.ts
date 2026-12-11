@@ -148,19 +148,28 @@ function capsChange(args: Record<string, unknown>): CapsChange {
 }
 
 /**
- * The caller guard for every control action: a session whose cwd sits at or under a `.herdr-spawn-fence`
- * (a Captain worker's own session; slice worktrees sit under `.pi/captains/`) is refused, and so is a
- * repoRoot other than the git toplevel of the caller's cwd. Returns that toplevel. It stops a worker's own
- * session only: a child agent the worker spawns with its cwd in the main repo passes, and so do the CLI
- * and the store from bash, since they run as the same user.
+ * Refuses a Captain control from a cwd at or under a `.herdr-spawn-fence`: a Captain worker's own session
+ * or shell (slice worktrees sit under `.pi/captains/`). Pi's controls and the CLI's `start` and `run` share
+ * this message.
  */
-export function controlRoot(cwd: string, repoRoot: string | undefined): string {
+export function refuseMissionFolder(cwd: string): void {
   try {
     refuseFencedCwd(cwd);
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
     throw new Error(`Captain controls are refused inside a Captain mission folder (${why})`);
   }
+}
+
+/**
+ * The caller guard for every control action: a session whose cwd sits at or under a `.herdr-spawn-fence`
+ * (a Captain worker's own session; slice worktrees sit under `.pi/captains/`) is refused, and so is a
+ * repoRoot other than the git toplevel of the caller's cwd. Returns that toplevel. It stops a worker's own
+ * session only: a child agent the worker spawns with its cwd in the main repo passes, and so do the CLI
+ * (whose `start` and `run` check only the process cwd) and the store from bash, since they run as the same user.
+ */
+export function controlRoot(cwd: string, repoRoot: string | undefined): string {
+  refuseMissionFolder(cwd);
   let top: string;
   try {
     top = execFileSync("git", ["rev-parse", "--show-toplevel"], {

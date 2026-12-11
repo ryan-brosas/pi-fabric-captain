@@ -161,6 +161,10 @@ function warnEnvFile(envFile: string, err: (line: string) => void): void {
 interface StartRun extends RollbackScope {
   slug: string;
   deps: StartDeps;
+  /** `mission.started` was written for `slug` by this start; a later failure does not take it back. */
+  marked: boolean;
+  /** The unit start installs or starts, once planned. */
+  unit?: string;
 }
 
 /** The rendered unit and what is installed at its path now. */
@@ -190,11 +194,17 @@ const isActive = (run: StartRun, name: string) => mayRun(run.systemctl("is-activ
 
 /** Renders and verifies the unit, then reads what is installed at its path. */
 function planUnit(run: StartRun, root: string, ready: Ready): UnitPlan | StartResult {
-  const { deps, slug } = run;
+  const { deps } = run;
   const node = ready.pins.find((p) => p.name === "node")?.path as string;
   const git = ready.pins.find((p) => p.name === "git")?.path as string;
   const name = unitName(root, deps.run);
-  const text = renderUnit({ repoRoot: root, slug, node, releaseDir: ready.release.dir, env: ready.env });
+  const text = renderUnit({
+    repoRoot: root,
+    node,
+    releaseDir: ready.release.dir,
+    env: ready.env,
+    unit: name,
+  });
   const invalid = verifyUnit(name, text, deps.run);
   if (invalid) return refuse(run, [{ rule: "unit-invalid", reason: invalid }]);
   warnEnvFile(deps.paths.envFile, deps.err);
@@ -202,29 +212,6 @@ function planUnit(run: StartRun, root: string, ready: Ready): UnitPlan | StartRe
   const unitPath = path.join(deps.paths.unitDir, name);
   const current = fs.existsSync(unitPath) ? fs.readFileSync(unitPath, "utf8") : null;
   return { ready, git, name, text, unitPath, current, changed: current !== text };
-}
-
-/** ADR 0001: one unit drives a repo. Never swap the mission under a unit that is running or starting. */
-function otherMissionRunning(run: StartRun, root: string, u: UnitPlan): StartResult | null {
-  const driving = u.current === null ? null : unitSlug(u.current);
-  if (driving === null || driving === run.slug) return null;
-  const r = run.systemctl("is-active", u.name);
-  const said = r.stdout.trim();
-  if (r.status !== 0 && r.status !== 3)
-    return refuse(run, [
-      {
-        rule: "other-mission-running",
-        reason: `mission ${driving} owns ${u.name}, and start could not tell whether it runs (${firstLine(r)}); check \`systemctl --user status ${u.name}\`, or remove ${u.unitPath} if it is stale, then start ${run.slug}`,
-      },
-    ]);
-  if (!mayRun(r)) return null;
-  const how = said || "active";
-  return refuse(run, [
-    {
-      rule: "other-mission-running",
-      reason: `mission ${driving} is driving ${root} through ${u.name} (${how}); one unit drives a repo, so stop it first with \`systemctl --user stop ${u.name}\`, then start ${run.slug}`,
-    },
-  ]);
 }
 
 /** How the unit may run, for the "left alone" line, or null when it is stopped. */
@@ -336,9 +323,27 @@ function activate(run: StartRun, u: UnitPlan): StartResult {
   }
   const failed = runSteps(run, name, changed);
   if (failed !== null) return run.undo ? rollback(run, failed) : fail(run, failed);
-  run.deps.out(`started ${name} for mission ${run.slug} from release ${u.ready.release.id}`);
+  // An active, unchanged unit keeps running: its next pass picks the mission up (start is a systemd no-op).
+  run.deps.out(
+    `started ${name} for mission ${run.slug} from release ${u.ready.release.id}; it drives every open mission of the repo`,
+  );
   return { code: 0, refusals: [], recovered: run.recovered, unitPath: u.unitPath };
 }
+
+/**
+ * A 4.5a unit named its one mission in `ExecStart` and wrote no `mission.started`. The rewrite drops that slug,
+ * and a mission its unit started has no worker until its first pass starts one, so mark it started here, or the
+ * new unit would never drive it (re-check MF1).
+ */
+function keepOldSlug(run: StartRun, store: CaptainStore, u: UnitPlan, info: StartInfo): void {
+  const old = u.current === null ? null : unitSlug(u.current);
+  if (old === null || old === run.slug || !store.getMission(old)) return;
+  if (store.meter.startedMissions().has(old)) return;
+  store.meter.markStarted(old, info);
+  run.deps.out(`${u.name} was driving mission ${old}; the new unit drives it on`);
+}
+
+type StartInfo = Parameters<CaptainStore["meter"]["markStarted"]>[1];
 
 /** The phases after the store is open, in order; each returns a result to stop the start. */
 async function startIn(run: StartRun, root: string, store: CaptainStore): Promise<StartResult> {
@@ -349,8 +354,6 @@ async function startIn(run: StartRun, root: string, store: CaptainStore): Promis
   if (refusals.length > 0 || !ready) return refuse(run, refusals);
   const u = planUnit(run, root, ready);
   if ("code" in u) return u;
-  const busy = otherMissionRunning(run, root, u);
-  if (busy) return busy;
   // An active, unchanged unit is not stopped, so its half-made worktrees stay: nothing to ask about.
   const left = ready.moves.length > 0 && !u.changed ? runsHow(run, u.name) : null;
   const leaveMoves = left !== null;
@@ -360,6 +363,12 @@ async function startIn(run: StartRun, root: string, store: CaptainStore): Promis
   writeRelease(ready.release);
   const stuck = moveHalfMade(run, mission, store, u, leaveMoves);
   if (stuck) return stuck;
+  // Before systemctl: an active unit's next pass, or the unit this start launches, must already see it.
+  const info = { release: ready.release.id, unit: u.name, at: deps.now() };
+  keepOldSlug(run, store, u, info);
+  store.meter.markStarted(slug, info);
+  run.marked = true;
+  run.unit = u.name;
   return activate(run, u);
 }
 
@@ -377,17 +386,31 @@ export async function startMission(repo: string, slug: string, deps: StartDeps):
     systemctl: (...args) => deps.run("systemctl", ["--user", ...args]),
     undo: null,
     recovered: [],
+    marked: false,
   };
   if (!fs.existsSync(path.join(given, ".pi", "captains", "captain.sqlite")))
     return fail(run, `No Captain store in ${given}`);
   const root = fs.realpathSync(given);
   const store = new CaptainStore(root);
+  let result: StartResult;
   try {
-    return await startIn(run, root, store);
+    result = await startIn(run, root, store);
   } catch (e) {
     const line = `start ${slug} failed: ${e instanceof Error ? e.message : String(e)}`;
-    return run.undo ? rollback(run, line) : fail(run, line);
+    result = run.undo ? rollback(run, line) : fail(run, line);
   } finally {
     store.close();
   }
+  if (result.code !== 0 && run.marked) stillMarked(run);
+  return result;
+}
+
+/**
+ * The mark is written before systemctl, so a unit this start launches can't miss it, and a failure after it
+ * keeps it (re-check N1): say so, and how to stop the unit driving the mission.
+ */
+function stillMarked(run: StartRun): void {
+  run.deps.err(
+    `mission ${run.slug} is still marked started: ${run.unit ?? "the repo's unit"} drives it the next time it runs (now, if it is running). To stop that, pause it: captain.pause or /captain pause ${run.slug} in Pi.`,
+  );
 }

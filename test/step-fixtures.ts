@@ -162,6 +162,11 @@ export class FakeJudge implements JudgeHost {
 export const fast = { verifyCommands: ["true"], postMergeCommands: ["true"], maxSteps: 60 };
 export const kinds = (r: StepResult): string[] => r.applied.map((a) => a.effect.kind);
 
+/** What `start` records once pre-flight passed (`mission.started`), for tests that drive the unit without it. */
+export function markStarted(store: CaptainStore, slug: string): void {
+  store.meter.markStarted(slug, { release: "test-release", unit: "test.service", at: 1 });
+}
+
 export function withRepo(fn: (repo: string, store: CaptainStore) => Promise<void>): () => Promise<void> {
   return async () => {
     const repo = initGitRepo();
