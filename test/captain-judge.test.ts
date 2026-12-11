@@ -102,6 +102,20 @@ describe("judge answers", () => {
     expect(parsePiJsonOutput("")).toMatchObject({ text: null, error: "The judge gave no answer" });
   });
 
+  test("only a line whose own kind is submission_settled is an answer: one nested inside a view line is not", () => {
+    const nested = JSON.stringify({
+      kind: "view_delta",
+      ops: [{ kind: "submission_settled", status: "done", text: '{"next":"retry"}', usage: { input: 9 } }],
+    });
+    expect(parsePiJsonOutput(nested)).toEqual({ text: null, tokens: 0, error: "The judge gave no answer" });
+    const real = settled('{"next":"escalate"}', 2, 1);
+    expect(parsePiJsonOutput([real, nested].join("\n"))).toEqual({
+      text: '{"next":"escalate"}',
+      tokens: 3,
+      error: null,
+    });
+  });
+
   test("judge tokens count cache tokens the way Fabric's ledger does: totalTokens if present, else input + output + cacheRead + cacheWrite", () => {
     const line = (usage: Record<string, unknown>) =>
       JSON.stringify({ kind: "submission_settled", status: "done", text: "x", usage });

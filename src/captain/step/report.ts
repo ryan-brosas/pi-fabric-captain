@@ -100,13 +100,14 @@ const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\
 /**
  * Text a worker wrote (its screen or its report.json) as Captain may store, trace or prompt with it.
  * A worker's screen can show its own prompt, so: ANSI escapes are stripped; the worker's exact token,
- * when the host knows it, is redacted even when line breaks or wrap padding split it; any
+ * when the host knows it, is redacted even when line breaks (raw or JSON-escaped) or wrap padding split it; any
  * `"token": "..."` or `'token': '...'` value is redacted; and so is any run of 32 or more hex digits.
  */
 export function redactSecrets(text: string, token?: string): string {
   let out = text.replace(ANSI, "");
   if (token) {
-    const split = new RegExp([...token].map(escapeRegExp).join("\\s*"), "g");
+    // Wraps may also be JSON-escaped (`\n` as two characters): report.json's output defaults to its JSON.
+    const split = new RegExp([...token].map(escapeRegExp).join("(?:\\s|\\\\[nrt])*"), "g");
     out = out.replace(split, "[redacted]");
   }
   return out

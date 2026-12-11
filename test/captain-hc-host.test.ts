@@ -414,6 +414,14 @@ describe("screen text a worker leaves behind", () => {
     expect(summary).not.toContain("not-hex-secret");
   });
 
+  test("an OSC escape is stripped whole, title text included, so a token split by OSC titles into short pieces is still redacted", async () => {
+    const osc = "\x1b]0;pane title\x07";
+    const screen = `seen ${TEST_TOKEN.slice(0, 20)}${osc}${TEST_TOKEN.slice(20, 40)}\x1b]2;t\x1b\\${TEST_TOKEN.slice(40)} done`;
+    const summary = await ended(screen, TEST_TOKEN);
+    expect(summary).toEndWith("seen [redacted] done");
+    expect(summary).not.toContain("pane title");
+  });
+
   test("a token right at the 1200-character edge is redacted before the screen is cut, so no piece of it stays", async () => {
     const screen = `${"x".repeat(3_000)}\n${TEST_TOKEN}${"y".repeat(1200 - 20)}`;
     const summary = await ended(screen);
@@ -441,5 +449,24 @@ describe("screen text a worker leaves behind", () => {
       expect.stringContaining('why \\"token\\": \\"[redacted]\\"'),
     ]);
     for (const s of summaries) expect(s).not.toMatch(HEX_RUN);
+  });
+
+  test("a blocked reason gets the exact-token rule too: a token wrapped into short pieces, with no token key, is redacted, also inside report.json's JSON when it has no output", async () => {
+    const { client, host, report } = setup();
+    for (const id of ["w4", "w5"])
+      await host.start({ ...request, labels: { ...request.labels, worker: id }, token: TEST_TOKEN });
+    client.add("asks", { status: "blocked" });
+    client.add("t-done", { state: "exited", exitCode: 0 });
+    const wrapped = (TEST_TOKEN.match(/.{1,20}/g) ?? []).join("\n  ");
+    const asks = report("w4", { status: "blocked", blockedReason: `need ${wrapped} ok`, output: "out" });
+    const noOutput = report("w5", { status: "blocked", blockedReason: `need ${wrapped} ok` });
+    const obs = await host.observe([
+      worker("w4", "a", "builder", null, { terminal: "asks", reportPath: asks }),
+      worker("w5", "a", "builder", null, { terminal: "t-done", reportPath: noOutput }),
+    ]);
+    const [live, ended] = obs.map((o) => (o.state === "settled" ? o.summary : ""));
+    expect(live).toBe("need [redacted] ok");
+    expect(ended).toContain("need [redacted] ok");
+    for (const s of [live, ended]) expect(s).not.toContain(TEST_TOKEN.slice(0, 20));
   });
 });
