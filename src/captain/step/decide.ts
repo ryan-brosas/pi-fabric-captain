@@ -247,7 +247,7 @@ export function decide(s: Snapshot): Effect[] {
   return st.effects;
 }
 
-/** Effects that follow from an applied effect's result: a refused merge or a failed worktree blocks. */
+/** Effects that follow from an applied effect's result: a refused merge, a failed worktree or a verify that can't run blocks. */
 export function followUp(effect: Effect, result: EffectResult): Effect[] {
   if (result.ok) return [];
   if (effect.kind === "merge") {
@@ -255,6 +255,9 @@ export function followUp(effect: Effect, result: EffectResult): Effect[] {
   }
   if (effect.kind === "prepare") {
     return [{ kind: "block", sliceId: effect.sliceId, reason: `Worktree setup failed: ${result.reason}` }];
+  }
+  if (effect.kind === "verify") {
+    return [{ kind: "block", sliceId: effect.sliceId, reason: `Verify could not run: ${result.reason}` }];
   }
   return [];
 }

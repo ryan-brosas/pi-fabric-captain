@@ -49,6 +49,7 @@ export interface WorkerHost {
    * find it by its labels and report it running with its terminal, or settled `failed` if none exists.
    */
   observe(workers: readonly WorkerRecord[]): Promise<Observation[]>;
+  /** Stops a worker. A throw leaves it live, and the next step tries again. */
   stop(terminal: string): Promise<void>;
 }
 

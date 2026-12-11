@@ -162,7 +162,11 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
       store.setWorkerTerminal(effect.workerId, effect.terminal);
       return { ok: true };
     case "stopWorker": {
-      await options.host.stop(effect.terminal);
+      try {
+        await options.host.stop(effect.terminal);
+      } catch (err) {
+        return { ok: false, reason: `Stop failed: ${err instanceof Error ? err.message : String(err)}` };
+      }
       const summary = `Stopped: ${effect.reason}`;
       store.transaction(() => {
         store.settleWorker(effect.workerId, {
@@ -206,10 +210,13 @@ async function apply(ctx: Ctx, effect: Effect): Promise<EffectResult> {
         store.markSliceCompleted(slug, effect.sliceId);
         return { ok: true };
       });
-    case "verify": {
-      const r = verifySlice(store, slug, effect.sliceId, { commands: options.verifyCommands });
-      return { ok: true, passed: r.passed, headSha: r.headSha, patchId: r.patchId };
-    }
+    case "verify":
+      try {
+        const r = verifySlice(store, slug, effect.sliceId, { commands: options.verifyCommands });
+        return { ok: true, passed: r.passed, headSha: r.headSha, patchId: r.patchId };
+      } catch (err) {
+        return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+      }
     case "merge": {
       const r = integrateSlice(store, slug, effect.sliceId, { postMergeCommands: options.postMergeCommands });
       return r.ok

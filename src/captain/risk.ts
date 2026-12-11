@@ -6,10 +6,10 @@ const SECURITY_PATH_PATTERN =
 
 /**
  * Bend and law files, Captain's own gate code (kernel wrapper, compiled kernel, proof gate, lens table,
- * caps, scope leases, the store's claims and transitions, the merge gate), and stateful names.
+ * caps, scope leases, the store's claims and transitions, the merge gate, the step core), and stateful names.
  */
 const FORMAL_PATH_PATTERN =
-  /(?:\.bend$|\.laws\.ts$|(?:^|\/)kernel(?:\.d)?\.m?[jt]s$|(?:^|\/)check-kernel\.ts$|(?:^|\/)captain\/(?:risk|caps|scope|store|git-refinery)\.ts$|(?:^|\/).*(?:quota|budget|rate[-_]?limit|ledger|state[-_]?machine))/i;
+  /(?:\.bend$|\.laws\.ts$|(?:^|\/)kernel(?:\.d)?\.m?[jt]s$|(?:^|\/)check-kernel\.ts$|(?:^|\/)captain\/(?:risk|caps|scope|store|git-refinery|step\/decide|step\/runner)\.ts$|(?:^|\/).*(?:quota|budget|rate[-_]?limit|ledger|state[-_]?machine))/i;
 
 const LAW_PATH_PATTERN = /(?:^|\/)(?:SPEC|LAWS)\.bend$|(?:^|\/)laws\/[^/]+\.laws\.ts$/;
 

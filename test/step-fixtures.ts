@@ -56,6 +56,8 @@ export class FakeHost implements WorkerHost {
   refuseStart = false;
   /** Starts the next worker, then throws, as if the runner died before recording the terminal. */
   dieAfterStart = false;
+  /** Every `stop` throws, as if the terminal could not be reached. */
+  refuseStop = false;
   private readonly runs = new Map<string, { req: WorkerStartRequest; terminal: string; worked: boolean }>();
 
   constructor(private readonly plans: Record<string, Plan> = {}) {}
@@ -111,6 +113,7 @@ export class FakeHost implements WorkerHost {
   }
 
   async stop(terminal: string): Promise<void> {
+    if (this.refuseStop) throw new Error("no such terminal");
     this.stopped.push(terminal);
   }
 

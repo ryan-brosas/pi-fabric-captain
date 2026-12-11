@@ -105,6 +105,8 @@ describe("Captain risk classification and lens table", () => {
       "src/captain/scope.ts",
       "src/captain/store.ts",
       "src/captain/git-refinery.ts",
+      "src/captain/step/decide.ts",
+      "src/captain/step/runner.ts",
     ];
     for (const file of gateFiles) expect(classifyRisk([file], 10).lenses).toContain("law-guard");
     expect(classifyRisk(["src/app/main.ts"], 10).lenses).toEqual(["reviewer"]);

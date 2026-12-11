@@ -110,6 +110,28 @@ describe("Captain step: each worker result is acted on once, even across a crash
     }),
   );
 
+  test("a builder result for a slice that is no longer in progress is discarded, never completed", () => {
+    for (const status of ["blocked", "integrated"] as const) {
+      const done = worker("wb", "b", "builder", null, { endedAt: 5, outcome: "completed", summary: "late" });
+      const effects = decide({
+        mission: missionFixture("p"),
+        slices: [slice("b", status)],
+        workers: [],
+        settled: [done],
+        observations: [],
+        now: 10,
+      });
+      expect(effects).toEqual([
+        {
+          kind: "discard",
+          sliceId: "b",
+          workerId: "wb",
+          reason: `Builder completed, but slice b is ${status}`,
+        },
+      ]);
+    }
+  });
+
   test("a reviewer that failed or blocked does not pass, even with verdict pass", () => {
     for (const outcome of ["failed", "blocked"] as const) {
       const done = worker("wr", "b", "reviewer", "p1", {
@@ -198,6 +220,51 @@ describe("Captain step: workers are tracked before they start", () => {
     }),
   );
 });
+
+describe("Captain step: one slice's failure does not stop the others", () => {
+  test(
+    "a verify that can't run blocks its slice, and the other slice still merges",
+    withRepo(async (repo, store) => {
+      twoSlices(store);
+      const host = new FakeHost();
+      await runStep(store, "m", { host, ...fast });
+      await runStep(store, "m", { host, ...fast });
+      git(repo, ["worktree", "remove", "--force", store.getSlice("m", "a")?.worktreePath as string]);
+      await runMission(store, "m", { host, ...fast, wait: async () => {} });
+      const a = store.getSlice("m", "a");
+      expect(a?.status).toBe("blocked");
+      expect(a?.lastError).toStartWith("Verify could not run: ");
+      expect(store.getSlice("m", "b")?.status).toBe("integrated");
+    }),
+  );
+
+  test(
+    "a stop that fails leaves the worker live to stop again, and the other slice still merges",
+    withRepo(async (_repo, store) => {
+      twoSlices(store);
+      const host = new FakeHost({ a: { hang: true } });
+      await runStep(store, "m", { host, ...fast });
+      store.releaseSlice("m", "a", "stopped by hand", "blocked");
+      host.refuseStop = true;
+      for (let i = 0; i < 8; i += 1) {
+        const r = await runStep(store, "m", { host, ...fast });
+        const stop = r.applied.find((x) => x.effect.kind === "stopWorker");
+        expect(stop?.result).toEqual({ ok: false, reason: "Stop failed: no such terminal" });
+      }
+      expect(store.getSlice("m", "b")?.status).toBe("integrated");
+      expect(store.listUnsettledWorkers("m").map((w) => w.sliceId)).toEqual(["a"]);
+      host.refuseStop = false;
+      expect(kinds(await runStep(store, "m", { host, ...fast }))).toEqual(["stopWorker"]);
+      expect(store.listUnsettledWorkers("m")).toEqual([]);
+      expect(store.listUnappliedWorkers("m")).toEqual([]);
+    }),
+  );
+});
+
+function twoSlices(store: CaptainStore): void {
+  oneSlice(store);
+  store.addSlice({ missionSlug: "m", id: "b", title: "B", scopeGlobs: ["b/**"] });
+}
 
 describe("Captain step: no hot loops", () => {
   test(
