@@ -142,3 +142,15 @@ export async function refusedWith(h: Harness, repo: string, rule: string): Promi
   expect(fs.existsSync(h.deps.paths.releasesRoot)).toBe(false);
   return r;
 }
+
+/** Installs the unit, then edits its file so the next start sees a changed unit; returns the old text. */
+export async function installedThenChanged(
+  h: Harness,
+  repo: string,
+): Promise<{ unitPath: string; old: string }> {
+  const first = await startMission(repo, "m", h.deps);
+  expect(first.code).toBe(0);
+  const unitPath = first.unitPath ?? "";
+  fs.writeFileSync(unitPath, `${fs.readFileSync(unitPath, "utf8")}# old\n`);
+  return { unitPath, old: fs.readFileSync(unitPath, "utf8") };
+}

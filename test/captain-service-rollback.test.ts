@@ -12,6 +12,7 @@ import {
   type Harness,
   halfMade,
   harness,
+  installedThenChanged,
   override,
   plan,
   refusedWith,
@@ -312,15 +313,6 @@ describe("build refusals", () => {
     }
   });
 });
-
-/** Installs the unit, then edits its file so the next start sees a changed unit; returns the old text. */
-async function installedThenChanged(h: Harness, repo: string): Promise<{ unitPath: string; old: string }> {
-  const first = await startMission(repo, "m", h.deps);
-  expect(first.code).toBe(0);
-  const unitPath = first.unitPath ?? "";
-  fs.writeFileSync(unitPath, `${fs.readFileSync(unitPath, "utf8")}# old\n`);
-  return { unitPath, old: fs.readFileSync(unitPath, "utf8") };
-}
 
 describe("fix4 should-fix 4: the common upgrade (changed, active, no moves) rolls back", () => {
   test(

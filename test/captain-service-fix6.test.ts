@@ -11,6 +11,7 @@ import {
   type Harness,
   halfMade,
   harness,
+  installedThenChanged,
   PACKAGE_ROOT,
   plan,
   refusedWith,
@@ -315,14 +316,6 @@ describe("codex 6: one unit per repo; a second mission can't replace the running
     expect(unitSlug("[Service]\n")).toBeNull();
   });
 });
-
-async function installedThenChanged(h: Harness, repo: string): Promise<{ unitPath: string; old: string }> {
-  const first = await startMission(repo, "m", h.deps);
-  expect(first.code).toBe(0);
-  const unitPath = first.unitPath ?? "";
-  fs.writeFileSync(unitPath, `${fs.readFileSync(unitPath, "utf8")}# old\n`);
-  return { unitPath, old: fs.readFileSync(unitPath, "utf8") };
-}
 
 /** Records the systemctl verbs; `fail` makes a verb exit 1. */
 function systemctlVerbs(h: Harness, fail: (verb: string) => boolean): string[] {
