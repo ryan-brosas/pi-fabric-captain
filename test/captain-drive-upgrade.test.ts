@@ -156,6 +156,32 @@ describe("re-check MF1: after an upgrade the unit drives the missions an older d
     }),
   );
 
+  test(
+    "N3: start B over a 4.5a unit that drives A, which you ran by hand since: A stays yours, not started",
+    withRepo(async (repo, store) => {
+      for (const slug of ["a", "b"]) mission(store, slug);
+      expect(store.meter.markManual("a", { pid: 1, at: 1 })).toBe(true);
+      const h = harness();
+      let name = "";
+      try {
+        const root = fs.realpathSync(repo);
+        name = unitName(root, h.deps.run);
+        fs.mkdirSync(h.deps.paths.unitDir, { recursive: true });
+        fs.writeFileSync(path.join(h.deps.paths.unitDir, name), unit45a(root, "a"));
+        expect((await startMission(repo, "b", h.deps)).code).toBe(0);
+        expect(h.lines).toContain(
+          `${name} was driving mission a, but you ran it by hand, so it stays yours: run start a to have the service drive it`,
+        );
+        expect(h.lines).not.toContain(`${name} was driving mission a; the new unit drives it on`);
+      } finally {
+        h.cleanup();
+      }
+      expect(store.meter.startedMissions()).toEqual(new Set(["b"]));
+      expect(store.meter.manualMissions()).toEqual(new Set(["a"]));
+      expect(unfinishedMissions(store)).toEqual(["b"]);
+    }),
+  );
+
   test("unitSlug reads the slug of a 4.5a ExecStart only; the current unit names none", () => {
     expect(unitSlug(unit45a("/r o/$x", "a"))).toBe("a");
     expect(unitSlug(unit45a("/r", "a", ["--unit", "u.service", "--interval", "60"]))).toBe("a");
