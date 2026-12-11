@@ -15,8 +15,8 @@ Interactions:
 - Calls the Bend kernel (`kernel.mjs`) for every gate decision.
 
 Verification:
-- `bun run check`: typecheck, lint, line guard, build, `bend PROOF.bend --verdict`, kernel rebuild diff, broken-kernel check, `gdp-wired-check`.
-- `bun run test`, and `bun run test:herdr` for the isolated live run with fake workers in a transient `systemd-run --user` unit.
+- `bun run check`: typecheck, lint, line guard, build, `bend PROOF.bend --verdict`, kernel rebuild diff, broken-kernel check.
+- `bun run test` (including every `laws/*.laws.ts` rule proven and its mutant refuted), and `bun run test:herdr` for the isolated live run with fake workers in a transient `systemd-run --user` unit.
 - `systemd-analyze --user verify` on the generated unit.
 - Dogfood: one real mission on this repo, reviewed by you.
 
